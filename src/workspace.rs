@@ -161,6 +161,10 @@ actions!(
         SearchProject,
         ReplaceInProject,
         ShowFiles,
+        /// Esc in the files (or wherever the keys went off to): back to the code.
+        FocusCode,
+        /// The other side's file, with the keys (two sides open).
+        FocusOtherSide,
         ShowOutline,
         ShowChanges,
         ImportVsCodeSettings,
@@ -304,6 +308,8 @@ pub fn bind_keys(cx: &mut App) {
             ctx,
         ),
         KeyBinding::new("secondary-shift-e", ShowFiles, ctx),
+        KeyBinding::new("escape", FocusCode, Some("FileTree")),
+        KeyBinding::new("secondary-\\", FocusOtherSide, ctx),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new("ctrl-shift-`", NewTerminal, ctx),
         KeyBinding::new("ctrl-~", NewTerminal, ctx),
@@ -5905,6 +5911,9 @@ impl Workspace {
             commands.push((View, label.into(), Box::new(TogglePinTab)));
         }
         commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
+        if self.is_split() {
+            commands.push((View, "Go to the Other Side".into(), Box::new(FocusOtherSide)));
+        }
         commands.push((App, "Welcome to Null…".into(), Box::new(ShowWelcome)));
         commands.push((App, "Quit Null".into(), Box::new(Quit)));
         commands
@@ -7142,13 +7151,37 @@ impl Workspace {
         )
     }
 
+    /// ⌘⇧E: the files, with the keys, the open file picked among them (arrows, Enter, F2…
+    /// from there; Esc back to the code). Pressed again there: back to the code.
     fn show_files(&mut self, _: &ShowFiles, window: &mut Window, cx: &mut Context<Self>) {
+        let files_shown = !self.sidebar_search.on && !self.sidebar_tests && !self.sidebar_git;
+        if files_shown && self.tree.focus_handle(cx).contains_focused(window, cx) {
+            return self.focus_main(window, cx);
+        }
         self.sidebar_tests = false;
         self.sidebar_git = false;
         self.sidebar_search.set(false, SIDEBAR_SLIDE, SIDEBAR_SLIDE);
         settings::update(cx, |s| s.sidebar_visible = true);
-        self.leave_hidden_focus(window, cx);
+        if let Some(path) = self.active_path(cx) {
+            self.tree.update(cx, |tree, cx| tree.show_path(&path, cx));
+        }
+        window.focus(&self.tree.focus_handle(cx));
         cx.notify();
+    }
+
+    fn focus_code(&mut self, _: &FocusCode, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_main(window, cx);
+    }
+
+    /// With two sides: the keys to the other one's file.
+    fn focus_other_side(&mut self, _: &FocusOtherSide, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_split() {
+            return self.show_notice("There's one side: Open on the Other Side makes a second.".into(), cx);
+        }
+        let other = 1 - self.focused_side();
+        if let Some(ix) = self.shown_editor(other).and_then(|e| self.tabs.iter().position(|t| &t.editor == e)) {
+            self.activate(ix, window, cx);
+        }
     }
 
     /// Show Outline: the open file's functions and types, under it in the files (shown
@@ -9821,6 +9854,15 @@ impl Workspace {
     }
 
     fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        // Open, but the keys elsewhere: they go to it (hidden at the next press).
+        if self.terminal_open.on
+            && let Some(terminal) = self.terminal().cloned()
+            && !terminal.focus_handle(cx).contains_focused(window, cx)
+            && !self.debug_panel_open
+        {
+            window.focus(&terminal.focus_handle(cx));
+            return cx.notify();
+        }
         if self.terminal_open.on {
             let had_focus = self.terminal().is_some_and(|t| t.focus_handle(cx).is_focused(window));
             self.terminal_open.set(false, TERMINAL_SLIDE, TERMINAL_SLIDE);
@@ -13142,6 +13184,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::add_folder_to_window))
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::show_all_commands))
+            .on_action(cx.listener(Self::focus_code))
+            .on_action(cx.listener(Self::focus_other_side))
             .on_action(cx.listener(Self::previous_terminal))
             .on_action(cx.listener(Self::close_terminal))
             .on_action(cx.listener(Self::show_features))
@@ -15273,6 +15317,47 @@ mod tests {
             // ⌃⇧Tab goes the other way round: the one used longest ago.
             w.switch_tab(true, false, window, cx);
             assert_eq!(shown(w, cx), "c.txt");
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Keys alone: ⌘⇧E to the files (and back), Esc back to the code, ⌘\\ to the other side.
+    #[gpui::test]
+    fn files_and_sides_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("files-sides-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| {
+            for name in ["a.txt", "b.txt"] {
+                w.open_file(dir.join(name), window, cx);
+            }
+            w.show_files(&ShowFiles, window, cx);
+            assert!(w.tree.focus_handle(cx).is_focused(window), "the files have the keys");
+            // Again: back to the code.
+            w.show_files(&ShowFiles, window, cx);
+            assert!(w.active_editor().unwrap().focus_handle(cx).is_focused(window));
+            w.show_files(&ShowFiles, window, cx);
+            w.focus_code(&FocusCode, window, cx);
+            assert!(w.active_editor().unwrap().focus_handle(cx).is_focused(window));
+            // Two sides: ⌘\\ goes across, and back.
+            w.move_tab_to(1, Some(false), window, cx);
+            assert!(w.is_split());
+            let before = w.focused_side();
+            w.focus_other_side(&FocusOtherSide, window, cx);
+            assert_ne!(w.focused_side(), before);
+            w.focus_other_side(&FocusOtherSide, window, cx);
+            assert_eq!(w.focused_side(), before);
         });
         std::fs::remove_dir_all(&dir).ok();
     }

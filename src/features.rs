@@ -73,6 +73,8 @@ pub const ALL: &[Feature] = &[
     feature!("AI", "Turn AI on or off", "nothing of it shows while it's off", w::ToggleAi),
     // Layout.
     feature!("Layout", "Open on the other side", "two files side by side", w::OpenOnOtherSide),
+    feature!("Layout", "Go to the other side", "its file gets the keys", w::FocusOtherSide),
+    feature!("Layout", "Go to the files", "arrows, Enter, F2 there; Esc back", w::ShowFiles),
     feature!("Layout", "Sidebar", "show or hide it", w::ToggleSidebar),
     feature!("Layout", "Reopen a closed tab", "the last one closed", w::ReopenClosedTab),
     feature!("Layout", "Pin a tab", "it stays, first", w::TogglePinTab),
