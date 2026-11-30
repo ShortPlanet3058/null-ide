@@ -18,6 +18,7 @@ use crate::theme::{Theme, ThemeName};
 use crate::ui;
 use crate::ui::px;
 use crate::welcome::{Welcome, WelcomeEvent};
+use gpui::AnimationExt as _;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, SharedString,
@@ -4257,9 +4258,12 @@ impl Workspace {
         if let Some(a) = self.active.filter(|&a| a > ix) {
             self.active = Some(a - 1);
         }
-        // The side it was on shows its neighbour instead.
+        // The side it was on shows the tab used there before it (back where you were, as
+        // after closing a page you opened from it), else its neighbour.
         let same_side = self.side_tabs(tab.side);
-        let neighbour = same_side.iter().find(|&&i| i >= ix).or(same_side.last()).copied();
+        let used_before =
+            self.used.iter().find_map(|id| same_side.iter().copied().find(|&i| self.tabs[i].editor.entity_id() == *id));
+        let neighbour = used_before.or_else(|| same_side.iter().find(|&&i| i >= ix).or(same_side.last()).copied());
         if self.shown[tab.side].as_ref() == Some(&tab.editor) {
             self.shown[tab.side] = neighbour.map(|i| self.tabs[i].editor.clone());
         }
@@ -10905,8 +10909,16 @@ impl Workspace {
                     })
                 });
                 let dragged = DraggedTab { editor: tab.editor.clone(), label: name.clone().into() };
+                // Its whole path under the pointer (two "mod.rs" told apart without opening).
+                let path_tip = editor.path().map(|p| {
+                    let root = self.roots.root_for(p);
+                    p.strip_prefix(root).unwrap_or(p).display().to_string()
+                });
+                let tab_id = tab.editor.entity_id().as_u64();
+                let motion = cx.global::<Settings>().smooth_motion;
                 div()
                     .id(("tab", ix))
+                    .when_some(path_tip, |t, tip| t.tooltip(ui::tip(tip, None)))
                     .debug_selector(|| format!("tab {name}"))
                     .group(group)
                     // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
@@ -10991,6 +11003,12 @@ impl Workspace {
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_tab_at(ix, window, cx)),
+                    )
+                    // A new tab comes in with a fade (once: keyed by its file's editor).
+                    .with_animation(
+                        SharedString::from(format!("tab-in-{tab_id}")),
+                        gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                        move |tab, t| if motion { tab.opacity(t) } else { tab },
                     )
             }))
             .into_any_element()
@@ -12180,10 +12198,18 @@ impl Render for Workspace {
         };
         // One editor, or two side by side, each side making its tab current when clicked into.
         let pane = |this: &Self, side: usize, cx: &mut Context<Self>| -> AnyElement {
+            // Another file shown: it comes in with a quick fade, not a cut (with Smooth motion).
+            let shown_id = this.shown_editor(side).map_or(0, |e| e.entity_id().as_u64());
+            let motion = cx.global::<Settings>().smooth_motion;
             let content = match this.shown_editor(side) {
                 Some(editor) => editor.clone().into_any_element(),
                 None => this.render_empty(cx),
             };
+            let content = div().size_full().child(content).with_animation(
+                SharedString::from(format!("pane-{side}-{shown_id}")),
+                gpui::Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()),
+                move |pane, t| if motion { pane.opacity(0.55 + 0.45 * t) } else { pane },
+            );
             let preview_chips =
                 this.shown_editor(side).cloned().and_then(|editor| this.render_preview_chips(editor, chrome, cx));
             let theme = cx.global::<Theme>().clone();
@@ -15317,6 +15343,37 @@ mod tests {
             // ⌃⇧Tab goes the other way round: the one used longest ago.
             w.switch_tab(true, false, window, cx);
             assert_eq!(shown(w, cx), "c.txt");
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A tab closed: the one used before it comes back, not whichever was beside it.
+    #[gpui::test]
+    fn closing_a_tab_goes_back_to_the_one_used_before(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("close-goes-back");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| {
+            let shown = |w: &Workspace, cx: &App| w.active_editor().unwrap().read(cx).file_name();
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                w.open_file(dir.join(name), window, cx);
+            }
+            // a, then c: closing c goes back to a (its neighbour is b).
+            w.activate(0, window, cx);
+            w.activate(2, window, cx);
+            w.remove_tab(2, window, cx);
+            assert_eq!(shown(w, cx), "a.txt");
         });
         std::fs::remove_dir_all(&dir).ok();
     }
