@@ -15835,7 +15835,11 @@ mod tests {
             let dir = file.parent().unwrap().to_path_buf();
             let calls = dir.join("calls.txt");
             let exe = dir.join("fake-null");
-            std::fs::write(&exe, format!("#!/bin/sh\necho \"$#:$*\" >> '{}'\n", calls.display())).unwrap();
+            // (Written by another process: a file this one had open for writing can't be
+            // run while a test elsewhere starts a program and holds it too, "text file busy".)
+            let source = dir.join("fake-null.txt");
+            std::fs::write(&source, format!("#!/bin/sh\necho \"$#:$*\" >> '{}'\n", calls.display())).unwrap();
+            crate::tools::command("cp").arg(&source).arg(&exe).status().unwrap();
             crate::tools::command("chmod").arg("+x").arg(&exe).status().unwrap();
             let script = dir.join("null-run");
             std::fs::write(&script, git_bash_script(&exe)).unwrap();
