@@ -12062,6 +12062,10 @@ impl Render for Workspace {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 this.update(cx, |this, cx| {
                     this.ai_dot_watch = None;
+                    // (A model that didn't answer, and the one that did instead.)
+                    if let Some(note) = crate::ai::take_model_note() {
+                        this.show_notice(note, cx);
+                    }
                     cx.notify();
                 })
                 .ok();
