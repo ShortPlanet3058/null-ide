@@ -15496,15 +15496,16 @@ mod tests {
             let run = |args: &[&str]| {
                 std::fs::remove_file(&calls).ok();
                 crate::tools::command("sh").arg(&script).args(args).current_dir(&dir).status().unwrap();
-                // (Started in the background: a moment to write it down.)
-                for _ in 0..50 {
+                // (Started in the background: a moment to write it down; up to 5 s on a busy
+                // machine, where 1 s wasn't always enough.)
+                for _ in 0..250 {
                     let n = std::fs::read_to_string(&calls).map(|c| c.lines().count()).unwrap_or(0);
                     if n >= if args.len() > 1 && args.iter().all(|a| dir.join(a).is_dir()) { 1 } else { args.len() } {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(60));
+                std::thread::sleep(std::time::Duration::from_millis(150));
                 std::fs::read_to_string(&calls).unwrap_or_default()
             };
             let together = run(&["api", "web"]);
