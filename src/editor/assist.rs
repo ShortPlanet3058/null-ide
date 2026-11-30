@@ -456,11 +456,49 @@ impl Editor {
             self.prompt = Some(Prompting { writing: false, failed: Some(failed.into()), task: None, ..prompt });
             return cx.notify();
         }
+        self.write_in_change(lines, prompt.original, text, instruction, cx);
+    }
+
+    /// Code from elsewhere (the AI drawer's Apply) put in as a change to keep (⇥) or undo
+    /// (Esc): in place of the lines selected, else after the caret's line.
+    pub fn propose_code(&mut self, code: &str, instruction: String, cx: &mut Context<Self>) {
+        let mut text = ai::strip_code_fence(code);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let lines = self.selected_line_span().unwrap_or_else(|| {
+            let (line, _) = self.caret_point();
+            let after = (line + 1).min(self.buffer.len_lines());
+            after..after
+        });
+        let original = self.buffer.slice(self.line_range_chars(&lines)).to_string();
+        // (A file without a last line break, code added at its end: one first.)
+        if lines.is_empty() && lines.start == self.buffer.len_lines() {
+            let end = self.buffer.len_chars();
+            if end > 0 && self.buffer.slice(end - 1..end).to_string() != "\n" {
+                text.insert(0, '\n');
+            }
+        }
+        self.ai_change = None;
+        self.write_in_change(lines, original, text, instruction, cx);
+    }
+
+    /// `text` in place of `lines` (which read `original`), shown as a change: what's gone
+    /// struck through above what came, to keep or undo.
+    fn write_in_change(
+        &mut self,
+        lines: Range<usize>,
+        original: String,
+        text: String,
+        instruction: String,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.line_range_chars(&lines);
         self.record_undo(EditKind::Other);
         self.buffer.replace(range.clone(), &text);
 
-        let old: Vec<&str> = prompt.original.lines().collect();
-        let diff = similar::TextDiff::from_lines(prompt.original.as_str(), text.as_str());
+        let old: Vec<&str> = original.lines().collect();
+        let diff = similar::TextDiff::from_lines(original.as_str(), text.as_str());
         let mut removed = Vec::new();
         let mut added = Vec::new();
         for op in diff.ops() {

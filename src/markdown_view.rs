@@ -1437,7 +1437,12 @@ pub struct Style {
     pub tick: Option<Ticker>,
     /// Boxes drawn so far, to number them.
     pub tasks: std::cell::Cell<usize>,
+    /// Under each code block, what can be done with it (the AI drawer's Apply and Copy):
+    /// made from its language and its text.
+    pub code_actions: Option<CodeActions>,
 }
+
+pub type CodeActions = Rc<dyn Fn(&str, &str) -> AnyElement>;
 
 /// The source lines of the task list's boxes (`- [ ] milk`), top to bottom, as the preview
 /// draws them: not in front matter or code, and inside quotes too.
@@ -1656,7 +1661,7 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 .collect();
             highlights
                 .retain(|(r, _)| r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-            div()
+            let code = div()
                 .id(("code", id))
                 .px(px(14.))
                 .py(px(10.))
@@ -1667,8 +1672,13 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .whitespace_nowrap()
-                .child(StyledText::new(text.clone()).with_highlights(highlights))
-                .into_any_element()
+                .child(StyledText::new(text.clone()).with_highlights(highlights));
+            match (&style.code_actions, block) {
+                (Some(actions), Block::Code { language, .. }) => {
+                    div().flex().flex_col().gap(px(6.)).child(code).child(actions(language, text)).into_any_element()
+                }
+                _ => code.into_any_element(),
+            }
         }
         Block::Quote(blocks) => div()
             .pl(px(14.))

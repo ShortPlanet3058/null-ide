@@ -172,6 +172,8 @@ actions!(
         MoveTabLater,
         /// Every open tab, last used first, to pick one.
         ShowOpenTabs,
+        /// The AI drawer opened (or closed): a conversation, or a task.
+        ToggleAiDrawer,
         /// The current tab's menu, from the keys.
         ShowTabMenu,
         /// The Tests panel's Run All and Run Failed, from the keys.
@@ -316,7 +318,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-f", SearchProject, ctx),
         KeyBinding::new("secondary-shift-h", ReplaceInProject, ctx),
         // Arrows rather than ⌘\, which takes several keys on many layouts.
-        KeyBinding::new("alt-secondary-i", NewAiTask, ctx),
+        KeyBinding::new("alt-secondary-i", ToggleAiDrawer, ctx),
         KeyBinding::new("ctrl-shift-g", ReviewChanges, ctx),
         // (Off the Mac, Ctrl+arrows move by words: Ctrl+Shift+PgUp and PgDn there.)
         KeyBinding::new(
@@ -923,6 +925,9 @@ pub struct Workspace {
     /// The sidebar shows the Changes tab (git).
     sidebar_git: bool,
     git_view: Entity<crate::git_view::GitView>,
+    /// The AI drawer (⌥⌘I): its conversation or task, and whether it's open.
+    ai_drawer: Entity<crate::ai_drawer::AiDrawer>,
+    drawer_open: bool,
     /// A commit looked at, in the place of the code (until a file's opened, or Esc).
     git_page: Option<(Entity<crate::commit_page::CommitPage>, Subscription)>,
     /// A pull request (or issue) looked at, the same way.
@@ -1324,6 +1329,8 @@ impl Workspace {
             sidebar_tests: false,
             sidebar_git: false,
             git_view,
+            ai_drawer: cx.new(crate::ai_drawer::AiDrawer::new),
+            drawer_open: false,
             git_page: None,
             github_page: None,
             joining: None,
@@ -1462,6 +1469,7 @@ impl Workspace {
         })
         .detach();
         let git_events = cx.subscribe_in(&workspace.git_view, window, Self::git_view_event);
+        workspace._subscriptions.push(cx.subscribe_in(&workspace.ai_drawer, window, Self::drawer_event));
         workspace._subscriptions.push(git_events);
         workspace._subscriptions.push(debugger_events);
         workspace._subscriptions.push(debugger_changes);
@@ -5942,7 +5950,10 @@ impl Workspace {
         }
         if settings.ai.enabled {
             match self.ai_task.as_ref().map(|t| &t.state) {
-                None if settings.ai.ready() => commands.push((Ai, "New AI Task…".into(), Box::new(NewAiTask))),
+                None if settings.ai.ready() => {
+                    commands.push((Ai, "New AI Task…".into(), Box::new(NewAiTask)));
+                    commands.push((Ai, "AI Drawer".into(), Box::new(ToggleAiDrawer)));
+                }
                 None => {}
                 Some(TaskState::Review(_)) => commands.extend([
                     (Ai, "Review AI Task Changes…".into(), Box::new(ReviewAiTask) as Box<dyn Action>),
@@ -6611,7 +6622,123 @@ impl Workspace {
             }
             None => {}
         }
-        self.open_palette_with(PaletteKind::Task, Some(ai.active().label().into()), Vec::new(), window, cx);
+        self.open_drawer(crate::ai_drawer::Mode::Task, window, cx);
+    }
+
+    fn open_drawer(&mut self, mode: crate::ai_drawer::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<Settings>().ai.ready() {
+            return;
+        }
+        self.drawer_open = true;
+        self.ai_drawer.update(cx, |drawer, cx| {
+            drawer.set_mode(mode, cx);
+            drawer.focus_input(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn toggle_ai_drawer(&mut self, _: &ToggleAiDrawer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer_open {
+            self.drawer_open = false;
+            self.focus_main(window, cx);
+            return cx.notify();
+        }
+        let mode = self.ai_drawer.read(cx).mode;
+        self.open_drawer(mode, window, cx);
+    }
+
+    /// What goes with a question asked in the drawer: the file shown (its selection, or
+    /// all of it when short, else around the caret) and the files named with @.
+    fn drawer_context(&self, question: &str, cx: &App) -> String {
+        const MOST: usize = 60_000;
+        let mut context = String::new();
+        if let Some(editor) = self.active_editor().map(|e| e.read(cx))
+            && let Some(path) = editor.path()
+            && !crate::ai_context::holds_secrets(path)
+        {
+            let name = self.roots.display(path);
+            let selected = editor.selected_text();
+            let text = if !selected.is_empty() {
+                context.push_str(&format!("Selected in {name}:\n"));
+                selected
+            } else {
+                let all = editor.buffer.to_string();
+                if all.len() <= MOST {
+                    context.push_str(&format!("The file shown, {name}:\n"));
+                    all
+                } else {
+                    let line = editor.caret_point().0;
+                    let from = line.saturating_sub(150);
+                    let to = (line + 150).min(editor.buffer.len_lines());
+                    context.push_str(&format!("The file shown, {name}, lines {}–{}:\n", from + 1, to));
+                    (from..to).map(|l| editor.buffer.line_text(l) + "\n").collect()
+                }
+            };
+            context.push_str(&format!("```\n{text}\n```\n\n"));
+        }
+        // @path: those files too (in the project, not secrets, not huge).
+        for word in question.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let word = word.trim_end_matches([',', '.', '?', '!', ':', ';', ')']);
+            let found = self.roots.all().iter().map(|root| root.join(word)).find(|p| p.is_file());
+            if let Some(path) = found.filter(|p| !crate::ai_context::holds_secrets(p))
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && text.len() <= MOST
+            {
+                context.push_str(&format!("{}:\n```\n{text}\n```\n\n", self.roots.display(&path)));
+            }
+        }
+        context
+    }
+
+    fn drawer_event(
+        &mut self,
+        _: &Entity<crate::ai_drawer::AiDrawer>,
+        event: &crate::ai_drawer::DrawerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ai_drawer::DrawerEvent;
+        match event {
+            DrawerEvent::Asked(question) => {
+                let context = self.drawer_context(question, cx);
+                let question = question.clone();
+                self.ai_drawer.update(cx, |drawer, cx| drawer.answer(question, context, cx));
+            }
+            DrawerEvent::StartTask(text) => {
+                let ai = cx.global::<Settings>().ai.clone();
+                if !crate::ai::can_run_tasks(ai.active()) {
+                    let why = "Tasks need a provider that can work on files: choose one in Settings → AI.".to_string();
+                    return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
+                }
+                match self.ai_task.as_ref().map(|t| &t.state) {
+                    Some(TaskState::Starting | TaskState::Running(_)) => {
+                        let why = "A task is already running.".to_string();
+                        return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
+                    }
+                    Some(TaskState::Review(_)) => {
+                        let why = "First review what the last task changed.".to_string();
+                        return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
+                    }
+                    None => {}
+                }
+                self.start_task(text.clone(), window, cx);
+            }
+            DrawerEvent::StopTask => self.stop_ai_task(&StopAiTask, window, cx),
+            DrawerEvent::Review => self.review_ai_task(&ReviewAiTask, window, cx),
+            DrawerEvent::Apply { code, asked } => {
+                let Some(editor) = self.active_editor().cloned() else {
+                    return self.show_notice("Open the file to apply it to first.".into(), cx);
+                };
+                editor.update(cx, |editor, cx| editor.propose_code(code, asked.clone(), cx));
+                window.focus(&editor.focus_handle(cx));
+            }
+            DrawerEvent::Permit { .. } => {}
+            DrawerEvent::Close => {
+                self.drawer_open = false;
+                self.focus_main(window, cx);
+                cx.notify();
+            }
+        }
     }
 
     fn start_task(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -6658,10 +6785,22 @@ impl Workspace {
                 })
             };
             use futures::StreamExt;
-            while let Some(crate::ai::TaskEvent::File(file)) = rx.next().await {
+            let mut step = 0;
+            while let Some(event) = rx.next().await {
                 this.update(cx, |this, cx| {
-                    if let Some(run) = &mut this.ai_task {
-                        run.state = TaskState::Running(Some(file));
+                    match event {
+                        // In the drawer, each step said.
+                        crate::ai::TaskEvent::Step(title) => {
+                            step += 1;
+                            let shown =
+                                crate::ai_drawer::Step { id: step.to_string(), title, status: "in_progress".into() };
+                            this.ai_drawer.update(cx, |d, cx| d.task_step(shown, cx));
+                        }
+                        crate::ai::TaskEvent::File(file) => {
+                            if let Some(run) = &mut this.ai_task {
+                                run.state = TaskState::Running(Some(file));
+                            }
+                        }
                     }
                     cx.notify();
                 })
@@ -6705,6 +6844,12 @@ impl Workspace {
             (Err(error), _) => format!("{error} It changed {files} before stopping: review them from the status bar."),
         };
         self.show_notice(message.trim().to_string(), cx);
+        let said = result.as_ref().ok().cloned();
+        let outcome = match &result {
+            Err(error) if count == 0 => Err(error.clone()),
+            _ => Ok(count),
+        };
+        self.ai_drawer.update(cx, |d, cx| d.task_finished(outcome, said, cx));
         if count == 0 {
             self.ai_task = None;
         } else if let Some(run) = &mut self.ai_task {
@@ -13773,6 +13918,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_later))
             .on_action(cx.listener(Self::show_open_tabs))
             .on_action(cx.listener(Self::show_tab_menu))
+            .on_action(cx.listener(Self::toggle_ai_drawer))
             .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
             .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))
             .on_action(cx.listener(|this, _: &StopJoining, window, cx| {
@@ -13941,7 +14087,17 @@ impl Render for Workspace {
                             ))
                             .child(div().flex_1().min_h_0().child(body))
                             .children(terminal_panel),
-                    ),
+                    )
+                    // The AI drawer, on the right while open.
+                    .when(self.drawer_open && !self.focus_mode, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .w(gpui::px(ui::zoomed(crate::ai_drawer::WIDTH, cx)))
+                                .h_full()
+                                .child(self.ai_drawer.clone()),
+                        )
+                    }),
             )
             .when(!self.focus_mode, |root| root.child(status))
             // Linux drawing the frame: edges to resize by (the root's positioned for them).
@@ -16213,9 +16369,9 @@ mod tests {
             let run = |args: &[&str]| {
                 std::fs::remove_file(&calls).ok();
                 crate::tools::command("sh").arg(&script).args(args).current_dir(&dir).status().unwrap();
-                // (Started in the background: a moment to write it down; up to 5 s on a busy
-                // machine, where 1 s wasn't always enough.)
-                for _ in 0..250 {
+                // (Started in the background: a moment to write it down; up to 15 s on a busy
+                // machine, where 5 s wasn't always enough. Done as soon as it's there.)
+                for _ in 0..750 {
                     let n = std::fs::read_to_string(&calls).map(|c| c.lines().count()).unwrap_or(0);
                     if n >= if args.len() > 1 && args.iter().all(|a| dir.join(a).is_dir()) { 1 } else { args.len() } {
                         break;

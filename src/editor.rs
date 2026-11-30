@@ -5417,6 +5417,7 @@ impl Editor {
             }),
             tick: Some(tick),
             tasks: Default::default(),
+            code_actions: None,
         };
         let mut context = KeyContext::new_with_defaults();
         context.add("Editor");

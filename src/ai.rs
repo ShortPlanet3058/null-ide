@@ -1377,6 +1377,8 @@ fn codex(model: Option<String>, effort: Effort, prompt: &Prompt, on_text: &mut d
 pub enum TaskEvent {
     /// It's at a file (reading or changing it), relative to the project when it can be.
     File(String),
+    /// What it did, in a few words ("Read src/a.rs", "Changed src/a.rs"): a step to show.
+    Step(String),
 }
 
 /// Whether the provider can carry out a task: Claude Code and Codex by themselves, the
@@ -1480,9 +1482,26 @@ pub fn run_task(
             "claude" => match event["type"].as_str() {
                 Some("assistant") => {
                     for part in event["message"]["content"].as_array().into_iter().flatten() {
-                        if part["type"] == "tool_use"
-                            && let Some(path) = part["input"]["file_path"].as_str().or(part["input"]["path"].as_str())
-                        {
+                        if part["type"] != "tool_use" {
+                            continue;
+                        }
+                        let path = part["input"]["file_path"].as_str().or(part["input"]["path"].as_str());
+                        let doing = match part["name"].as_str().unwrap_or_default() {
+                            "Read" => "Read",
+                            "Edit" | "MultiEdit" => "Changed",
+                            "Write" => "Wrote",
+                            "Grep" | "Glob" => "Searched",
+                            "Bash" => "Ran",
+                            other => other,
+                        };
+                        let what = path.map(relative).or_else(|| {
+                            part["input"]["command"].as_str().or(part["input"]["pattern"].as_str()).map(str::to_string)
+                        });
+                        on_event(TaskEvent::Step(match what {
+                            Some(what) => format!("{doing} {what}"),
+                            None => doing.to_string(),
+                        }));
+                        if let Some(path) = path {
                             on_event(TaskEvent::File(relative(path)));
                         }
                     }
@@ -1497,6 +1516,7 @@ pub fn run_task(
                 if kind.contains("file") || kind.contains("patch") {
                     for change in item["changes"].as_array().into_iter().flatten() {
                         if let Some(path) = change["path"].as_str() {
+                            on_event(TaskEvent::Step(format!("Changed {}", relative(path))));
                             on_event(TaskEvent::File(relative(path)));
                         }
                     }
