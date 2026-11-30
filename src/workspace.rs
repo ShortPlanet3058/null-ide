@@ -171,6 +171,8 @@ actions!(
         ToggleTerminal,
         NewTerminal,
         NextTerminal,
+        PreviousTerminal,
+        CloseTerminal,
         SplitTerminal,
         GoToLine,
         GoToSymbol,
@@ -346,8 +348,12 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-r", OpenRecent, ctx),
             KeyBinding::new("ctrl-shift--", GoForward, ctx),
             KeyBinding::new("ctrl-_", GoForward, ctx),
-            // As in iTerm: in the terminal, another beside it.
+            // As in iTerm: in the terminal, another beside it; another, one closed, the next.
             KeyBinding::new("cmd-d", SplitTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-t", NewTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-w", CloseTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-shift-]", NextTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-shift-[", PreviousTerminal, Some("Terminal")),
         ]);
     } else {
         keys.extend([
@@ -360,8 +366,11 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-right", GoForward, ctx),
             KeyBinding::new("ctrl-pagedown", NextTab, ctx),
             KeyBinding::new("ctrl-pageup", PreviousTab, ctx),
-            // As in VS Code: in the terminal, another beside it.
+            // As in VS Code: in the terminal, another beside it; one closed, the next.
             KeyBinding::new("ctrl-shift-5", SplitTerminal, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-w", CloseTerminal, Some("Terminal")),
+            KeyBinding::new("ctrl-pagedown", NextTerminal, Some("Terminal")),
+            KeyBinding::new("ctrl-pageup", PreviousTerminal, Some("Terminal")),
             // The shell's own word keys (Alt+←/→ go back and forth elsewhere; Alt+Z wraps).
             KeyBinding::new("alt-left", gpui::NoAction {}, Some("Terminal")),
             KeyBinding::new("alt-right", gpui::NoAction {}, Some("Terminal")),
@@ -1194,8 +1203,8 @@ impl Workspace {
                 // (Drawn again: a desktop that shows a window late may have missed its frame.)
                 window.refresh();
             } else {
-                // ⌃ let go elsewhere (another Space, Mission Control): the tab reached stays.
-                this.settle_switch();
+                // ⌃ let go elsewhere (another Space, Mission Control): the tab reached is shown.
+                this.settle_switch_to(window, cx);
             }
         })
         .detach();
@@ -4195,7 +4204,7 @@ impl Workspace {
             return;
         }
         // (Mid-⌃Tab: the walk ends here, where it was.)
-        self.settle_switch();
+        self.switching = None;
         // The file `null --wait` was for, closed (its last copy): done, the one waiting goes
         // on, once the rest is asked about as quitting does.
         let path = self.tabs[ix].editor.read(cx).path().map(Path::to_path_buf);
@@ -5370,8 +5379,8 @@ impl Workspace {
         }
         // Still switching, but another tab was shown meanwhile (a click): start from it.
         let active = self.active_editor().map(|e| e.entity_id());
-        if self.switching.is_some_and(|at| self.used.get(at).copied() != active) {
-            self.settle_switch();
+        if self.switching.is_some() && self.used.first().copied() != active {
+            self.switching = None;
             if let Some(id) = active {
                 self.used.retain(|u| *u != id);
                 self.used.insert(0, id);
@@ -5380,22 +5389,28 @@ impl Workspace {
         let at = self.switching.unwrap_or(0) as isize;
         let next = (at + if back { -1 } else { 1 }).rem_euclid(self.used.len() as isize) as usize;
         self.switching = Some(next);
-        let id = self.used[next];
-        if let Some(ix) = self.tabs.iter().position(|t| t.editor.entity_id() == id) {
-            self.activate(ix, window, cx);
-        }
-        // Without ⌃ held (from a menu, or a key of your own): that's the one.
+        // ⌃ held: only the card's mark moves, the file shown changing once, when ⌃ is let go
+        // (no file after file drawn on the way). Without (from a menu, or a key of your
+        // own): that's the one.
         if !held {
-            self.settle_switch();
+            self.settle_switch_to(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// ⌃ let go after ⌃Tab: the tab reached is shown, and now the last used.
+    fn settle_switch_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.settle_switch() {
+            self.activate(ix, window, cx);
         }
     }
 
-    /// ⌃ let go after ⌃Tab: the tab reached is now the last used.
-    fn settle_switch(&mut self) {
-        if let Some(at) = self.switching.take().filter(|&at| at < self.used.len()) {
-            let id = self.used.remove(at);
-            self.used.insert(0, id);
-        }
+    /// The walk ends: the tab reached becomes the last used; its place among the tabs.
+    fn settle_switch(&mut self) -> Option<usize> {
+        let at = self.switching.take().filter(|&at| at < self.used.len())?;
+        let id = self.used.remove(at);
+        self.used.insert(0, id);
+        self.tabs.iter().position(|t| t.editor.entity_id() == id)
     }
 
     fn step_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -5866,6 +5881,8 @@ impl Workspace {
         }
         if !self.terminals.is_empty() {
             commands.push((View, "Rename Terminal".into(), Box::new(RenameTerminal)));
+            commands.push((View, "Close Terminal".into(), Box::new(CloseTerminal)));
+            commands.push((View, "Previous Terminal".into(), Box::new(PreviousTerminal)));
         }
         if self.live_preview.is_some() {
             commands.push((View, "Stop Browser Preview".into(), Box::new(StopLivePreview)));
@@ -9741,6 +9758,43 @@ impl Workspace {
         }
     }
 
+    fn previous_terminal(&mut self, _: &PreviousTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminals.is_empty() {
+            let n = self.terminals.len();
+            self.show_terminal((self.active_terminal + n - 1) % n, window, cx);
+        }
+    }
+
+    /// ⌘W in the terminal: it closes (its shell with it). Something still running there:
+    /// asked first.
+    fn close_terminal(&mut self, _: &CloseTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminal().map(|t| t.entity_id()) {
+            self.close_terminal_at(id, window, cx);
+        }
+    }
+
+    fn close_terminal_at(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let running =
+            self.terminals.iter().find(|(t, _)| t.entity_id() == id).and_then(|(t, _)| t.read(cx).running.clone());
+        let Some(what) = running else {
+            return self.remove_terminal(id, window, cx);
+        };
+        let answer = crate::modal::ask(
+            window,
+            PromptLevel::Warning,
+            &format!("{what} is still running in this terminal."),
+            Some("Closing the terminal stops it."),
+            &["Close Terminal", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |this, window, cx| this.remove_terminal(id, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     /// The terminal as tall as it can be (over the code), or back to its height; shown first
     /// if it was hidden.
     fn toggle_maximize_terminal(&mut self, _: &ToggleMaximizeTerminal, window: &mut Window, cx: &mut Context<Self>) {
@@ -9917,8 +9971,33 @@ impl Workspace {
                 self.terminal_rename.as_ref().filter(|r| r.terminal == t.entity_id()).map(|r| r.input.clone());
             // Another terminal busy with something: a dot says so.
             let busy = !active && t.read(cx).running.is_some();
+            let id = t.entity_id();
+            let group: SharedString = format!("terminal-tab-{ix}").into();
+            // Its ×, under the pointer (and a middle-click), closes it.
+            let close = div()
+                .id(("close-terminal-tab", ix))
+                .size(px(14.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(ui::R_KEY))
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .hover(|s| s.bg(ui::hover(theme)))
+                .child(svg().path("icons/x.svg").size(px(8.)).text_color(theme.muted))
+                .tooltip(ui::tip("Close the terminal", Some(Box::new(CloseTerminal))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.close_terminal_at(id, window, cx);
+                }));
             div()
                 .id(("terminal-tab", ix))
+                .group(group)
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_terminal_at(id, window, cx)),
+                )
                 .h(px(22.))
                 .px(px(8.))
                 .flex()
@@ -9935,6 +10014,7 @@ impl Workspace {
                     None => d.child(label),
                 })
                 .when(busy, |d| d.child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7))))
+                .child(close)
                 .active(|s| s.opacity(0.7))
                 // A double-click names it.
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -9979,14 +10059,12 @@ impl Workspace {
                     )
                 }
             })
-            // Its buttons only when the mouse is over the header (as the files' are).
+            // Its buttons, always there (another terminal is a click away, not a secret).
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .invisible()
-                    .group_hover("terminal-header", |s| s.visible())
                     .child(
                         icon_button("split-terminal", "icons/split.svg")
                             .tooltip(ui::tip("Split the terminal", Some(Box::new(SplitTerminal))))
@@ -10681,6 +10759,18 @@ impl Workspace {
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll[side])
+            // A mouse's wheel (up and down only) goes along the tabs too.
+            .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                let delta = event.delta.pixel_delta(gpui::px(20.));
+                if delta.y.abs() > delta.x.abs() {
+                    let handle = &this.tab_scroll[side];
+                    let most = handle.max_offset().width;
+                    let mut offset = handle.offset();
+                    offset.x = (offset.x + delta.y).clamp(-most, gpui::px(0.));
+                    handle.set_offset(offset);
+                    cx.notify();
+                }
+            }))
             // Dropped past the last tab: at the end of this side.
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.drop_tab(&dragged.editor, None, side, window, cx)
@@ -11132,9 +11222,9 @@ impl Workspace {
 
     /// While ⌃ is held after ⌃Tab: the tabs used lately, the one it has reached marked, so
     /// it isn't a blind walk past a few.
-    fn render_tab_switcher(&self, cx: &App) -> Option<AnyElement> {
+    fn render_tab_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.switching?;
-        let theme = cx.global::<Theme>();
+        let theme = cx.global::<Theme>().clone();
         let labels = self.tab_labels(cx);
         const SHOWN: usize = 9;
         // A window of them, around the one reached.
@@ -11142,16 +11232,28 @@ impl Workspace {
         let rows = self.used.iter().enumerate().skip(first).take(SHOWN).filter_map(|(i, id)| {
             let ix = self.tabs.iter().position(|t| t.editor.entity_id() == *id)?;
             let (name, folder) = labels.get(ix).cloned()?;
+            let logo = self.tabs[ix].editor.read(cx).path().and_then(crate::file_icons::for_path).map(|logo| {
+                svg().path(logo).size(px(11.)).flex_none().text_color(if i == at { theme.caret } else { theme.faint })
+            });
             Some(
                 div()
+                    .id(("tab-switcher", i))
                     .h(px(28.))
                     .px(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .rounded(px(ui::R_ROW))
+                    .cursor_pointer()
                     .text_color(if i == at { theme.foreground } else { theme.muted })
                     .when(i == at, |row| row.bg(theme.accent_soft))
+                    .when(i != at, |row| row.hover(|s| s.bg(ui::hover_on_raised(&theme))))
+                    // A click picks it, as letting go of ⌃ there would.
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.switching = Some(i);
+                        this.settle_switch_to(window, cx);
+                    }))
+                    .children(logo)
                     .child(div().truncate().child(name))
                     .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
             )
@@ -12745,9 +12847,9 @@ impl Render for Workspace {
         div()
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
-            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| {
+            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
                 if !event.modifiers.control && this.switching.is_some() {
-                    this.settle_switch();
+                    this.settle_switch_to(window, cx);
                     // (The tabs' card goes now, not at the next redraw.)
                     cx.notify();
                 }
@@ -13004,6 +13106,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::add_folder_to_window))
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::show_all_commands))
+            .on_action(cx.listener(Self::previous_terminal))
+            .on_action(cx.listener(Self::close_terminal))
             .on_action(cx.listener(Self::show_features))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::set_suggestions_key))
@@ -15101,15 +15205,17 @@ mod tests {
             }
             // Used a, b, c, then a again: by last use, a, c, b.
             w.activate(0, window, cx);
-            // ⌃ held: c (used before a), then b.
+            // ⌃ held: the card's mark on c (used before a), then b; the file shown stays a
+            // until ⌃ is let go.
             w.switch_tab(false, true, window, cx);
-            assert_eq!(shown(w, cx), "c.txt");
+            assert_eq!(shown(w, cx), "a.txt");
             w.switch_tab(false, true, window, cx);
-            assert_eq!(shown(w, cx), "b.txt");
+            assert_eq!(shown(w, cx), "a.txt");
             // While held, the tabs show, by last use.
             assert!(w.render_tab_switcher(cx).is_some());
-            // Let go: b is the last used, so ⌃Tab alone goes back to a.
-            w.settle_switch();
+            // Let go: b shown, the last used, so ⌃Tab alone goes back to a.
+            w.settle_switch_to(window, cx);
+            assert_eq!(shown(w, cx), "b.txt");
             assert!(w.render_tab_switcher(cx).is_none(), "gone with ⌃");
             w.switch_tab(false, false, window, cx);
             assert_eq!(shown(w, cx), "a.txt");
