@@ -461,6 +461,11 @@ pub enum EditorEvent {
     Reviewed,
     /// A thread's Reply clicked (a pull request's review comments): its id.
     ReplyAsked(u64),
+    /// ⌘I's answer, to carry on in the AI drawer.
+    ContinueInDrawer {
+        question: String,
+        answer: String,
+    },
     /// Files dropped from the Finder on a Markdown file, at char offset `at`: the workspace
     /// puts links to them there.
     FilesDropped {

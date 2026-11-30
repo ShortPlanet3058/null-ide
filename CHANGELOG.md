@@ -21,6 +21,17 @@
   Debug panels, branches, commits and pull requests, and more in ⌘K.
 - AI: models that are gone or busy give way to another of the provider's that answers,
   and say so; the suggested models are ones that answer today.
+- AI, redone around how it's used:
+  - ⌘I: Change or Ask (⇧⇥ switches; a question asks on its own), what goes with the
+    request and the model under the field (a click for the next one); an answer goes
+    on in the drawer when there's more to say.
+  - The AI drawer (⌥⌘I): a conversation beside the code with room to read (Markdown,
+    code with Apply to the File and Copy), @ for files, earlier conversations; or a
+    task, its steps as they happen, what it asks before acting, then its changes to
+    review.
+  - Antigravity, Gemini CLI and any agent speaking ACP (the Agent Client Protocol) as
+    where answers come from: your own program, signed in there. Antigravity says
+    Google's terms where it's chosen.
 
 ## 0.2.4
 

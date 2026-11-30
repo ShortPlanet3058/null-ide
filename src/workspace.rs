@@ -3901,6 +3901,14 @@ impl Workspace {
                     });
                     cx.notify();
                 }
+                EditorEvent::ContinueInDrawer { question, answer } => {
+                    let (question, answer) = (question.clone(), answer.clone());
+                    this.ai_drawer.update(cx, |d, cx| d.continue_with(question, answer, cx));
+                    this.drawer_open = true;
+                    let drawer = this.ai_drawer.clone();
+                    drawer.update(cx, |d, cx| d.focus_input(window, cx));
+                    cx.notify();
+                }
                 EditorEvent::SavedToClose => {
                     this.confirm_unsaved(CloseAction::CloseTabs(vec![editor.clone()]), window, cx);
                 }

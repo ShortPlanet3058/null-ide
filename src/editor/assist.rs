@@ -19,7 +19,10 @@ use gpui::{
 use lsp_types::DiagnosticSeverity;
 use std::ops::Range;
 
-actions!(inline_ai, [SubmitPrompt, CancelPrompt, KeepChange, UndoChange, CloseNote, AskFollowUp, CloseFollowUp]);
+actions!(
+    inline_ai,
+    [SubmitPrompt, CancelPrompt, KeepChange, UndoChange, CloseNote, AskFollowUp, CloseFollowUp, SwitchAskChange]
+);
 
 /// Esc while the AI writes, with the keys in the code (a click there): it stops it. After
 /// the review's and the suggestions' keys, so it's this Esc that counts then.
@@ -32,6 +35,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", SubmitPrompt, Some("AiPrompt")),
         KeyBinding::new("escape", CancelPrompt, Some("AiPrompt")),
+        // Change or Ask, chosen (else a question asks, the rest changes).
+        KeyBinding::new("shift-tab", SwitchAskChange, Some("AiPrompt")),
         KeyBinding::new("tab", KeepChange, Some("Editor && ai_change")),
         KeyBinding::new("escape", UndoChange, Some("Editor && ai_change")),
         KeyBinding::new("escape", CloseNote, Some("Editor && ai_note")),
@@ -94,6 +99,8 @@ pub(super) struct Prompting {
     sends: String,
     /// Opened to ask about the code, not to change it.
     ask_only: bool,
+    /// Change or Ask as chosen (Some(true): ask); None: a question asks, the rest changes.
+    mode: Option<bool>,
     writing: bool,
     /// What the AI has written so far, shown as it arrives.
     preview: String,
@@ -279,6 +286,7 @@ impl Editor {
             error: if ask_only { None } else { error },
             sends,
             ask_only,
+            mode: ask_only.then_some(true),
             writing: false,
             preview: String::new(),
             failed: None,
@@ -318,13 +326,36 @@ impl Editor {
             (Some(error), true) => format!("Fix this error: {error}"),
             (None, true) => return,
         };
-        if prompt.ask_only || is_question(&typed) {
+        if prompt.mode.unwrap_or_else(|| is_question(&typed)) {
             return self.ask_question(instruction, window, cx);
         }
         // The field goes while the change is written: the keys go to its "Writing…" bar,
         // where Esc stops it and nothing typed reaches the code being rewritten.
         window.focus(&self.writing_focus);
         self.write_change(instruction, cx);
+    }
+
+    fn switch_ask_change(&mut self, _: &SwitchAskChange, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_mut() else { return };
+        let typed = prompt.input.read(cx).text().trim().to_string();
+        let asking = prompt.mode.unwrap_or_else(|| is_question(&typed));
+        prompt.mode = Some(!asking);
+        cx.notify();
+    }
+
+    /// The next of the provider's suggested models (the chip under ⌘I's field).
+    fn next_model(&mut self, cx: &mut Context<Self>) {
+        let ai = cx.global::<Settings>().ai.clone();
+        let id = ai.active();
+        let models: Vec<&str> = id.recommended().iter().map(|r| r.model).collect();
+        if models.is_empty() {
+            return;
+        }
+        let now = ai.model(id).unwrap_or_default();
+        let at = models.iter().position(|m| *m == now).map_or(0, |i| (i + 1) % models.len());
+        let next = models[at].to_string();
+        crate::settings::update(cx, |s| s.ai.providers.entry(id.key().into()).or_default().model = Some(next));
+        cx.notify();
     }
 
     pub(super) fn cancel_prompt(&mut self, _: &CancelPrompt, window: &mut Window, cx: &mut Context<Self>) {
@@ -713,6 +744,14 @@ impl Editor {
         cx.notify();
     }
 
+    /// The question and its answer carried on in the drawer, the note under the code closed.
+    pub(super) fn answer_to_drawer(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.note.take() else { return };
+        cx.emit(super::EditorEvent::ContinueInDrawer { question: note.question.clone(), answer: note.answer.clone() });
+        self.rebuild_blocks();
+        cx.notify();
+    }
+
     /// The answer kept as a note on the code's last line (the AI's), and the answer closed.
     pub(super) fn keep_answer_as_note(&mut self, cx: &mut Context<Self>) {
         let Some(note) = self.note.take() else { return };
@@ -845,7 +884,8 @@ impl Editor {
         if let Some(prompt) = &self.prompt {
             blocks.push(Block {
                 before_line: prompt.lines.start,
-                rows: 1 + prompt.added_rows,
+                // (Its field, and under it Change/Ask, what goes with it, the model.)
+                rows: 2 + prompt.added_rows,
                 kind: BlockKind::Prompt,
             });
             // The new code appears line by line as it's written, above the code it replaces.
@@ -1004,60 +1044,114 @@ impl Editor {
                     let tall = block.rows > 1;
                     // What goes with it, while nothing's wrong and nothing's being written.
                     let sends = (!prompt.writing && prompt.failed.is_none()).then(|| prompt.sends.clone());
+                    let typed = prompt.input.read(cx).text().trim().to_string();
+                    let asking = prompt.mode.unwrap_or_else(|| prompt.ask_only || is_question(&typed));
+                    let ai = cx.global::<Settings>().ai.clone();
+                    let model = ai.model(ai.active()).unwrap_or_default();
+                    let model_label = if model.is_empty() {
+                        ai.active().label().to_string()
+                    } else {
+                        format!("{} · {}", ai.active().label(), model.rsplit('/').next().unwrap_or(&model))
+                    };
+                    let switch_keys = crate::palette::shortcut(&SwitchAskChange, cx).unwrap_or_else(|| "⇧⇥".into());
+                    let mode_chip = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+                        ui::segment(on, &theme).id(id).cursor_pointer().text_size(px(ui::T_XS)).child(label).on_click(
+                            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                if let Some(prompt) = this.prompt.as_mut() {
+                                    prompt.mode = Some(id == "ai-ask");
+                                }
+                                cx.notify();
+                            }),
+                        )
+                    };
+                    let chips = div()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .h(lh)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .pl(px(22.))
+                        .text_size(px(ui::T_XS))
+                        .text_color(theme.faint)
+                        .child(
+                            ui::segmented(&theme)
+                                .child(mode_chip("ai-change", "Change", !asking, cx))
+                                .child(mode_chip("ai-ask", "Ask", asking, cx)),
+                        )
+                        .child(ui::key_words(&format!("{switch_keys} switch")))
+                        .children(sends.map(|sends| div().min_w_0().truncate().child(sends)))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("ai-model")
+                                .flex_none()
+                                .px(px(6.))
+                                .rounded(px(ui::R_KEY))
+                                .border_1()
+                                .border_color(theme.hairline)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .tooltip(ui::tip("The next suggested model", None))
+                                .child(model_label)
+                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.next_model(cx))),
+                        );
                     out.push(
                         place(div())
-                            // While it writes, the keys are here (see `writing_focus`).
-                            .when(prompt.writing, |d| d.track_focus(&self.writing_focus))
-                            // A click on it stays on it (not, through it, in the code below).
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .key_context("AiPrompt")
-                            .on_action(cx.listener(Self::submit_prompt))
-                            .on_action(cx.listener(Self::cancel_prompt))
                             .flex()
-                            .when(tall, |d| d.items_start().pt(px(4.)))
-                            .when(!tall, |d| d.items_center())
-                            .gap(px(10.))
-                            .px(px(10.))
-                            .rounded(px(ui::R_CONTROL))
-                            .border_1()
-                            .border_color(if prompt.writing { theme.caret.opacity(0.5) } else { theme.hairline })
-                            .bg(theme.raised)
-                            .text_size(px(ui::T_MD))
-                            .child(div().text_color(theme.caret).child("✦"))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_color(theme.foreground)
-                                    .children(status.map(|s| div().text_color(theme.muted).child(s)))
-                                    .when(!prompt.writing, |d| d.child(prompt.input.clone())),
+                                    .h(lh * (1 + prompt.added_rows) as f32)
+                                    .w_full()
+                                    // While it writes, the keys are here (see `writing_focus`).
+                                    .when(prompt.writing, |d| d.track_focus(&self.writing_focus))
+                                    // A click on it stays on it (not, through it, in the code below).
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .key_context("AiPrompt")
+                                    .on_action(cx.listener(Self::submit_prompt))
+                                    .on_action(cx.listener(Self::cancel_prompt))
+                                    .on_action(cx.listener(Self::switch_ask_change))
+                                    .flex()
+                                    .when(tall, |d| d.items_start().pt(px(4.)))
+                                    .when(!tall, |d| d.items_center())
+                                    .gap(px(10.))
+                                    .px(px(10.))
+                                    .rounded(px(ui::R_CONTROL))
+                                    .border_1()
+                                    .border_color(if prompt.writing {
+                                        theme.caret.opacity(0.5)
+                                    } else {
+                                        theme.hairline
+                                    })
+                                    .bg(theme.raised)
+                                    .text_size(px(ui::T_MD))
+                                    .child(div().text_color(theme.caret).child("✦"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_color(theme.foreground)
+                                            .children(status.map(|s| div().text_color(theme.muted).child(s)))
+                                            .when(!prompt.writing, |d| d.child(prompt.input.clone())),
+                                    )
+                                    .children(failed_long.map(|f| {
+                                        div()
+                                            .max_w(px(360.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_color(theme.error)
+                                            .child(f)
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(ui::T_XS))
+                                            .text_color(if prompt.failed.is_some() { theme.error } else { theme.muted })
+                                            .child(ui::key_words(hint)),
+                                    ),
                             )
-                            .children(sends.map(|sends| {
-                                div()
-                                    .flex_none()
-                                    .max_w(px(420.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_size(px(ui::T_XS))
-                                    .text_color(theme.faint)
-                                    .child(sends)
-                            }))
-                            .children(failed_long.map(|f| {
-                                div()
-                                    .max_w(px(360.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(theme.error)
-                                    .child(f)
-                            }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(ui::T_XS))
-                                    .text_color(if prompt.failed.is_some() { theme.error } else { theme.muted })
-                                    .child(ui::key_words(hint)),
-                            )
+                            .child(chips)
                             .into_any_element(),
                     );
                 }
@@ -1204,6 +1298,20 @@ impl Editor {
                                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                             this.keep_answer_as_note(cx)
                                         })),
+                                )
+                                // A conversation growing: on in the drawer, with room for it.
+                                .child(
+                                    div()
+                                        .id("answer-to-drawer")
+                                        .flex_none()
+                                        .text_size(px(ui::T_XS))
+                                        .text_color(theme.muted)
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(theme.foreground))
+                                        .child("In the drawer")
+                                        .on_click(
+                                            cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.answer_to_drawer(cx)),
+                                        ),
                                 )
                             })
                     });
