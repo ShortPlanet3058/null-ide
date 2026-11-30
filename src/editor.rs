@@ -42,7 +42,7 @@ pub use assist::{Block, BlockKind};
 pub use bookmarks::{NextBookmark, PreviousBookmark, ToggleBookmark};
 pub use breakpoints::{BreakWhen, Breakpoint, ToggleBreakpoint};
 pub use completion::CompletionMenu;
-pub use notes::{AddNote, LineNote};
+pub use notes::{AddNote, KeepAnswerAsNote, LineNote, RemoveAiNoteHere, ReplyToNoteHere};
 
 /// Markdown for `html` copied along with `text`, when it's the same words (not left over
 /// from an earlier copy) and says more than the plain text does.
@@ -4430,8 +4430,14 @@ impl Editor {
         self.close_fixes(cx);
     }
 
+    /// F12 (⌘-click's key): a link at the caret is followed (Markdown's, a URL in a
+    /// comment), else the definition of the name there.
     fn go_to_definition(&mut self, _: &GoToDefinition, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_definition_at(self.selection.head, cx);
+        let at = self.selection.head;
+        match self.link_under(at) {
+            Some((_, target)) => self.follow_link(target, cx),
+            None => self.go_to_definition_at(at, cx),
+        }
     }
 
     fn peek_definition(&mut self, _: &PeekDefinition, _: &mut Window, cx: &mut Context<Self>) {
@@ -4949,6 +4955,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::toggle_breakpoint))
             .on_action(cx.listener(Self::toggle_bookmark))
             .on_action(cx.listener(Self::add_note))
+            .on_action(cx.listener(Self::keep_answer_by_keys))
+            .on_action(cx.listener(Self::reply_here))
+            .on_action(cx.listener(Self::remove_ai_note_here))
             .on_action(cx.listener(Self::next_bookmark))
             .on_action(cx.listener(Self::previous_bookmark))
             .on_action(cx.listener(Self::expand_selection))

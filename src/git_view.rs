@@ -5,10 +5,10 @@
 use crate::git::{self, FileStatus};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window,
-    actions, div, prelude::*, svg,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window, actions, div,
+    prelude::*, svg,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -478,7 +478,7 @@ impl GitView {
                 .cursor_pointer()
                 .when(!on, |p| p.hover(|s| s.text_color(theme.foreground)))
                 .child(crate::roots::ProjectRoots::label_among(&repos, &repo))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::PickRepo(repo.clone()))))
+                .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::PickRepo(repo.clone()))))
         });
         Some(div().px(px(12.)).pt(px(10.)).child(ui::segmented(&theme).children(pieces)).into_any_element())
     }
@@ -1048,13 +1048,16 @@ impl GitView {
                                 }),
                         ),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.shown = Some(id.clone());
-                    if let Some(commit) = this.history.iter().find(|c| c.id == id).cloned() {
-                        cx.emit(GitViewEvent::ShowCommit(commit));
-                    }
-                    cx.notify();
-                }))
+                .on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), _, cx| {
+                        this.shown = Some(id.clone());
+                        if let Some(commit) = this.history.iter().find(|c| c.id == id).cloned() {
+                            cx.emit(GitViewEvent::ShowCommit(commit));
+                        }
+                        cx.notify();
+                    }),
+                )
         }
         .into_any_element()
     }
@@ -1071,7 +1074,7 @@ impl GitView {
                 .when(on, |t| t.border_b_1().border_color(theme.line_strong))
                 .when(!on, |t| t.hover(|s| s.text_color(theme.foreground)))
                 .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_tab(which, cx)))
+                .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.show_tab(which, cx)))
         };
         div()
             .flex()
@@ -1165,7 +1168,7 @@ impl GitView {
             (a, b) => format!("↑{a} ↓{b}"),
         };
         let button = |id: &'static str, label: &'static str, event: fn() -> GitViewEvent| {
-            ui::button(id, label, &theme).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event())))
+            ui::button(id, label, &theme).on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(event())))
         };
         Some(
             ui::card(&theme)
@@ -1218,24 +1221,26 @@ impl GitView {
                     .items_center()
                     .gap(px(8.))
                     .when(ai, |d| {
-                        d.child(ui::link("git-draft", "✦ Draft", &theme).text_size(px(ui::T_SM)).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
+                        d.child(ui::link("git-draft", "✦ Draft", &theme).text_size(px(ui::T_SM)).on_press(
+                            &theme,
+                            cx.listener(|this, _: &(), _, cx| {
                                 let files = this.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
                                 cx.emit(GitViewEvent::Draft(files));
-                            },
-                        )))
+                            }),
+                        ))
                         .child(
-                            ui::link("git-review", "Review", &theme).text_size(px(ui::T_SM)).on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
+                            ui::link("git-review", "Review", &theme).text_size(px(ui::T_SM)).on_press(
+                                &theme,
+                                cx.listener(|this, _: &(), _, cx| {
                                     let files = this.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
                                     cx.emit(GitViewEvent::Review(files));
-                                },
-                            )),
+                                }),
+                            ),
                         )
                     })
                     .child(div().flex_1())
                     .child(ui::primary_button("git-commit", commit_label, can_commit, &theme).when(can_commit, |b| {
-                        b.on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::CommitAsked)))
+                        b.on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitViewEvent::CommitAsked)))
                     })),
             )
             .into_any_element()
@@ -1279,7 +1284,7 @@ impl GitView {
                 ui::checkbox(file.kept, partly, &theme)
                     .cursor_pointer()
                     .id(("git-keep", ix))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_file(ix, cx))),
+                    .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.toggle_file(ix, cx))),
             )
             .child(
                 div()
@@ -1302,7 +1307,7 @@ impl GitView {
                             .text_size(px(ui::T_SM))
                             .child(format!("{folder}{note}")),
                     )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::Open(path.clone())))),
+                    .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::Open(path.clone())))),
             )
             .when(many, |r| {
                 r.child(
@@ -1320,12 +1325,15 @@ impl GitView {
                                     0.
                                 }))),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(f) = this.files.get_mut(ix) {
-                                f.unfolded = !f.unfolded;
-                            }
-                            cx.notify();
-                        })),
+                        .on_press(
+                            &theme,
+                            cx.listener(move |this, _: &(), _, cx| {
+                                if let Some(f) = this.files.get_mut(ix) {
+                                    f.unfolded = !f.unfolded;
+                                }
+                                cx.notify();
+                            }),
+                        ),
                 )
             })
             .child(counts(file.added, file.removed, &theme, cx));
@@ -1352,7 +1360,7 @@ impl GitView {
                     .child(ui::checkbox(part.kept, false, &theme))
                     .child(div().flex_none().child(lines))
                     .child(div().min_w_0().truncate().text_color(theme.muted).code_font(cx).child(part.label.clone()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_part(ix, p, cx)))
+                    .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.toggle_part(ix, p, cx)))
             }))
         });
         div().px(px(6.)).flex().flex_col().child(row).children(parts).into_any_element()
@@ -1387,7 +1395,7 @@ impl Render for GitView {
             Tab::GitHub => self.render_github(cx),
             Tab::History => self.render_history(cx),
         };
-        div()
+        ui::controls(div())
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()

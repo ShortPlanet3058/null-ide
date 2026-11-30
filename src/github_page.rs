@@ -7,7 +7,7 @@ use crate::editor::{Editor, EditorEvent, Thread};
 use crate::github::{self, Checks, Comment, IssueDetail, MergeHow, PullDetail};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Subscription,
     Task, Window, actions, div, prelude::*,
@@ -103,7 +103,8 @@ impl GitHubPage {
             replying: None,
             sending: false,
             focus_next: None,
-            focus_handle: cx.focus_handle(),
+            // (A stop itself: Tab from the page goes to its first button.)
+            focus_handle: cx.focus_handle().tab_stop(true),
             loading: None,
             file_task: None,
             _subscriptions: subscriptions,
@@ -451,7 +452,7 @@ impl Render for GitHubPage {
             Some(false) => window.focus(&self.focus_handle),
             None => {}
         }
-        let page = div()
+        let page = ui::tabbing(div())
             .key_context("GitHubPage")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
@@ -462,7 +463,7 @@ impl Render for GitHubPage {
             .text_size(px(ui::T_MD));
         let close =
             ui::icon_button_for("close-github", "icons/x.svg", "Close", Some(Box::new(CloseGitHubPage)), &theme)
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GitHubPageEvent::Close)));
+                .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitHubPageEvent::Close)));
         let Some(detail) = &self.detail else {
             let said = self.error.clone().unwrap_or_else(|| format!("Reading #{} from GitHub…", self.number));
             return page.child(
@@ -566,7 +567,7 @@ impl Render for GitHubPage {
                                             })
                                     }),
                             )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_file(ix, cx)))
+                            .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.show_file(ix, cx)))
                             .into_any_element(),
                     );
                 }
@@ -645,7 +646,7 @@ impl Render for GitHubPage {
                             } else {
                                 ui::primary_button("pull-merge", "Merge", true, &theme)
                             }
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.merge(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.merge(window, cx))),
                         )
                         .child(ui::button("pull-approve", "Approve", &theme).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -655,18 +656,19 @@ impl Render for GitHubPage {
                         ))
                     })
                     .when(is_pull, |d| {
-                        d.child(ui::button("pull-checkout", "Check Out", &theme).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
+                        d.child(ui::button("pull-checkout", "Check Out", &theme).on_press(
+                            &theme,
+                            cx.listener(|this, _: &(), _, cx| {
                                 let n = this.number;
                                 this.act(format!("Checked out #{n}'s branch."), github::check_out, cx)
-                            },
-                        )))
+                            }),
+                        ))
                     })
                     .child(
                         ui::link("github-open", "Open on GitHub", &theme)
                             .px(px(6.))
                             .text_size(px(ui::T_SM))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url))),
+                            .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.open_url(&url))),
                     ),
             );
 
@@ -699,7 +701,7 @@ impl Render for GitHubPage {
                         &theme,
                     )
                     .when(ready, |b| {
-                        b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.send(&SendComment, window, cx)))
+                        b.on_press(&theme, cx.listener(|this, _: &(), window, cx| this.send(&SendComment, window, cx)))
                     }),
                 )
         };
@@ -755,7 +757,7 @@ impl Render for GitHubPage {
                 0 => String::new(),
                 n => n.to_string(),
             }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_conversation(cx)));
+            .on_press(&theme, cx.listener(|this, _: &(), _, cx| this.show_conversation(cx)));
         page.child(header).child(
             div()
                 .flex_1()

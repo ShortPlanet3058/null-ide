@@ -5,7 +5,7 @@
 use super::{GitView, GitViewEvent};
 use crate::github::{self, Account, Checks, Issue, Pull};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{ClickEvent, Context, Window, div, prelude::*};
 
 gpui::actions!(git_view, [CreatePull, CancelPull]);
@@ -253,7 +253,7 @@ impl GitView {
                     d.child(
                         div().flex().px(px(ui::INSET)).pt(px(8.)).text_size(px(ui::T_SM)).child(
                             ui::link("github-retry", if self.github.reading { "Asking…" } else { "Try Again" }, &theme)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_github(cx))),
+                                .on_press(&theme, cx.listener(|this, _: &(), _, cx| this.refresh_github(cx))),
                         ),
                     )
                 })
@@ -281,7 +281,7 @@ impl GitView {
                 .mb(px(8.))
                 .cursor_pointer()
                 .child(ui::card(&theme).child(pull_row(&pull, false, &theme)))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::ShowPull(number))))
+                .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::ShowPull(number))))
                 .into_any_element()
         } else if self.github.creating {
             self.render_create_form(&theme, cx)
@@ -306,7 +306,7 @@ impl GitView {
                 )
                 .child(
                     link("github-create", "Create…".into())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_create_form(window, cx))),
+                        .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.open_create_form(window, cx))),
                 )
                 .into_any_element()
         };
@@ -327,10 +327,13 @@ impl GitView {
                 .cursor_pointer()
                 .when(!on, |c| c.hover(|s| s.text_color(theme.foreground)))
                 .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.github.list = which;
-                    cx.notify();
-                }))
+                .on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), _, cx| {
+                        this.github.list = which;
+                        cx.notify();
+                    }),
+                )
         };
         let other_state = if self.github.closed { "Show Open" } else { "Show Closed" };
         let chips = ui::segmented(&theme)
@@ -359,7 +362,7 @@ impl GitView {
                         .rounded(px(ui::R_ROW))
                         .hover(|s| s.bg(ui::hover(&theme)))
                         .child(pull_row(pull, asked, &theme))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::ShowPull(number))))
+                        .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::ShowPull(number))))
                         .into_any_element(),
                 );
             }
@@ -374,7 +377,7 @@ impl GitView {
                         .rounded(px(ui::R_ROW))
                         .hover(|s| s.bg(ui::hover(&theme)))
                         .child(issue_row(issue, &theme))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::ShowIssue(number))))
+                        .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::ShowIssue(number))))
                         .into_any_element(),
                 );
             }
@@ -433,7 +436,7 @@ impl GitView {
                     .child(div().flex_1().truncate().child(format!("Signed in as {login} (gh)")))
                     .child(
                         ui::link("github-refresh", if self.github.reading { "Refreshing…" } else { "Refresh" }, &theme)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_github(cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), _, cx| this.refresh_github(cx))),
                     ),
             )
             .into_any_element()
@@ -486,10 +489,13 @@ impl GitView {
                             .text_color(theme.muted)
                             .child(ui::checkbox(draft, false, theme))
                             .child("Draft")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.github.draft = !this.github.draft;
-                                cx.notify();
-                            })),
+                            .on_press(
+                                &theme,
+                                cx.listener(|this, _: &(), _, cx| {
+                                    this.github.draft = !this.github.draft;
+                                    cx.notify();
+                                }),
+                            ),
                     )
                     .child(div().flex_1())
                     .child(ui::link("github-cancel", "Cancel", theme).on_click(

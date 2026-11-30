@@ -16,6 +16,7 @@ use crate::settings_panel::{Section, SettingsPanel, SettingsPanelEvent, Shortcut
 use crate::terminal::{Shell, TerminalEvent, TerminalView};
 use crate::theme::{Theme, ThemeName};
 use crate::ui;
+use crate::ui::Pressable as _;
 use crate::ui::px;
 use crate::welcome::{Welcome, WelcomeEvent};
 use gpui::AnimationExt as _;
@@ -181,6 +182,8 @@ actions!(
         FinishJoining,
         /// The Debug panel closed (the session stopped).
         CloseDebugPanel,
+        /// The keys to the Debug panel (Tab through its rows and buttons).
+        FocusDebugPanel,
         /// In an open menu (a tab's, the text's): the arrows, Return, Esc.
         PopupNext,
         PopupPrevious,
@@ -333,6 +336,7 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("secondary-shift-e", ShowFiles, ctx),
         KeyBinding::new("escape", FocusCode, Some("FileTree")),
+        KeyBinding::new("escape", FocusCode, Some("Controls")),
         KeyBinding::new("secondary-\\", FocusOtherSide, ctx),
         KeyBinding::new("down", PopupNext, Some("PopupMenu")),
         KeyBinding::new("up", PopupPrevious, Some("PopupMenu")),
@@ -1002,6 +1006,10 @@ pub struct Workspace {
     tab_scroll: [gpui::ScrollHandle; 2],
     /// An open menu (a tab's, the text's) has the keys while it shows; where they were.
     menu_focus: FocusHandle,
+    /// The Tests panel's, for its rows by keys.
+    tests_focus: FocusHandle,
+    /// The Debug panel's, for its controls by keys.
+    debug_focus: FocusHandle,
     menu_keys_from: Option<FocusHandle>,
     /// The menu's item the keys are on.
     menu_selected: Option<usize>,
@@ -1372,6 +1380,9 @@ impl Workspace {
             tab_scroll: [gpui::ScrollHandle::new(), gpui::ScrollHandle::new()],
             tab_motion: Default::default(),
             menu_focus: cx.focus_handle(),
+            // (Stops themselves: Tab from the panel goes to its first row, not elsewhere's.)
+            tests_focus: cx.focus_handle().tab_stop(true),
+            debug_focus: cx.focus_handle().tab_stop(true),
             menu_keys_from: None,
             menu_selected: None,
             window_state: None,
@@ -6015,6 +6026,30 @@ impl Workspace {
         if self.active_editor().is_some() && self.branch.is_some() {
             commands.push((Git, "Review the File's Changes Here".into(), Box::new(crate::editor::ReviewChangesHere)));
         }
+        // What AI showed by the caret, and in the terminal: kept, replied to, put to use.
+        if let Some(editor) = self.active_editor().map(|e| e.read(cx)) {
+            if editor.answer_showing() {
+                commands.push((Ai, "Keep the Answer as a Note".into(), Box::new(crate::editor::KeepAnswerAsNote)));
+            }
+            if editor.thread_here().is_some() {
+                commands.push((Ai, "Reply to the Conversation Here".into(), Box::new(crate::editor::ReplyToNoteHere)));
+            }
+            if editor.ai_note_here().is_some() {
+                commands.push((Ai, "Remove the AI's Note Here".into(), Box::new(crate::editor::RemoveAiNoteHere)));
+            }
+        }
+        if let Some(terminal) = self.terminal().map(|t| t.read(cx)) {
+            if terminal.suggested_fix().is_some() {
+                commands.push((
+                    Ai,
+                    "Put the Suggested Fix on the Line".into(),
+                    Box::new(crate::terminal::PutFixOnLine),
+                ));
+            }
+            if terminal.explaining() {
+                commands.push((Ai, "Close the Explanation".into(), Box::new(crate::terminal::CloseExplanation)));
+            }
+        }
         if self.tests.as_ref().is_some_and(|t| !t.is_empty()) {
             commands.push((View, "Run All Tests".into(), Box::new(RunAllTests)));
             commands.push((View, "Run Failed Tests".into(), Box::new(RunFailedTests)));
@@ -6026,6 +6061,7 @@ impl Workspace {
         }
         if self.debug_panel_open {
             commands.push((Go, "Close the Debug Panel".into(), Box::new(CloseDebugPanel)));
+            commands.push((Go, "Go to the Debug Panel".into(), Box::new(FocusDebugPanel)));
             if self.debugged_test.is_some() {
                 commands.push((Go, "Debug Again".into(), Box::new(DebugAgain)));
             }
@@ -7569,6 +7605,9 @@ impl Workspace {
         settings::update(cx, |s| s.sidebar_visible = true);
         self.leave_hidden_focus(window, cx);
         self.find_tests(cx);
+        // The keys to the panel: Tab goes through its rows (Return goes to a test; its ▶
+        // runs it), Esc back to the code.
+        window.focus(&self.tests_focus);
         cx.notify();
     }
 
@@ -7812,15 +7851,21 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(summary))
             .when(!failed.is_empty(), |d| {
                 let (command, which) = (failed_command.join("; "), failed.clone());
-                d.child(ui::link("tests-run-failed", "Run Failed", &theme).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| this.run_tests(command.clone(), which.clone(), window, cx),
-                )))
+                d.child(ui::link("tests-run-failed", "Run Failed", &theme).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| {
+                        this.run_tests(command.clone(), which.clone(), window, cx)
+                    }),
+                ))
             })
             .when_some(everything, |d, command| {
                 let which = all.clone();
-                d.child(ui::link("tests-run-all", "Run All", &theme).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| this.run_tests(command.clone(), which.clone(), window, cx),
-                )))
+                d.child(ui::link("tests-run-all", "Run All", &theme).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| {
+                        this.run_tests(command.clone(), which.clone(), window, cx)
+                    }),
+                ))
             });
         // A row for each file, then one for each of its tests.
         let rows: Vec<(usize, Option<usize>)> = files
@@ -7856,10 +7901,16 @@ impl Workspace {
                                 .hover(|s| s.bg(ui::hover(&theme)))
                                 .child(svg().path("icons/play.svg").size(px(10.)).text_color(theme.muted))
                                 .when_some(command, |d, command| {
-                                    d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.run_tests(command.clone(), which.clone(), window, cx)
-                                    }))
+                                    // (Reached by Tab too: shown while it has the keys.)
+                                    let lit = theme.accent_soft;
+                                    d.on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), window, cx| {
+                                            cx.stop_propagation();
+                                            this.run_tests(command.clone(), which.clone(), window, cx)
+                                        }),
+                                    )
+                                    .focus(move |s| s.visible().bg(lit))
                                 })
                         };
                         let line = match t {
@@ -7883,9 +7934,12 @@ impl Workspace {
                                     .hover(|s| s.bg(ui::hover(&theme)))
                                     .child(div().flex_1().min_w_0().truncate().child(shown))
                                     .child(run(file.command.clone(), which))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.open_file(path.clone(), window, cx)
-                                    }))
+                                    .on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), window, cx| {
+                                            this.open_file(path.clone(), window, cx)
+                                        }),
+                                    )
                             }
                             Some(t) => {
                                 let test = &file.tests[t];
@@ -7941,9 +7995,12 @@ impl Workspace {
                                             })
                                     })
                                     .child(run(Some(test.command.clone()), vec![key]))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.go_to(path.clone(), lsp_types::Range::new(at, at), window, cx)
-                                    }))
+                                    .on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), window, cx| {
+                                            this.go_to(path.clone(), lsp_types::Range::new(at, at), window, cx)
+                                        }),
+                                    )
                             }
                         };
                         div().w_full().px(px(6.)).child(line).into_any_element()
@@ -7955,7 +8012,14 @@ impl Workspace {
         .flex_1()
         .min_h_0()
         .pt(px(2.));
-        div().size_full().flex().flex_col().child(header).child(list).into_any_element()
+        ui::controls(div())
+            .track_focus(&self.tests_focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(list)
+            .into_any_element()
     }
 
     /// Goes to line `row` of the open file from its outline, the text taking the keys.
@@ -9424,7 +9488,7 @@ impl Workspace {
                 .tooltip(ui::tip(tip, Some(action)))
                 .child(label)
                 .active(|s| s.opacity(0.7))
-                .on_click(move |_, window, cx| window.dispatch_action(run.boxed_clone(), cx))
+                .on_press(&theme, move |_, window, cx| window.dispatch_action(run.boxed_clone(), cx))
         };
         let controls: Vec<gpui::Stateful<gpui::Div>> = match &debugger.state {
             DebugState::Stopped(_) => vec![
@@ -9444,13 +9508,14 @@ impl Workspace {
             }
             _ => vec![button("dbg-stop", "Stop", "Stop debugging", Box::new(StopDebugging))],
         };
-        let close = ui::icon_button("close-debug", "icons/x.svg", "Close", &theme).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
+        let close = ui::icon_button("close-debug", "icons/x.svg", "Close", &theme).on_press(
+            &theme,
+            cx.listener(|this, _: &(), _, cx| {
                 this.debugger.update(cx, |d, cx| d.stop(cx));
                 this.debug_panel_open = false;
                 cx.notify();
-            },
-        ));
+            }),
+        );
         let stopped = match &debugger.state {
             DebugState::Stopped(stop) => Some(stop.clone()),
             _ => None,
@@ -9469,10 +9534,13 @@ impl Workspace {
                 .text_color(theme.faint)
                 .hover(|s| s.text_color(theme.foreground))
                 .child(if showing_output { "Variables" } else { "Output" })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.debug_show_output = !this.debug_show_output;
-                    cx.notify();
-                }))
+                .on_press(
+                    &theme,
+                    cx.listener(|this, _: &(), _, cx| {
+                        this.debug_show_output = !this.debug_show_output;
+                        cx.notify();
+                    }),
+                )
         });
         let header = div()
             .h(px(32.))
@@ -9538,10 +9606,13 @@ impl Workspace {
                                 .child(value)
                         })
                         .when(reference > 0, |d| {
-                            d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let path = path.clone();
-                                this.debugger.update(cx, |d, cx| d.toggle_unfolded(path, cx));
-                            }))
+                            d.cursor_pointer().on_press(
+                                &theme,
+                                cx.listener(move |this, _: &(), _, cx| {
+                                    let path = path.clone();
+                                    this.debugger.update(cx, |d, cx| d.toggle_unfolded(path, cx));
+                                }),
+                            )
                         })
                 });
                 let watches: Vec<AnyElement> = debugger
@@ -9579,9 +9650,12 @@ impl Workspace {
                                     .size(px(16.))
                                     .invisible()
                                     .group_hover(group, |s| s.visible())
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.debugger.update(cx, |d, cx| d.remove_watch(ix, cx));
-                                    })),
+                                    .on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), _, cx| {
+                                            this.debugger.update(cx, |d, cx| d.remove_watch(ix, cx));
+                                        }),
+                                    ),
                             )
                             .into_any_element()
                     })
@@ -9612,11 +9686,14 @@ impl Workspace {
                         })
                         .child(div().min_w_0().truncate().child(frame.name.clone()))
                         .children(place.map(|p| div().flex_none().text_color(theme.faint).child(p)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if has_source {
-                                this.debugger.update(cx, |d, cx| d.select_frame(i, cx));
-                            }
-                        }))
+                        .on_press(
+                            &theme,
+                            cx.listener(move |this, _: &(), _, cx| {
+                                if has_source {
+                                    this.debugger.update(cx, |d, cx| d.select_frame(i, cx));
+                                }
+                            }),
+                        )
                 });
                 let column = |id: &'static str| {
                     div().id(id).flex_1().min_w_0().h_full().overflow_y_scroll().flex().flex_col().gap(px(3.))
@@ -9687,7 +9764,8 @@ impl Workspace {
             }
         };
         Some(
-            div()
+            ui::controls(div())
+                .track_focus(&self.debug_focus)
                 .flex_none()
                 .h(gpui::px(TERMINAL_HEIGHT * 0.8))
                 .flex()
@@ -13706,6 +13784,10 @@ impl Render for Workspace {
                 if this.joining.is_some() {
                     this.finish_joining(window, cx)
                 }
+            }))
+            .on_action(cx.listener(|this, _: &FocusDebugPanel, window, cx| {
+                window.focus(&this.debug_focus);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseDebugPanel, window, cx| {
                 this.debugger.update(cx, |d, cx| d.stop(cx));

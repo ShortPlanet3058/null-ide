@@ -4,7 +4,7 @@
 use super::{GitView, GitViewEvent};
 use crate::git;
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{ClickEvent, Context, Focusable as _, PromptLevel, Window, div, prelude::*};
 
 gpui::actions!(git_view, [NameBranch, RenameBranch, CancelRename]);
@@ -264,11 +264,14 @@ impl GitView {
                         div().flex_1().min_w_0().truncate().code_font(cx).text_size(px(ui::T_SM)).child(name.clone()),
                     )
                     .child(div().flex_none().text_size(px(ui::T_XS)).text_color(theme.muted).child(counts))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.picked =
-                            if this.picked.as_deref() == Some(pick.as_str()) { None } else { Some(pick.clone()) };
-                        cx.notify();
-                    }))
+                    .on_press(
+                        &theme,
+                        cx.listener(move |this, _: &(), _, cx| {
+                            this.picked =
+                                if this.picked.as_deref() == Some(pick.as_str()) { None } else { Some(pick.clone()) };
+                            cx.notify();
+                        }),
+                    )
                     .into_any_element(),
             );
             if !picked {
@@ -278,24 +281,29 @@ impl GitView {
             if !branch.current {
                 let (a, b, c) = (name.clone(), name.clone(), name.clone());
                 actions = actions
-                    .child(link(format!("switch-{name}"), "Switch").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
+                    .child(link(format!("switch-{name}"), "Switch").on_press(
+                        &theme,
+                        cx.listener(move |_, _: &(), _, cx| {
                             cx.emit(GitViewEvent::SwitchTo(git::Branch {
                                 name: a.clone(),
                                 current: false,
                                 remote: false,
                                 when: String::new(),
                             }))
-                        },
-                    )))
-                    .child(link(format!("merge-{name}"), "Merge In").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
+                        }),
+                    ))
+                    .child(link(format!("merge-{name}"), "Merge In").on_press(
+                        &theme,
+                        cx.listener(move |_, _: &(), _, cx| {
                             cx.emit(GitViewEvent::Join { branch: b.clone(), rebase: false })
-                        },
-                    )))
-                    .child(link(format!("rebase-{name}"), "Rebase Onto").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::Join { branch: c.clone(), rebase: true }),
-                    )));
+                        }),
+                    ))
+                    .child(link(format!("rebase-{name}"), "Rebase Onto").on_press(
+                        &theme,
+                        cx.listener(move |_, _: &(), _, cx| {
+                            cx.emit(GitViewEvent::Join { branch: c.clone(), rebase: true })
+                        }),
+                    ));
             }
             let (r, d) = (name.clone(), name.clone());
             actions = actions.child(link(format!("rename-{name}"), "Rename").on_click(
@@ -333,11 +341,17 @@ impl GitView {
                                 .text_color(theme.muted)
                                 .child(short.clone()),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.picked =
-                                if this.picked.as_deref() == Some(pick.as_str()) { None } else { Some(pick.clone()) };
-                            cx.notify();
-                        }))
+                        .on_press(
+                            &theme,
+                            cx.listener(move |this, _: &(), _, cx| {
+                                this.picked = if this.picked.as_deref() == Some(pick.as_str()) {
+                                    None
+                                } else {
+                                    Some(pick.clone())
+                                };
+                                cx.notify();
+                            }),
+                        )
                         .into_any_element(),
                 );
                 if picked {
@@ -346,27 +360,30 @@ impl GitView {
                     remote_sections.push(
                         actions_row()
                             .when(!here, |row| {
-                                row.child(link(format!("switch-{full}"), "Switch").on_click(cx.listener(
-                                    move |_, _: &ClickEvent, _, cx| {
+                                row.child(link(format!("switch-{full}"), "Switch").on_press(
+                                    &theme,
+                                    cx.listener(move |_, _: &(), _, cx| {
                                         cx.emit(GitViewEvent::SwitchTo(git::Branch {
                                             name: a.clone(),
                                             current: false,
                                             remote: true,
                                             when: String::new(),
                                         }))
-                                    },
-                                )))
+                                    }),
+                                ))
                             })
-                            .child(link(format!("merge-{full}"), "Merge In").on_click(cx.listener(
-                                move |_, _: &ClickEvent, _, cx| {
+                            .child(link(format!("merge-{full}"), "Merge In").on_press(
+                                &theme,
+                                cx.listener(move |_, _: &(), _, cx| {
                                     cx.emit(GitViewEvent::Join { branch: b.clone(), rebase: false })
-                                },
-                            )))
-                            .child(link(format!("rebase-{full}"), "Rebase Onto").on_click(cx.listener(
-                                move |_, _: &ClickEvent, _, cx| {
+                                }),
+                            ))
+                            .child(link(format!("rebase-{full}"), "Rebase Onto").on_press(
+                                &theme,
+                                cx.listener(move |_, _: &(), _, cx| {
                                     cx.emit(GitViewEvent::Join { branch: c.clone(), rebase: true })
-                                },
-                            )))
+                                }),
+                            ))
                             .into_any_element(),
                     );
                 }
@@ -436,7 +453,7 @@ impl GitView {
                 div().flex().items_center().pr(px(16.)).child(div().flex_1().child(heading("Set aside"))).child(
                     div().pt(px(10.)).text_size(px(ui::T_SM)).child(
                         link("set-aside-now".into(), "Set Changes Aside")
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::SetAside))),
+                            .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitViewEvent::SetAside))),
                     ),
                 ),
             )

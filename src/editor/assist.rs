@@ -126,7 +126,7 @@ pub(super) struct Note {
     /// What else the question goes with (a failed test run's output).
     extra: String,
     question: String,
-    answer: String,
+    pub(super) answer: String,
     /// A follow-up question, once the answer's there.
     follow_up: Entity<TextInput>,
     /// Rows it takes beyond its first, with several lines typed.

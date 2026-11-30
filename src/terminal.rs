@@ -27,7 +27,22 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-actions!(terminal, [Copy, Paste, Clear, Find, FindNext, FindPrevious, CloseFind, PreviousCommand, NextCommand]);
+actions!(
+    terminal,
+    [
+        Copy,
+        Paste,
+        Clear,
+        Find,
+        FindNext,
+        FindPrevious,
+        CloseFind,
+        PreviousCommand,
+        NextCommand,
+        PutFixOnLine,
+        CloseExplanation
+    ]
+);
 
 /// The terminal's text is a point smaller than the editor's, and follows it (⌘+ / ⌘-).
 const FONT_SIZE_BELOW_EDITOR: f32 = 1.;
@@ -1231,6 +1246,31 @@ impl TerminalView {
     }
 
     /// Types the command an explanation gave on the prompt's line, for Return to run.
+    /// What went wrong was explained, with a command to fix it: that command, from ⌘K.
+    pub fn suggested_fix(&self) -> Option<String> {
+        match &self.ai {
+            Some(TerminalAi::Explaining { answer, .. }) => crate::terminal_ai::explanation(answer).1,
+            _ => None,
+        }
+    }
+
+    pub fn explaining(&self) -> bool {
+        matches!(self.ai, Some(TerminalAi::Explaining { .. }))
+    }
+
+    fn put_fix_on_line(&mut self, _: &PutFixOnLine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fix) = self.suggested_fix() {
+            self.put_on_line(&fix, window, cx);
+        }
+    }
+
+    fn close_explanation(&mut self, _: &CloseExplanation, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai = None;
+        self.went_wrong = None;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
     fn put_on_line(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.ai = None;
         self.went_wrong = None;
@@ -1629,6 +1669,8 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .key_context("Terminal")
+            .on_action(cx.listener(Self::put_fix_on_line))
+            .on_action(cx.listener(Self::close_explanation))
             // Files dropped on the terminal are typed in, quoted for the shell, as Terminal does.
             .on_drop(cx.listener(|this, dropped: &gpui::ExternalPaths, _, _| {
                 this.write(shell_words(dropped.paths()).into_bytes())
