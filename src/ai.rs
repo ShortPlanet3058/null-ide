@@ -223,23 +223,25 @@ impl ProviderId {
             ],
             ProviderId::Groq => &[
                 Recommended { model: "openai/gpt-oss-120b", note: "strongest" },
-                Recommended { model: "llama-3.3-70b-versatile", note: "balanced" },
+                Recommended { model: "qwen/qwen3.8-27b", note: "balanced" },
                 Recommended { model: "openai/gpt-oss-20b", note: "fastest" },
             ],
+            // (The "-latest" names follow Google's newest of each kind: they don't go away.)
             ProviderId::Gemini => &[
                 Recommended { model: "gemini-3.8-flash", note: "balanced, free" },
+                Recommended { model: "gemini-flash-lite-latest", note: "fastest, free" },
                 Recommended { model: "gemini-3.1-pro-preview", note: "strongest, paid" },
-                Recommended { model: "gemini-3.5-flash-lite", note: "fastest, free" },
             ],
+            // Free models come and go there; `openrouter/free` is whichever free one is up.
             ProviderId::OpenRouter => &[
-                Recommended { model: "qwen/qwen3.8-27b:free", note: "free" },
-                Recommended { model: "nvidia/nemotron-3-super-120b-a12b:free", note: "free" },
-                Recommended { model: "poolside/laguna-s-2.1:free", note: "free, for code" },
+                Recommended { model: "nvidia/nemotron-3.5-super-vl:free", note: "balanced, free" },
+                Recommended { model: "nvidia/nemotron-3-ultra-550b-a55b:free", note: "strongest, free" },
+                Recommended { model: "openrouter/free", note: "any free model that's up" },
             ],
             ProviderId::Nvidia => &[
-                Recommended { model: "nvidia/nemotron-3-super-120b-a12b", note: "balanced" },
+                Recommended { model: "nvidia/nemotron-3.5-super-vl-120b-a12b", note: "balanced" },
+                Recommended { model: "nvidia/nemotron-3-ultra-550b-a55b", note: "strongest" },
                 Recommended { model: "nvidia/nemotron-3.5-lightning-30b-a3b", note: "fast" },
-                Recommended { model: "z-ai/glm-5.3", note: "stronger, slower" },
             ],
             ProviderId::Ollama => &[
                 Recommended { model: "qwen2.5-coder:7b", note: "for code" },
@@ -253,7 +255,10 @@ impl ProviderId {
     pub fn recommended_for_suggestions(self) -> &'static [Recommended] {
         match self {
             // (Its fill-in-the-middle models are gone from the free tier.)
-            ProviderId::Nvidia => &[Recommended { model: "nvidia/nemotron-3.5-lightning-30b-a3b", note: "fastest" }],
+            ProviderId::Nvidia => &[
+                Recommended { model: "poolside/laguna-xs-2.1", note: "fastest, for code" },
+                Recommended { model: "nvidia/nemotron-3.5-lightning-30b-a3b", note: "fast" },
+            ],
             ProviderId::Ollama => &[
                 Recommended { model: "qwen2.5-coder:1.5b", note: "fills in code" },
                 Recommended { model: "qwen2.5-coder:7b", note: "better, slower" },
@@ -261,11 +266,13 @@ impl ProviderId {
             ProviderId::Mistral => &[Recommended { model: "codestral-latest", note: "fills in code" }],
             ProviderId::Claude => &[Recommended { model: "claude-haiku-4-5", note: "fastest" }],
             ProviderId::Groq => &[
-                Recommended { model: "llama-3.1-8b-instant", note: "fastest" },
-                Recommended { model: "openai/gpt-oss-20b", note: "smarter" },
+                Recommended { model: "qwen/qwen3.8-27b", note: "fastest" },
+                Recommended { model: "openai/gpt-oss-20b", note: "fast" },
             ],
-            ProviderId::Gemini => &[Recommended { model: "gemini-3.5-flash-lite", note: "fastest" }],
-            ProviderId::OpenRouter => &[Recommended { model: "cohere/north-mini-code:free", note: "free, for code" }],
+            ProviderId::Gemini => &[Recommended { model: "gemini-flash-lite-latest", note: "fastest" }],
+            ProviderId::OpenRouter => {
+                &[Recommended { model: "nvidia/nemotron-3.5-lightning:free", note: "fast, free" }]
+            }
             ProviderId::OpenaiCompatible => &[Recommended { model: "gpt-6-luna", note: "fastest" }],
             ProviderId::Off | ProviderId::ClaudeCode | ProviderId::Codex => &[],
         }
@@ -307,14 +314,42 @@ impl Effort {
     }
 }
 
-/// Models Null once suggested that no longer answer (NVIDIA's free tier, October 2026): a
-/// saved one gives way to the provider's default.
+/// Models Null once suggested that no longer answer (NVIDIA's free tier, October 2026; the
+/// free models of November 2026): a saved one gives way to the provider's default.
 const RETIRED: &[&str] = &[
     "deepseek-ai/deepseek-v4.1-flash",
     "mistralai/codestral-22b-instruct-v0.1",
     "bigcode/starcoder2-15b",
     "google/codegemma-7b",
+    "nvidia/nemotron-3-super-120b-a12b",
+    "z-ai/glm-5.3",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "gemini-3.5-flash-lite",
+    "qwen/qwen3.8-27b:free",
+    "nvidia/nemotron-3-super-120b-a12b:free",
+    "poolside/laguna-s-2.1:free",
+    "cohere/north-mini-code:free",
 ];
+
+/// Models found gone while Null runs, with the one of the same provider that answered
+/// instead: asked straight away from then on.
+static REPLACED: std::sync::Mutex<Vec<(ProviderId, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// `model` of `id`, or what answers in its place since it was found gone.
+fn in_place_of(id: ProviderId, model: String) -> String {
+    let replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
+    replaced.iter().find(|(p, gone, _)| *p == id && *gone == model).map(|(.., now)| now.clone()).unwrap_or(model)
+}
+
+/// What to tell about models that didn't answer and the ones that did instead, for a
+/// notice: taken once.
+static MODEL_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn take_model_note() -> Option<String> {
+    let mut notes = MODEL_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    (!notes.is_empty()).then(|| notes.remove(0))
+}
 
 /// Per-provider overrides, e.g. `"nvidia": { "model": "qwen/qwen3-coder-480b-a35b-instruct" }`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -447,6 +482,7 @@ impl AiSettings {
             .and_then(|p| p.model.clone())
             .filter(|m| !m.is_empty() && !RETIRED.contains(&m.as_str()))
             .or(id.default_model().map(str::to_owned))
+            .map(|m| in_place_of(id, m))
     }
 
     /// The model for suggestions while typing: the one set for them, else a fast default.
@@ -456,6 +492,7 @@ impl AiSettings {
             .and_then(|p| p.completion_model.clone())
             .filter(|m| !m.is_empty() && !RETIRED.contains(&m.as_str()))
             .or_else(|| id.recommended_for_suggestions().first().map(|r| r.model.to_string()))
+            .map(|m| in_place_of(id, m))
     }
 
     /// How much the model thinks: the level set for this provider (if it offers it),
@@ -751,9 +788,162 @@ fn ask_inner(settings: &AiSettings, prompt: &Prompt, on_text: &mut dyn FnMut(&st
             if key.is_none() && !keyless {
                 return Err(missing_key(id));
             }
-            openai_compatible(id, &base, &model, key.as_deref(), effort, prompt, on_text)
+            let first = match chat(id, &base, &model, key.as_deref(), effort, prompt, on_text) {
+                Err(Failure::Refused(status, body)) => (status, body),
+                other => return other.map_err(Failure::into_message),
+            };
+            let Some(why) = unavailable(first.0, &first.1) else {
+                return Err(error_message(first.0, &first.1));
+            };
+            // Another of the provider's models, among those it still offers.
+            let offered = offered_models(&base, key.as_deref());
+            let suggesting = prompt.model.is_some();
+            let mut picks: Vec<&str> = if suggesting {
+                id.recommended_for_suggestions().iter().chain(id.recommended()).map(|r| r.model).collect()
+            } else {
+                id.recommended().iter().chain(id.recommended_for_suggestions()).map(|r| r.model).collect()
+            };
+            let mut seen = std::collections::HashSet::new();
+            picks.retain(|m| seen.insert(*m));
+            let others = picks
+                .into_iter()
+                .filter(|m| *m != model && offered.as_ref().is_none_or(|o| o.iter().any(|x| x == m)))
+                .take(2);
+            for other in others {
+                match chat(id, &base, other, key.as_deref(), effort, prompt, on_text) {
+                    Ok(()) => {
+                        let note = match why {
+                            Unavailable::Gone => {
+                                REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((
+                                    id,
+                                    model.clone(),
+                                    other.to_string(),
+                                ));
+                                format!(
+                                    "{model} is no longer offered by {}: {other} answered instead. Choose another in Settings → AI.",
+                                    id.label()
+                                )
+                            }
+                            Unavailable::Busy => format!("{model} was busy: {other} answered instead."),
+                        };
+                        MODEL_NOTES.lock().unwrap_or_else(|e| e.into_inner()).push(note);
+                        return Ok(());
+                    }
+                    Err(Failure::Refused(status, body)) if unavailable(status, &body).is_some() => continue,
+                    Err(failure) => return Err(failure.into_message()),
+                }
+            }
+            Err(error_message(first.0, &first.1))
         }
     }
+}
+
+/// [`openai_compatible`], asked again without a thinking level when the model refuses the
+/// one asked for (Gemini 3.8 Flash has no "minimal"): it then thinks as it does by default.
+fn chat(
+    id: ProviderId,
+    base: &str,
+    model: &str,
+    key: Option<&str>,
+    effort: Effort,
+    prompt: &Prompt,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<(), Failure> {
+    match openai_compatible(id, base, model, key, effort, prompt, on_text) {
+        Err(Failure::Refused(400, body)) if effort != Effort::Auto && about_thinking(&body) => {
+            openai_compatible(id, base, model, key, Effort::Auto, prompt, on_text)
+        }
+        other => other,
+    }
+}
+
+fn about_thinking(body: &str) -> bool {
+    let body = body.to_lowercase();
+    ["thinking", "reasoning"].iter().any(|w| body.contains(w))
+}
+
+/// How a request to an OpenAI-style service failed.
+enum Failure {
+    /// The service answered with an error status, and this body.
+    Refused(u16, String),
+    /// Anything else, said for people.
+    Other(String),
+}
+
+impl Failure {
+    fn into_message(self) -> String {
+        match self {
+            Failure::Refused(status, body) => error_message(status, &body),
+            Failure::Other(message) => message,
+        }
+    }
+}
+
+/// Why a model didn't answer when another of the same provider might.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unavailable {
+    /// No longer offered (or not to this key, as a free model gone paid).
+    Gone,
+    /// Too busy or rate-limited just now.
+    Busy,
+}
+
+fn unavailable(status: u16, body: &str) -> Option<Unavailable> {
+    let body = body.to_lowercase();
+    match status {
+        404 | 410 if body.contains("model") => Some(Unavailable::Gone),
+        400 if body.contains("model")
+            && ["not found", "does not exist", "no longer", "unavailable", "end of life", "invalid model"]
+                .iter()
+                .any(|w| body.contains(w)) =>
+        {
+            Some(Unavailable::Gone)
+        }
+        429 | 503 | 529 => Some(Unavailable::Busy),
+        _ => None,
+    }
+}
+
+/// The models an OpenAI-style service offers (its `/models`), asked once a while; None
+/// when it doesn't say.
+fn offered_models(base: &str, key: Option<&str>) -> Option<Vec<String>> {
+    static ASKED: std::sync::Mutex<Vec<(String, std::time::Instant, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+    let fresh = std::time::Duration::from_secs(600);
+    if let Some((.., models)) =
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, at, _)| b == base && at.elapsed() < fresh)
+    {
+        return Some(models.clone());
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(8)))
+        .build()
+        .into();
+    let mut request = agent.get(&format!("{}/models", base.trim_end_matches('/')));
+    if let Some(key) = key {
+        request = request.header("Authorization", &format!("Bearer {key}"));
+    }
+    let mut response = request.call().ok()?;
+    if response.status().as_u16() >= 400 {
+        return None;
+    }
+    let list: Value = response.body_mut().read_json().ok()?;
+    let models = model_ids(&list);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    asked.retain(|(b, ..)| b != base);
+    asked.push((base.to_string(), std::time::Instant::now(), models.clone()));
+    Some(models)
+}
+
+/// The model names in a `/models` answer (Google's start `models/`).
+fn model_ids(list: &Value) -> Vec<String> {
+    list["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str())
+        .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
+        .collect()
 }
 
 /// The monthly limit, if one is set: reached, nothing more is sent until next month.
@@ -807,7 +997,9 @@ fn unreached(service: &str, error: ureq::Error) -> String {
 
 /// The message inside a provider's error response, or the raw body.
 pub(crate) fn error_message(status: u16, body: &str) -> String {
-    let parsed: Option<Value> = serde_json::from_str(body).ok();
+    // (Google's come in a list.)
+    let parsed: Option<Value> =
+        serde_json::from_str(body).ok().map(|v: Value| if v.is_array() { v[0].clone() } else { v });
     let message = parsed
         .as_ref()
         .and_then(|v| {
@@ -818,7 +1010,9 @@ pub(crate) fn error_message(status: u16, body: &str) -> String {
     match status {
         401 | 403 => format!("The API key was refused ({status}): {message}"),
         404 => format!("Not found ({status}). Check the model name and address: {message}"),
-        429 => format!("Too many requests just now ({status}). Try again in a moment."),
+        410 => format!("The model is no longer offered ({status}). Choose another in Settings → AI: {message}"),
+        429 => format!("Too many requests just now ({status}). Try again in a moment, or choose another model."),
+        503 | 529 => format!("The model is busy just now ({status}). Try again in a moment, or choose another model."),
         _ => format!("The provider answered {status}: {message}"),
     }
 }
@@ -890,7 +1084,7 @@ fn openai_compatible(
     effort: Effort,
     prompt: &Prompt,
     on_text: &mut dyn FnMut(&str),
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     if id == ProviderId::Ollama {
         crate::ollama::ensure_running(base);
     }
@@ -900,16 +1094,19 @@ fn openai_compatible(
         request = request.header("Authorization", &format!("Bearer {key}"));
     }
     let body = chat_body(id, base, model, effort, prompt);
-    let response = request.send_json(&body).map_err(|e| match e {
-        e if id == ProviderId::Ollama && !matches!(e, ureq::Error::Timeout(_)) => {
-            format!("Couldn't reach Ollama at {base}. Is it running? ({e})")
-        }
-        e => unreached(id.label(), e),
-    })?;
+    let response = request
+        .send_json(&body)
+        .map_err(|e| match e {
+            e if id == ProviderId::Ollama && !matches!(e, ureq::Error::Timeout(_)) => {
+                format!("Couldn't reach Ollama at {base}. Is it running? ({e})")
+            }
+            e => unreached(id.label(), e),
+        })
+        .map_err(Failure::Other)?;
     let status = response.status().as_u16();
     let mut body = response.into_body();
     if status >= 400 {
-        return Err(error_message(status, &body.read_to_string().unwrap_or_default()));
+        return Err(Failure::Refused(status, body.read_to_string().unwrap_or_default()));
     }
     let mut usage = None;
     read_sse(body.into_reader(), |data| {
@@ -923,7 +1120,8 @@ fn openai_compatible(
             usage = crate::ai_usage::Usage::from_openai(&event["usage"]).or(usage);
         }
         true
-    })?;
+    })
+    .map_err(Failure::Other)?;
     usage.into_iter().for_each(crate::ai_usage::record);
     Ok(())
 }
@@ -1665,10 +1863,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.model(ProviderId::Nvidia).as_deref(), ProviderId::Nvidia.default_model());
-        assert_eq!(
-            settings.completion_model(ProviderId::Nvidia).as_deref(),
-            Some("nvidia/nemotron-3.5-lightning-30b-a3b")
-        );
+        assert_eq!(settings.completion_model(ProviderId::Nvidia).as_deref(), Some("poolside/laguna-xs-2.1"));
         // Suggestions then come from a chat model.
         assert!(!fim_available(&AiSettings { enabled: true, ..settings }));
     }
@@ -1757,6 +1952,57 @@ mod tests {
     fn explains_provider_errors() {
         let message = error_message(401, r#"{"error":{"message":"bad key"}}"#);
         assert!(message.contains("refused") && message.contains("bad key"));
+        // Google's come in a list.
+        let message = error_message(503, r#"[{"error":{"code":503,"message":"high demand"}}]"#);
+        assert!(message.contains("busy"), "{message}");
+    }
+
+    #[test]
+    fn tells_a_gone_model_from_a_busy_one() {
+        let gone = [
+            (
+                404,
+                r#"{"error":{"message":"The model `llama-3.3-70b-versatile` does not exist","code":"model_not_found"}}"#,
+            ),
+            (410, r#"{"title":"Gone","detail":"The model 'z-ai/glm-5.3' has reached its end of life"}"#),
+            (404, r#"{"error":{"message":"This model is unavailable for free.","code":404}}"#),
+        ];
+        for (status, body) in gone {
+            assert_eq!(unavailable(status, body), Some(Unavailable::Gone), "{body}");
+        }
+        assert_eq!(unavailable(503, "[{}]"), Some(Unavailable::Busy));
+        assert_eq!(unavailable(429, "{}"), Some(Unavailable::Busy));
+        assert_eq!(unavailable(401, r#"{"error":{"message":"model? bad key"}}"#), None);
+        assert_eq!(unavailable(404, "Not Found"), None, "a wrong address, not a model");
+    }
+
+    #[test]
+    fn a_refused_thinking_level_is_seen() {
+        assert!(about_thinking(r#"[{"error":{"message":"Thinking level MINIMAL is not supported for this model."}}]"#));
+        assert!(!about_thinking(r#"{"error":{"message":"Request contains an invalid argument."}}"#));
+    }
+
+    #[test]
+    fn reads_the_models_offered() {
+        let list = json!({ "data": [{ "id": "models/gemini-3.8-flash" }, { "id": "openai/gpt-oss-20b" }] });
+        assert_eq!(model_ids(&list), vec!["gemini-3.8-flash", "openai/gpt-oss-20b"]);
+    }
+
+    #[test]
+    fn a_gone_model_is_asked_no_more() {
+        let settings = AiSettings {
+            enabled: true,
+            provider: ProviderId::Groq,
+            providers: [(
+                "groq".to_string(),
+                ProviderSettings { model: Some("gone-for-test".into()), ..Default::default() },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(settings.model(ProviderId::Groq).as_deref(), Some("gone-for-test"));
+        REPLACED.lock().unwrap().push((ProviderId::Groq, "gone-for-test".into(), "openai/gpt-oss-20b".into()));
+        assert_eq!(settings.model(ProviderId::Groq).as_deref(), Some("openai/gpt-oss-20b"));
     }
 }
 
@@ -1783,5 +2029,32 @@ mod live_tests {
         .unwrap();
         println!("{chunks} chunks: {text:?}");
         assert!(text.to_lowercase().contains("blue"), "{text}");
+    }
+
+    /// `NULL_LIVE_PROVIDER=groq NULL_LIVE_MODEL=gone-model GROQ_API_KEY=... cargo test
+    /// answers_with_another_model -- --ignored --nocapture`: a model the provider doesn't
+    /// offer gives way to one it does, and says so.
+    #[test]
+    #[ignore]
+    fn answers_with_another_model() {
+        let provider: ProviderId = serde_json::from_value(json!(std::env::var("NULL_LIVE_PROVIDER").unwrap())).unwrap();
+        let model = std::env::var("NULL_LIVE_MODEL").unwrap();
+        let settings = AiSettings {
+            enabled: true,
+            provider,
+            providers: [(
+                provider.key().to_string(),
+                ProviderSettings { model: Some(model.clone()), ..Default::default() },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let prompt =
+            Prompt { system: "Answer with one word.".into(), user: "Sky colour?".into(), ..Default::default() };
+        let mut text = String::new();
+        let result = ask(&settings, &prompt, &mut |t| text.push_str(t));
+        println!("{result:?} {text:?} note: {:?} now: {:?}", take_model_note(), settings.model(provider));
+        result.unwrap();
+        assert!(!text.is_empty());
     }
 }

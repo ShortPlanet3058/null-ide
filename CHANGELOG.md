@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- Finding what Null does:
+  - Markdown, SVG and web pages say they have a preview, top right: Preview (Edit in
+    it), To the Side; a web page opens in your browser and loads again on every save
+    (served on this computer only).
+  - ⌘K with nothing typed lists what the open file can do, then Everything Null Can
+    Do…: every feature, grouped, with its keys, Return to do it (also in Help).
+- The Markdown preview reads the HTML READMEs are written with, pictures keep their
+  shape, table cells wrap, and the keys scroll it.
+- PDF files open as their pages, zoomable.
+- Terminals: their +, split and close always in sight; ⌘T, ⌘W, ⌘⇧[ ] in one.
+- Tabs: a highlight that slides to the tab shown, closed ones shrinking away, a list of
+  every open tab when they don't fit, ⌘⌥⇧← → to move one, the one used before shown
+  when one closes, and ⌃Tab changing the file only when ⌃ is let go.
+- The sidebar can be made wider or narrower by its edge.
+- Everything by keys: the files (⌘⇧E, Esc back), the other side (⌘\), the Git panel,
+  the tab's and the text's menus (Shift+F10), Settings and the welcome, the Tests and
+  Debug panels, branches, commits and pull requests, and more in ⌘K.
+- AI: models that are gone or busy give way to another of the provider's that answers,
+  and say so; the suggested models are ones that answer today.
+
 ## 0.2.4
 
 - Linux: an AppImage, `null-linux-x86_64.AppImage`: one file to make executable and open,

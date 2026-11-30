@@ -331,6 +331,7 @@ pub fn set(cx: &mut App) {
         Menu {
             name: "Help".into(),
             items: vec![
+                MenuItem::action("Everything Null Can Do…", crate::workspace::ShowFeatures),
                 MenuItem::action("Keyboard Shortcuts", crate::workspace::ShowKeyboardShortcuts),
                 MenuItem::action("Quick Settings and Commands…", ShowCommands),
             ],

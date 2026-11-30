@@ -16,8 +16,10 @@ use crate::settings_panel::{Section, SettingsPanel, SettingsPanelEvent, Shortcut
 use crate::terminal::{Shell, TerminalEvent, TerminalView};
 use crate::theme::{Theme, ThemeName};
 use crate::ui;
+use crate::ui::Pressable as _;
 use crate::ui::px;
 use crate::welcome::{Welcome, WelcomeEvent};
+use gpui::AnimationExt as _;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, SharedString,
@@ -37,6 +39,7 @@ actions!(
         AddFolderToWindow,
         CloseFolder,
         ShowAllCommands,
+        ShowFeatures,
         ShowKeyboardShortcuts,
         CloseTab,
         ToggleSidebar,
@@ -115,6 +118,8 @@ actions!(
         DebugAgain,
         RunTestsInFile,
         OpenPreviewToTheSide,
+        PreviewInBrowser,
+        StopLivePreview,
         OpenRecent,
         NewWindow,
         StartDebugging,
@@ -158,6 +163,35 @@ actions!(
         SearchProject,
         ReplaceInProject,
         ShowFiles,
+        /// Esc in the files (or wherever the keys went off to): back to the code.
+        FocusCode,
+        /// The other side's file, with the keys (two sides open).
+        FocusOtherSide,
+        /// The tab one place left (or right) on its side.
+        MoveTabEarlier,
+        MoveTabLater,
+        /// Every open tab, last used first, to pick one.
+        ShowOpenTabs,
+        /// The current tab's menu, from the keys.
+        ShowTabMenu,
+        /// The Tests panel's Run All and Run Failed, from the keys.
+        RunAllTests,
+        RunFailedTests,
+        /// A merge (rebase, …) under way: the banner's Stop and Commit (Continue).
+        StopJoining,
+        FinishJoining,
+        /// The Debug panel closed (the session stopped).
+        CloseDebugPanel,
+        /// The keys to the Debug panel (Tab through its rows and buttons).
+        FocusDebugPanel,
+        /// In an open menu (a tab's, the text's): the arrows, Return, Esc.
+        PopupNext,
+        PopupPrevious,
+        PopupConfirm,
+        PopupClose,
+        /// ✦ Draft and Review in the Git panel, from the keys.
+        DraftCommitMessage,
+        ReviewBeforeCommit,
         ShowOutline,
         ShowChanges,
         ImportVsCodeSettings,
@@ -168,6 +202,8 @@ actions!(
         ToggleTerminal,
         NewTerminal,
         NextTerminal,
+        PreviousTerminal,
+        CloseTerminal,
         SplitTerminal,
         GoToLine,
         GoToSymbol,
@@ -299,6 +335,24 @@ pub fn bind_keys(cx: &mut App) {
             ctx,
         ),
         KeyBinding::new("secondary-shift-e", ShowFiles, ctx),
+        KeyBinding::new("escape", FocusCode, Some("FileTree")),
+        KeyBinding::new("escape", FocusCode, Some("Controls")),
+        KeyBinding::new("secondary-\\", FocusOtherSide, ctx),
+        KeyBinding::new("down", PopupNext, Some("PopupMenu")),
+        KeyBinding::new("up", PopupPrevious, Some("PopupMenu")),
+        KeyBinding::new("enter", PopupConfirm, Some("PopupMenu")),
+        KeyBinding::new("space", PopupConfirm, Some("PopupMenu")),
+        KeyBinding::new("escape", PopupClose, Some("PopupMenu")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-alt-shift-left" } else { "alt-shift-pageup" },
+            MoveTabEarlier,
+            ctx,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-alt-shift-right" } else { "alt-shift-pagedown" },
+            MoveTabLater,
+            ctx,
+        ),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new("ctrl-shift-`", NewTerminal, ctx),
         KeyBinding::new("ctrl-~", NewTerminal, ctx),
@@ -343,8 +397,12 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-r", OpenRecent, ctx),
             KeyBinding::new("ctrl-shift--", GoForward, ctx),
             KeyBinding::new("ctrl-_", GoForward, ctx),
-            // As in iTerm: in the terminal, another beside it.
+            // As in iTerm: in the terminal, another beside it; another, one closed, the next.
             KeyBinding::new("cmd-d", SplitTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-t", NewTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-w", CloseTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-shift-]", NextTerminal, Some("Terminal")),
+            KeyBinding::new("cmd-shift-[", PreviousTerminal, Some("Terminal")),
         ]);
     } else {
         keys.extend([
@@ -357,8 +415,11 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-right", GoForward, ctx),
             KeyBinding::new("ctrl-pagedown", NextTab, ctx),
             KeyBinding::new("ctrl-pageup", PreviousTab, ctx),
-            // As in VS Code: in the terminal, another beside it.
+            // As in VS Code: in the terminal, another beside it; one closed, the next.
             KeyBinding::new("ctrl-shift-5", SplitTerminal, Some("Terminal")),
+            KeyBinding::new("ctrl-shift-w", CloseTerminal, Some("Terminal")),
+            KeyBinding::new("ctrl-pagedown", NextTerminal, Some("Terminal")),
+            KeyBinding::new("ctrl-pageup", PreviousTerminal, Some("Terminal")),
             // The shell's own word keys (Alt+←/→ go back and forth elsewhere; Alt+Z wraps).
             KeyBinding::new("alt-left", gpui::NoAction {}, Some("Terminal")),
             KeyBinding::new("alt-right", gpui::NoAction {}, Some("Terminal")),
@@ -674,6 +735,9 @@ const WAKE_DISTANCE: f32 = 6.;
 const SIDEBAR_WIDTH: f32 = crate::file_tree::TREE_WIDTH;
 /// Search results need more room than file names.
 const SEARCH_SIDEBAR_WIDTH: f32 = 340.;
+/// How narrow and wide the sidebar can be dragged.
+const SIDEBAR_MIN: f32 = 170.;
+const SIDEBAR_MAX: f32 = 640.;
 const SIDEBAR_SLIDE: Duration = Duration::from_millis(260);
 const TERMINAL_HEIGHT: f32 = 300.;
 const TERMINAL_SLIDE: Duration = Duration::from_millis(240);
@@ -786,6 +850,34 @@ struct DraggedDivider;
 /// The terminal's top edge, dragged to make it taller or shorter.
 struct DraggedTerminalEdge;
 
+/// The sidebar's right edge, dragged to make it wider or narrower.
+struct DraggedSidebarEdge;
+
+/// How long the tabs' highlight takes to slide, and a closed tab to shrink away.
+const TAB_SLIDE: Duration = Duration::from_millis(170);
+
+/// What moves in a row of tabs: its highlight going to the tab shown, tabs closing.
+#[derive(Default)]
+struct TabMotion {
+    /// Each tab's place in the row as last drawn (from the row's start): its editor's id,
+    /// left, width.
+    places: Vec<(gpui::EntityId, f32, f32)>,
+    /// What each child of the row was, in order (a tab's editor, or None), for `places`.
+    kinds: Vec<Option<gpui::EntityId>>,
+    /// The tab the highlight is on, or going to.
+    target: Option<gpui::EntityId>,
+    /// Where it slides from, and since when.
+    slide: Option<(f32, f32, Instant)>,
+    /// Where it was drawn last.
+    drawn: Option<(f32, f32)>,
+    /// Tabs closed, shrinking away: the tab before them in the row, their width, name, since.
+    closing: Vec<(Option<gpui::EntityId>, f32, SharedString, Instant)>,
+}
+
+fn ease(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(4)
+}
+
 /// A terminal being named: which one, the field, and the watch on the field losing focus.
 struct TerminalRename {
     terminal: gpui::EntityId,
@@ -878,6 +970,8 @@ pub struct Workspace {
     /// The terminal's height, as dragged (`TERMINAL_HEIGHT` until then); and whether it
     /// takes all the room it can, over the code.
     terminal_height: f32,
+    /// The sidebar's width (in points at 100%), as dragged.
+    sidebar_base: f32,
     terminal_maximized: bool,
     /// The two sides one above the other, rather than side by side.
     stacked: bool,
@@ -890,6 +984,8 @@ pub struct Workspace {
     moving_window: bool,
     /// While AI's dot shows: a redraw soon, so it goes when AI's done (or its failure's old).
     ai_dot_watch: Option<Task<()>>,
+    /// A web page's folder served for the browser, reloading it on changes.
+    live_preview: Option<crate::live_preview::LivePreview>,
     settings_panel: Option<(Entity<SettingsPanel>, Subscription)>,
     /// The first-launch screen, until it's been seen.
     welcome: Option<(Entity<Welcome>, Subscription)>,
@@ -908,6 +1004,17 @@ pub struct Workspace {
     session_task: Option<Task<()>>,
     /// The tab strip, scrolled so the current tab is always in view.
     tab_scroll: [gpui::ScrollHandle; 2],
+    /// An open menu (a tab's, the text's) has the keys while it shows; where they were.
+    menu_focus: FocusHandle,
+    /// The Tests panel's, for its rows by keys.
+    tests_focus: FocusHandle,
+    /// The Debug panel's, for its controls by keys.
+    debug_focus: FocusHandle,
+    menu_keys_from: Option<FocusHandle>,
+    /// The menu's item the keys are on.
+    menu_selected: Option<usize>,
+    /// Each row's highlight and closing tabs (filled in as they're drawn).
+    tab_motion: std::rc::Rc<std::cell::RefCell<[TabMotion; 2]>>,
     /// The window's place on screen, for the session.
     window_state: Option<crate::session::WindowState>,
     reindex_task: Option<Task<()>>,
@@ -1189,8 +1296,8 @@ impl Workspace {
                 // (Drawn again: a desktop that shows a window late may have missed its frame.)
                 window.refresh();
             } else {
-                // ⌃ let go elsewhere (another Space, Mission Control): the tab reached stays.
-                this.settle_switch();
+                // ⌃ let go elsewhere (another Space, Mission Control): the tab reached is shown.
+                this.settle_switch_to(window, cx);
             }
         })
         .detach();
@@ -1238,6 +1345,7 @@ impl Workspace {
             shown: [None, None],
             split_ratio: 0.5,
             terminal_height: TERMINAL_HEIGHT,
+            sidebar_base: SIDEBAR_WIDTH,
             terminal_maximized: false,
             used: Vec::new(),
             switching: None,
@@ -1248,6 +1356,7 @@ impl Workspace {
             last_mouse: None,
             palette: None,
             ai_dot_watch: None,
+            live_preview: None,
             moving_window: false,
             settings_panel: None,
             welcome: None,
@@ -1269,6 +1378,13 @@ impl Workspace {
             index_task: None,
             session_task: None,
             tab_scroll: [gpui::ScrollHandle::new(), gpui::ScrollHandle::new()],
+            tab_motion: Default::default(),
+            menu_focus: cx.focus_handle(),
+            // (Stops themselves: Tab from the panel goes to its first row, not elsewhere's.)
+            tests_focus: cx.focus_handle().tab_stop(true),
+            debug_focus: cx.focus_handle().tab_stop(true),
+            menu_keys_from: None,
+            menu_selected: None,
             window_state: None,
             reindex_task: None,
             reindex_pending: HashSet::new(),
@@ -1354,11 +1470,18 @@ impl Workspace {
         // type over the selection). Caught before the text or the terminal gets it.
         let this = cx.weak_entity();
         let own_window = window.window_handle();
-        let menus_close = cx.intercept_keystrokes(move |_, window, cx| {
+        let menus_close = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != own_window {
                 return;
             }
             let Some(this) = this.upgrade() else { return };
+            // (The menu's own keys, while it has them: its arrows, Return, Space, Esc.)
+            let stroke = &event.keystroke;
+            let menu_key = !stroke.modifiers.modified()
+                && matches!(stroke.key.as_str(), "up" | "down" | "enter" | "space" | "escape");
+            if menu_key && this.read(cx).menu_focus.is_focused(window) {
+                return;
+            }
             this.update(cx, |this, cx| {
                 if this.text_menu.take().is_some() | this.tab_menu.take().is_some() {
                     cx.stop_propagation();
@@ -1456,6 +1579,7 @@ impl Workspace {
             shown_right: right.and_then(|p| tabs.iter().position(|t| t.path == p)),
             split_ratio: self.is_split().then_some(self.split_ratio),
             terminal_height: (self.terminal_height != TERMINAL_HEIGHT).then_some(self.terminal_height),
+            sidebar_width: (self.sidebar_base != SIDEBAR_WIDTH).then_some(self.sidebar_base),
             stacked: self.is_split() && self.stacked,
             tabs,
             expanded: self.tree.read(cx).expanded_folders(),
@@ -1530,6 +1654,9 @@ impl Workspace {
         self.keep_pinned_first();
         if let Some(ratio) = session.split_ratio {
             self.split_ratio = ratio.clamp(0.2, 0.8);
+        }
+        if let Some(width) = session.sidebar_width {
+            self.sidebar_base = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         }
         if let Some(height) = session.terminal_height {
             self.terminal_height = height.max(80.);
@@ -3362,6 +3489,42 @@ impl Workspace {
         }
     }
 
+    /// A web page in the browser, as it is and as it'll be after each save: its project
+    /// folder served on this computer only, the page loading again when what it loaded
+    /// changes.
+    fn preview_in_browser(&mut self, _: &PreviewInBrowser, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.active_path(cx) else {
+            return self.show_notice("Save the page first: the browser shows a file.".into(), cx);
+        };
+        if !crate::editor::is_web_page(&path) {
+            return self.show_notice("Preview in Browser is for web pages (.html).".into(), cx);
+        }
+        // Its project's folder, so its links up a level (../css) work; else its own.
+        let root = if self.roots.contains(&path) {
+            self.roots.root_for(&path).to_path_buf()
+        } else {
+            path.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        if self.live_preview.as_ref().is_none_or(|live| live.root != root) {
+            match crate::live_preview::LivePreview::start(root) {
+                Ok(live) => self.live_preview = Some(live),
+                Err(e) => return self.show_notice(format!("Couldn't start the preview: {e}"), cx),
+            }
+        }
+        if let Some(url) = self.live_preview.as_ref().and_then(|live| live.url_of(&path)) {
+            cx.open_url(&url);
+            self.show_notice("In your browser: it loads again each time the page or its files change.".into(), cx);
+        }
+        cx.notify();
+    }
+
+    fn stop_live_preview(&mut self, _: &StopLivePreview, _: &mut Window, cx: &mut Context<Self>) {
+        if self.live_preview.take().is_some() {
+            self.show_notice("The browser preview stopped.".into(), cx);
+        }
+        cx.notify();
+    }
+
     /// A Markdown preview beside its source follows it: the block at the source's top
     /// is at the preview's. Scrolled by hand, the preview leads: the source follows it.
     fn sync_preview(&mut self, source: &Entity<Editor>, cx: &mut Context<Self>) {
@@ -3619,6 +3782,9 @@ impl Workspace {
                     this.twin_seen.insert(editor.entity_id(), editor.read(cx).buffer.revision());
                 }
                 EditorEvent::Saved => {
+                    if let (Some(live), Some(path)) = (&this.live_preview, editor.read(cx).path()) {
+                        live.saved(path);
+                    }
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
                         let text = editor.read(cx).buffer.to_string();
                         this.tests_saved(path, text, cx);
@@ -4137,7 +4303,8 @@ impl Workspace {
             window.focus(&editor.focus_handle(cx));
         }
         self.refresh_title(window, cx);
-        self.tab_scroll[side].scroll_to_item(position);
+        // (The row's first child is its sliding highlight: the tabs come after it.)
+        self.tab_scroll[side].scroll_to_item(position + 1);
         self.share_open_files(cx);
         self.schedule_session_save(cx);
         self.tree.update(cx, |tree, cx| tree.set_active(path, cx));
@@ -4150,7 +4317,7 @@ impl Workspace {
             return;
         }
         // (Mid-⌃Tab: the walk ends here, where it was.)
-        self.settle_switch();
+        self.switching = None;
         // The file `null --wait` was for, closed (its last copy): done, the one waiting goes
         // on, once the rest is asked about as quitting does.
         let path = self.tabs[ix].editor.read(cx).path().map(Path::to_path_buf);
@@ -4180,13 +4347,28 @@ impl Workspace {
         if let Some(twin) = self.twins_of(&tab.editor, cx).first() {
             twin.update(cx, |twin, cx| twin.lead_lsp(cx));
         }
+        // It shrinks away where it was (with Smooth motion), its neighbours closing up.
+        if cx.global::<Settings>().smooth_motion {
+            let id = tab.editor.entity_id();
+            let side = tab.side.min(1);
+            let mut all = self.tab_motion.borrow_mut();
+            let m = &mut all[side];
+            if let Some(&(_, _, width)) = m.places.iter().find(|(e, ..)| *e == id) {
+                let before = m.places.iter().take_while(|(e, ..)| *e != id).last().map(|(e, ..)| *e);
+                let name: SharedString = tab.editor.read(cx).file_name().into();
+                m.closing.push((before, width, name, Instant::now()));
+            }
+        }
         let was_active = self.active == Some(ix);
         if let Some(a) = self.active.filter(|&a| a > ix) {
             self.active = Some(a - 1);
         }
-        // The side it was on shows its neighbour instead.
+        // The side it was on shows the tab used there before it (back where you were, as
+        // after closing a page you opened from it), else its neighbour.
         let same_side = self.side_tabs(tab.side);
-        let neighbour = same_side.iter().find(|&&i| i >= ix).or(same_side.last()).copied();
+        let used_before =
+            self.used.iter().find_map(|id| same_side.iter().copied().find(|&i| self.tabs[i].editor.entity_id() == *id));
+        let neighbour = used_before.or_else(|| same_side.iter().find(|&&i| i >= ix).or(same_side.last()).copied());
         if self.shown[tab.side].as_ref() == Some(&tab.editor) {
             self.shown[tab.side] = neighbour.map(|i| self.tabs[i].editor.clone());
         }
@@ -5325,8 +5507,8 @@ impl Workspace {
         }
         // Still switching, but another tab was shown meanwhile (a click): start from it.
         let active = self.active_editor().map(|e| e.entity_id());
-        if self.switching.is_some_and(|at| self.used.get(at).copied() != active) {
-            self.settle_switch();
+        if self.switching.is_some() && self.used.first().copied() != active {
+            self.switching = None;
             if let Some(id) = active {
                 self.used.retain(|u| *u != id);
                 self.used.insert(0, id);
@@ -5335,22 +5517,28 @@ impl Workspace {
         let at = self.switching.unwrap_or(0) as isize;
         let next = (at + if back { -1 } else { 1 }).rem_euclid(self.used.len() as isize) as usize;
         self.switching = Some(next);
-        let id = self.used[next];
-        if let Some(ix) = self.tabs.iter().position(|t| t.editor.entity_id() == id) {
-            self.activate(ix, window, cx);
-        }
-        // Without ⌃ held (from a menu, or a key of your own): that's the one.
+        // ⌃ held: only the card's mark moves, the file shown changing once, when ⌃ is let go
+        // (no file after file drawn on the way). Without (from a menu, or a key of your
+        // own): that's the one.
         if !held {
-            self.settle_switch();
+            self.settle_switch_to(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// ⌃ let go after ⌃Tab: the tab reached is shown, and now the last used.
+    fn settle_switch_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.settle_switch() {
+            self.activate(ix, window, cx);
         }
     }
 
-    /// ⌃ let go after ⌃Tab: the tab reached is now the last used.
-    fn settle_switch(&mut self) {
-        if let Some(at) = self.switching.take().filter(|&at| at < self.used.len()) {
-            let id = self.used.remove(at);
-            self.used.insert(0, id);
-        }
+    /// The walk ends: the tab reached becomes the last used; its place among the tabs.
+    fn settle_switch(&mut self) -> Option<usize> {
+        let at = self.switching.take().filter(|&at| at < self.used.len())?;
+        let id = self.used.remove(at);
+        self.used.insert(0, id);
+        self.tabs.iter().position(|t| t.editor.entity_id() == id)
     }
 
     fn step_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -5504,6 +5692,7 @@ impl Workspace {
             (View, "Debug Test at Cursor".into(), Box::new(DebugTestAtCursor)),
             (View, "Markdown Preview".into(), Box::new(crate::editor::ToggleMarkdownPreview)),
             (View, "Markdown Preview to the Side".into(), Box::new(OpenPreviewToTheSide)),
+            (View, "Preview in Browser".into(), Box::new(PreviewInBrowser)),
             (View, "Run Tests in File".into(), Box::new(RunTestsInFile)),
             (Go, "Start Debugging".into(), Box::new(StartDebugging)),
             (Go, "Stop Debugging".into(), Box::new(StopDebugging)),
@@ -5820,10 +6009,74 @@ impl Workspace {
         }
         if !self.terminals.is_empty() {
             commands.push((View, "Rename Terminal".into(), Box::new(RenameTerminal)));
+            commands.push((View, "Close Terminal".into(), Box::new(CloseTerminal)));
+            commands.push((View, "Previous Terminal".into(), Box::new(PreviousTerminal)));
+        }
+        if self.live_preview.is_some() {
+            commands.push((View, "Stop Browser Preview".into(), Box::new(StopLivePreview)));
         }
         if let Some(tab) = self.active.and_then(|a| self.tabs.get(a)) {
             let label = if tab.pinned { "Unpin Tab" } else { "Pin Tab" };
             commands.push((View, label.into(), Box::new(TogglePinTab)));
+        }
+        commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
+        if !self.tabs.is_empty() {
+            commands.push((View, "Tab Menu…".into(), Box::new(ShowTabMenu)));
+        }
+        if self.active_editor().is_some() && self.branch.is_some() {
+            commands.push((Git, "Review the File's Changes Here".into(), Box::new(crate::editor::ReviewChangesHere)));
+        }
+        // What AI showed by the caret, and in the terminal: kept, replied to, put to use.
+        if let Some(editor) = self.active_editor().map(|e| e.read(cx)) {
+            if editor.answer_showing() {
+                commands.push((Ai, "Keep the Answer as a Note".into(), Box::new(crate::editor::KeepAnswerAsNote)));
+            }
+            if editor.thread_here().is_some() {
+                commands.push((Ai, "Reply to the Conversation Here".into(), Box::new(crate::editor::ReplyToNoteHere)));
+            }
+            if editor.ai_note_here().is_some() {
+                commands.push((Ai, "Remove the AI's Note Here".into(), Box::new(crate::editor::RemoveAiNoteHere)));
+            }
+        }
+        if let Some(terminal) = self.terminal().map(|t| t.read(cx)) {
+            if terminal.suggested_fix().is_some() {
+                commands.push((
+                    Ai,
+                    "Put the Suggested Fix on the Line".into(),
+                    Box::new(crate::terminal::PutFixOnLine),
+                ));
+            }
+            if terminal.explaining() {
+                commands.push((Ai, "Close the Explanation".into(), Box::new(crate::terminal::CloseExplanation)));
+            }
+        }
+        if self.tests.as_ref().is_some_and(|t| !t.is_empty()) {
+            commands.push((View, "Run All Tests".into(), Box::new(RunAllTests)));
+            commands.push((View, "Run Failed Tests".into(), Box::new(RunFailedTests)));
+        }
+        if let Some(state) = &self.joining {
+            let finish = if state.kind == git::Joining::Rebase { "Continue the Rebase" } else { "Commit the Merge" };
+            commands.push((Git, "Stop the Merge (or Rebase)".into(), Box::new(StopJoining)));
+            commands.push((Git, finish.into(), Box::new(FinishJoining)));
+        }
+        if self.debug_panel_open {
+            commands.push((Go, "Close the Debug Panel".into(), Box::new(CloseDebugPanel)));
+            commands.push((Go, "Go to the Debug Panel".into(), Box::new(FocusDebugPanel)));
+            if self.debugged_test.is_some() {
+                commands.push((Go, "Debug Again".into(), Box::new(DebugAgain)));
+            }
+        }
+        if cx.global::<Settings>().ai.ready() && self.branch.is_some() {
+            commands.push((Ai, "Draft the Commit Message".into(), Box::new(DraftCommitMessage)));
+            commands.push((Ai, "Review the Changes Before Committing".into(), Box::new(ReviewBeforeCommit)));
+        }
+        if !self.tabs.is_empty() {
+            commands.push((Go, "Open Tabs…".into(), Box::new(ShowOpenTabs)));
+            commands.push((View, "Move Tab Left".into(), Box::new(MoveTabEarlier)));
+            commands.push((View, "Move Tab Right".into(), Box::new(MoveTabLater)));
+        }
+        if self.is_split() {
+            commands.push((View, "Go to the Other Side".into(), Box::new(FocusOtherSide)));
         }
         commands.push((App, "Welcome to Null…".into(), Box::new(ShowWelcome)));
         commands.push((App, "Quit Null".into(), Box::new(Quit)));
@@ -5894,7 +6147,21 @@ impl Workspace {
                 std::mem::take(&mut self.pending_commands)
             },
             roots: self.roots.clone(),
-            recent_files: self.recent_files.iter().filter(|p| Some(*p) != active_path.as_ref()).cloned().collect(),
+            recent_files: if kind == PaletteKind::Tabs {
+                // The open tabs, last used first.
+                let mut paths: Vec<PathBuf> = Vec::new();
+                let by_use = self.used.iter().filter_map(|id| self.tabs.iter().find(|t| t.editor.entity_id() == *id));
+                for tab in by_use.chain(self.tabs.iter()) {
+                    if let Some(path) = tab.editor.read(cx).path().map(Path::to_path_buf)
+                        && !paths.contains(&path)
+                    {
+                        paths.push(path);
+                    }
+                }
+                paths
+            } else {
+                self.recent_files.iter().filter(|p| Some(*p) != active_path.as_ref()).cloned().collect()
+            },
             recent_commands: self.recent_commands.clone(),
             line_count: self.active_editor().map(|e| e.read(cx).buffer.len_lines()),
             terminal_open: self.terminal_open.on,
@@ -5905,6 +6172,7 @@ impl Workspace {
             branches: std::mem::take(&mut self.pending_branches),
             tasks: std::mem::take(&mut self.pending_tasks),
             projects: std::mem::take(&mut self.pending_projects),
+            for_this_file: (kind == PaletteKind::Quick).then(|| self.for_this_file(cx)).flatten(),
         };
         let palette = cx.new(|cx| Palette::new(options, cx));
         let subscription = cx.subscribe_in(&palette, window, |this, palette, event, window, cx| match event {
@@ -6078,6 +6346,42 @@ impl Workspace {
     }
 
     /// The ≡ button off the Mac (the menu bar's place): every command, listed.
+    fn show_features(&mut self, _: &ShowFeatures, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteKind::Features, window, cx);
+    }
+
+    /// What can be done with the open file, best first, for ⌘K with nothing typed: its
+    /// preview, its tests, its language's tools, its changes.
+    fn for_this_file(&self, cx: &App) -> Option<(String, Vec<&'static str>)> {
+        let editor = self.active_editor()?.read(cx);
+        let path = editor.path()?;
+        let name = path.file_name()?.to_string_lossy().to_string();
+        let mut actions = Vec::new();
+        if crate::editor::is_web_page(path) {
+            actions.push("workspace::PreviewInBrowser");
+        }
+        if editor.has_preview() {
+            actions.push("markdown_preview::ToggleMarkdownPreview");
+        }
+        if editor.is_markdown() {
+            actions.push("workspace::OpenPreviewToTheSide");
+        }
+        // (A Rust file only when it has tests in it.)
+        let rust = path.extension().is_some_and(|x| x == "rs");
+        let small = editor.buffer.len_chars() < 400_000;
+        if crate::test_at::may_hold_tests(path) && (!rust || (small && editor.buffer.to_string().contains("#[test]"))) {
+            actions.extend(["workspace::RunTestAtCursor", "workspace::RunTestsInFile"]);
+        }
+        actions.push("workspace::ShowOutline");
+        if editor.has_language_server(cx) {
+            actions.extend(["workspace::GoToSymbol", "editor::FormatDocument"]);
+        }
+        if self.branch.is_some() {
+            actions.extend(["workspace::CompareWithSaved", "workspace::FileHistory"]);
+        }
+        Some((name, actions))
+    }
+
     fn show_all_commands(&mut self, _: &ShowAllCommands, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(PaletteKind::Commands, window, cx);
     }
@@ -6678,9 +6982,13 @@ impl Workspace {
     }
 
     /// The Changes tab: what changed since the last commit, to commit; the branch.
+    /// The changes, with the keys (arrows, Space, Return; Tab to the message).
     fn show_changes(&mut self, _: &ShowChanges, window: &mut Window, cx: &mut Context<Self>) {
         self.show_git(window, cx);
-        self.git_view.update(cx, |view, cx| view.show_tab(crate::git_view::Tab::Changes, cx));
+        self.git_view.update(cx, |view, cx| {
+            view.show_tab(crate::git_view::Tab::Changes, cx);
+            view.focus_list(window, cx);
+        });
     }
 
     /// A commit from the history, in the place of the code.
@@ -7025,13 +7333,152 @@ impl Workspace {
         )
     }
 
+    /// ⌘⇧E: the files, with the keys, the open file picked among them (arrows, Enter, F2…
+    /// from there; Esc back to the code). Pressed again there: back to the code.
     fn show_files(&mut self, _: &ShowFiles, window: &mut Window, cx: &mut Context<Self>) {
+        let files_shown = !self.sidebar_search.on && !self.sidebar_tests && !self.sidebar_git;
+        if files_shown && self.tree.focus_handle(cx).contains_focused(window, cx) {
+            return self.focus_main(window, cx);
+        }
         self.sidebar_tests = false;
         self.sidebar_git = false;
         self.sidebar_search.set(false, SIDEBAR_SLIDE, SIDEBAR_SLIDE);
         settings::update(cx, |s| s.sidebar_visible = true);
-        self.leave_hidden_focus(window, cx);
+        if let Some(path) = self.active_path(cx) {
+            self.tree.update(cx, |tree, cx| tree.show_path(&path, cx));
+        }
+        window.focus(&self.tree.focus_handle(cx));
         cx.notify();
+    }
+
+    /// The current tab one place along its side (pinned ones stay first).
+    fn move_tab_by(&mut self, later: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else { return };
+        let side = self.tabs[ix].side;
+        let row = self.side_tabs(side);
+        let Some(at) = row.iter().position(|&i| i == ix) else { return };
+        let before = if later {
+            match row.get(at + 2) {
+                Some(&i) => Some(i),
+                None if at + 1 < row.len() => None,
+                None => return,
+            }
+        } else if at == 0 {
+            return;
+        } else {
+            Some(row[at - 1])
+        };
+        let editor = self.tabs[ix].editor.clone();
+        self.drop_tab(&editor, before, side, window, cx);
+    }
+
+    fn move_tab_earlier(&mut self, _: &MoveTabEarlier, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_tab_by(false, window, cx);
+    }
+
+    fn move_tab_later(&mut self, _: &MoveTabLater, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_tab_by(true, window, cx);
+    }
+
+    fn show_open_tabs(&mut self, _: &ShowOpenTabs, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteKind::Tabs, window, cx);
+    }
+
+    /// The current tab's menu, under it, from the keys.
+    fn show_tab_menu(&mut self, _: &ShowTabMenu, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        let side = self.focused_side().min(1);
+        let id = editor.entity_id();
+        let row = self.tab_scroll[side].bounds();
+        let left = self.tab_motion.borrow()[side].places.iter().find(|(e, ..)| *e == id).map_or(0., |(_, l, _)| *l);
+        let position = gpui::point(row.left() + self.tab_scroll[side].offset().x + gpui::px(left), row.bottom());
+        self.tab_menu = Some(TabMenu { editor, position });
+        self.menu_selected = Some(0);
+        cx.notify();
+    }
+
+    /// How many items the open menu has.
+    fn popup_len(&self, cx: &App) -> usize {
+        if let Some(menu) = &self.text_menu {
+            menu.items.len()
+        } else if let Some(menu) = &self.tab_menu {
+            self.tab_menu_items(&menu.editor, cx).len()
+        } else {
+            0
+        }
+    }
+
+    fn popup_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.popup_len(cx) as isize;
+        if n > 0 {
+            let at = self.menu_selected.map_or(if by > 0 { -1 } else { 0 }, |s| s as isize);
+            self.menu_selected = Some((at + by).rem_euclid(n) as usize);
+            cx.notify();
+        }
+    }
+
+    fn popup_next(&mut self, _: &PopupNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.popup_step(1, cx);
+    }
+
+    fn popup_previous(&mut self, _: &PopupPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.popup_step(-1, cx);
+    }
+
+    fn popup_confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.menu_selected else { return };
+        if self.text_menu.is_some() {
+            self.run_text_menu_item(at, window, cx);
+        } else if let Some(menu) = &self.tab_menu
+            && let Some(item) = self.tab_menu_items(&menu.editor, cx).get(at).copied()
+        {
+            self.run_tab_menu_item(item, window, cx);
+        }
+        self.menu_selected = None;
+    }
+
+    fn popup_close(&mut self, _: &PopupClose, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_menu = None;
+        self.tab_menu = None;
+        self.menu_selected = None;
+        if let Some(back) = self.menu_keys_from.take() {
+            window.focus(&back);
+        }
+        cx.notify();
+    }
+
+    /// A menu just shown takes the keys (its arrows, Return, Esc); one gone gives them back.
+    fn keys_for_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.text_menu.is_some() || self.tab_menu.is_some();
+        let has_keys = self.menu_focus.is_focused(window);
+        if open && !has_keys && self.menu_keys_from.is_none() {
+            self.menu_keys_from = window.focused(cx);
+            window.focus(&self.menu_focus);
+        } else if !open && self.menu_keys_from.is_some() {
+            let back = self.menu_keys_from.take();
+            self.menu_selected = None;
+            if has_keys {
+                match back {
+                    Some(back) => window.focus(&back),
+                    None => self.focus_main(window, cx),
+                }
+            }
+        }
+    }
+
+    fn focus_code(&mut self, _: &FocusCode, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_main(window, cx);
+    }
+
+    /// With two sides: the keys to the other one's file.
+    fn focus_other_side(&mut self, _: &FocusOtherSide, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_split() {
+            return self.show_notice("There's one side: Open on the Other Side makes a second.".into(), cx);
+        }
+        let other = 1 - self.focused_side();
+        if let Some(ix) = self.shown_editor(other).and_then(|e| self.tabs.iter().position(|t| &t.editor == e)) {
+            self.activate(ix, window, cx);
+        }
     }
 
     /// Show Outline: the open file's functions and types, under it in the files (shown
@@ -7158,6 +7605,9 @@ impl Workspace {
         settings::update(cx, |s| s.sidebar_visible = true);
         self.leave_hidden_focus(window, cx);
         self.find_tests(cx);
+        // The keys to the panel: Tab goes through its rows (Return goes to a test; its ▶
+        // runs it), Esc back to the code.
+        window.focus(&self.tests_focus);
         cx.notify();
     }
 
@@ -7334,6 +7784,33 @@ impl Workspace {
         }
     }
 
+    /// What Run All (or Run Failed) runs: its command and the tests, when there are any.
+    fn tests_to_run(&self, failed_only: bool) -> Option<(String, Vec<(PathBuf, String)>)> {
+        let files = self.tests.as_ref()?;
+        let all: Vec<(PathBuf, String)> =
+            files.iter().flat_map(|f| f.tests.iter().map(|t| (f.path.clone(), t.id.clone()))).collect();
+        if !failed_only {
+            return crate::test_at::run_everything(files).map(|command| (command, all));
+        }
+        let failed: Vec<(PathBuf, String)> =
+            all.into_iter().filter(|k| self.test_status.get(k) == Some(&TestStatus::Failed)).collect();
+        let commands: Vec<String> = files
+            .iter()
+            .flat_map(|f| {
+                f.tests.iter().filter(|t| failed.contains(&(f.path.clone(), t.id.clone()))).map(|t| t.command.clone())
+            })
+            .collect();
+        (!commands.is_empty()).then(|| (commands.join("; "), failed))
+    }
+
+    fn run_tests_by_keys(&mut self, failed_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tests_to_run(failed_only) {
+            Some((command, which)) => self.run_tests(command, which, window, cx),
+            None if failed_only => self.show_notice("No test failed the last time it ran.".into(), cx),
+            None => self.show_notice("No tests found to run (open Tests in the sidebar to look).".into(), cx),
+        }
+    }
+
     fn render_tests(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let quiet = |text: &'static str| ui::empty_state(text, &theme).into_any_element();
@@ -7374,15 +7851,21 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(summary))
             .when(!failed.is_empty(), |d| {
                 let (command, which) = (failed_command.join("; "), failed.clone());
-                d.child(ui::link("tests-run-failed", "Run Failed", &theme).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| this.run_tests(command.clone(), which.clone(), window, cx),
-                )))
+                d.child(ui::link("tests-run-failed", "Run Failed", &theme).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| {
+                        this.run_tests(command.clone(), which.clone(), window, cx)
+                    }),
+                ))
             })
             .when_some(everything, |d, command| {
                 let which = all.clone();
-                d.child(ui::link("tests-run-all", "Run All", &theme).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| this.run_tests(command.clone(), which.clone(), window, cx),
-                )))
+                d.child(ui::link("tests-run-all", "Run All", &theme).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| {
+                        this.run_tests(command.clone(), which.clone(), window, cx)
+                    }),
+                ))
             });
         // A row for each file, then one for each of its tests.
         let rows: Vec<(usize, Option<usize>)> = files
@@ -7418,10 +7901,16 @@ impl Workspace {
                                 .hover(|s| s.bg(ui::hover(&theme)))
                                 .child(svg().path("icons/play.svg").size(px(10.)).text_color(theme.muted))
                                 .when_some(command, |d, command| {
-                                    d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.run_tests(command.clone(), which.clone(), window, cx)
-                                    }))
+                                    // (Reached by Tab too: shown while it has the keys.)
+                                    let lit = theme.accent_soft;
+                                    d.on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), window, cx| {
+                                            cx.stop_propagation();
+                                            this.run_tests(command.clone(), which.clone(), window, cx)
+                                        }),
+                                    )
+                                    .focus(move |s| s.visible().bg(lit))
                                 })
                         };
                         let line = match t {
@@ -7445,9 +7934,12 @@ impl Workspace {
                                     .hover(|s| s.bg(ui::hover(&theme)))
                                     .child(div().flex_1().min_w_0().truncate().child(shown))
                                     .child(run(file.command.clone(), which))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.open_file(path.clone(), window, cx)
-                                    }))
+                                    .on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), window, cx| {
+                                            this.open_file(path.clone(), window, cx)
+                                        }),
+                                    )
                             }
                             Some(t) => {
                                 let test = &file.tests[t];
@@ -7503,9 +7995,12 @@ impl Workspace {
                                             })
                                     })
                                     .child(run(Some(test.command.clone()), vec![key]))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.go_to(path.clone(), lsp_types::Range::new(at, at), window, cx)
-                                    }))
+                                    .on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), window, cx| {
+                                            this.go_to(path.clone(), lsp_types::Range::new(at, at), window, cx)
+                                        }),
+                                    )
                             }
                         };
                         div().w_full().px(px(6.)).child(line).into_any_element()
@@ -7517,7 +8012,14 @@ impl Workspace {
         .flex_1()
         .min_h_0()
         .pt(px(2.));
-        div().size_full().flex().flex_col().child(header).child(list).into_any_element()
+        ui::controls(div())
+            .track_focus(&self.tests_focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(list)
+            .into_any_element()
     }
 
     /// Goes to line `row` of the open file from its outline, the text taking the keys.
@@ -8986,7 +9488,7 @@ impl Workspace {
                 .tooltip(ui::tip(tip, Some(action)))
                 .child(label)
                 .active(|s| s.opacity(0.7))
-                .on_click(move |_, window, cx| window.dispatch_action(run.boxed_clone(), cx))
+                .on_press(&theme, move |_, window, cx| window.dispatch_action(run.boxed_clone(), cx))
         };
         let controls: Vec<gpui::Stateful<gpui::Div>> = match &debugger.state {
             DebugState::Stopped(_) => vec![
@@ -9006,13 +9508,14 @@ impl Workspace {
             }
             _ => vec![button("dbg-stop", "Stop", "Stop debugging", Box::new(StopDebugging))],
         };
-        let close = ui::icon_button("close-debug", "icons/x.svg", "Close", &theme).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
+        let close = ui::icon_button("close-debug", "icons/x.svg", "Close", &theme).on_press(
+            &theme,
+            cx.listener(|this, _: &(), _, cx| {
                 this.debugger.update(cx, |d, cx| d.stop(cx));
                 this.debug_panel_open = false;
                 cx.notify();
-            },
-        ));
+            }),
+        );
         let stopped = match &debugger.state {
             DebugState::Stopped(stop) => Some(stop.clone()),
             _ => None,
@@ -9031,10 +9534,13 @@ impl Workspace {
                 .text_color(theme.faint)
                 .hover(|s| s.text_color(theme.foreground))
                 .child(if showing_output { "Variables" } else { "Output" })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.debug_show_output = !this.debug_show_output;
-                    cx.notify();
-                }))
+                .on_press(
+                    &theme,
+                    cx.listener(|this, _: &(), _, cx| {
+                        this.debug_show_output = !this.debug_show_output;
+                        cx.notify();
+                    }),
+                )
         });
         let header = div()
             .h(px(32.))
@@ -9100,10 +9606,13 @@ impl Workspace {
                                 .child(value)
                         })
                         .when(reference > 0, |d| {
-                            d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let path = path.clone();
-                                this.debugger.update(cx, |d, cx| d.toggle_unfolded(path, cx));
-                            }))
+                            d.cursor_pointer().on_press(
+                                &theme,
+                                cx.listener(move |this, _: &(), _, cx| {
+                                    let path = path.clone();
+                                    this.debugger.update(cx, |d, cx| d.toggle_unfolded(path, cx));
+                                }),
+                            )
                         })
                 });
                 let watches: Vec<AnyElement> = debugger
@@ -9141,9 +9650,12 @@ impl Workspace {
                                     .size(px(16.))
                                     .invisible()
                                     .group_hover(group, |s| s.visible())
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.debugger.update(cx, |d, cx| d.remove_watch(ix, cx));
-                                    })),
+                                    .on_press(
+                                        &theme,
+                                        cx.listener(move |this, _: &(), _, cx| {
+                                            this.debugger.update(cx, |d, cx| d.remove_watch(ix, cx));
+                                        }),
+                                    ),
                             )
                             .into_any_element()
                     })
@@ -9174,11 +9686,14 @@ impl Workspace {
                         })
                         .child(div().min_w_0().truncate().child(frame.name.clone()))
                         .children(place.map(|p| div().flex_none().text_color(theme.faint).child(p)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if has_source {
-                                this.debugger.update(cx, |d, cx| d.select_frame(i, cx));
-                            }
-                        }))
+                        .on_press(
+                            &theme,
+                            cx.listener(move |this, _: &(), _, cx| {
+                                if has_source {
+                                    this.debugger.update(cx, |d, cx| d.select_frame(i, cx));
+                                }
+                            }),
+                        )
                 });
                 let column = |id: &'static str| {
                     div().id(id).flex_1().min_w_0().h_full().overflow_y_scroll().flex().flex_col().gap(px(3.))
@@ -9249,7 +9764,8 @@ impl Workspace {
             }
         };
         Some(
-            div()
+            ui::controls(div())
+                .track_focus(&self.debug_focus)
                 .flex_none()
                 .h(gpui::px(TERMINAL_HEIGHT * 0.8))
                 .flex()
@@ -9654,6 +10170,43 @@ impl Workspace {
         }
     }
 
+    fn previous_terminal(&mut self, _: &PreviousTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminals.is_empty() {
+            let n = self.terminals.len();
+            self.show_terminal((self.active_terminal + n - 1) % n, window, cx);
+        }
+    }
+
+    /// ⌘W in the terminal: it closes (its shell with it). Something still running there:
+    /// asked first.
+    fn close_terminal(&mut self, _: &CloseTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.terminal().map(|t| t.entity_id()) {
+            self.close_terminal_at(id, window, cx);
+        }
+    }
+
+    fn close_terminal_at(&mut self, id: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let running =
+            self.terminals.iter().find(|(t, _)| t.entity_id() == id).and_then(|(t, _)| t.read(cx).running.clone());
+        let Some(what) = running else {
+            return self.remove_terminal(id, window, cx);
+        };
+        let answer = crate::modal::ask(
+            window,
+            PromptLevel::Warning,
+            &format!("{what} is still running in this terminal."),
+            Some("Closing the terminal stops it."),
+            &["Close Terminal", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |this, window, cx| this.remove_terminal(id, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     /// The terminal as tall as it can be (over the code), or back to its height; shown first
     /// if it was hidden.
     fn toggle_maximize_terminal(&mut self, _: &ToggleMaximizeTerminal, window: &mut Window, cx: &mut Context<Self>) {
@@ -9667,6 +10220,15 @@ impl Workspace {
     }
 
     fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        // Open, but the keys elsewhere: they go to it (hidden at the next press).
+        if self.terminal_open.on
+            && let Some(terminal) = self.terminal().cloned()
+            && !terminal.focus_handle(cx).contains_focused(window, cx)
+            && !self.debug_panel_open
+        {
+            window.focus(&terminal.focus_handle(cx));
+            return cx.notify();
+        }
         if self.terminal_open.on {
             let had_focus = self.terminal().is_some_and(|t| t.focus_handle(cx).is_focused(window));
             self.terminal_open.set(false, TERMINAL_SLIDE, TERMINAL_SLIDE);
@@ -9830,8 +10392,33 @@ impl Workspace {
                 self.terminal_rename.as_ref().filter(|r| r.terminal == t.entity_id()).map(|r| r.input.clone());
             // Another terminal busy with something: a dot says so.
             let busy = !active && t.read(cx).running.is_some();
+            let id = t.entity_id();
+            let group: SharedString = format!("terminal-tab-{ix}").into();
+            // Its ×, under the pointer (and a middle-click), closes it.
+            let close = div()
+                .id(("close-terminal-tab", ix))
+                .size(px(14.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(ui::R_KEY))
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .hover(|s| s.bg(ui::hover(theme)))
+                .child(svg().path("icons/x.svg").size(px(8.)).text_color(theme.muted))
+                .tooltip(ui::tip("Close the terminal", Some(Box::new(CloseTerminal))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.close_terminal_at(id, window, cx);
+                }));
             div()
                 .id(("terminal-tab", ix))
+                .group(group)
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_terminal_at(id, window, cx)),
+                )
                 .h(px(22.))
                 .px(px(8.))
                 .flex()
@@ -9848,6 +10435,7 @@ impl Workspace {
                     None => d.child(label),
                 })
                 .when(busy, |d| d.child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7))))
+                .child(close)
                 .active(|s| s.opacity(0.7))
                 // A double-click names it.
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -9892,14 +10480,12 @@ impl Workspace {
                     )
                 }
             })
-            // Its buttons only when the mouse is over the header (as the files' are).
+            // Its buttons, always there (another terminal is a click away, not a secret).
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .invisible()
-                    .group_hover("terminal-header", |s| s.visible())
                     .child(
                         icon_button("split-terminal", "icons/split.svg")
                             .tooltip(ui::tip("Split the terminal", Some(Box::new(SplitTerminal))))
@@ -10583,184 +11169,391 @@ impl Workspace {
     }
 
     /// One side's tabs. The one it shows stands out; most of all on the side being worked in.
-    fn render_tabs(&self, side: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabs(&self, side: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let labels = self.tab_labels(cx);
         let split = self.is_split();
-        div()
+        let motion_on = cx.global::<Settings>().smooth_motion;
+        // The highlight: on the tab shown, sliding there from where it was.
+        let shown_id = self.shown_editor(side).map(|e| e.entity_id());
+        let highlight = {
+            let mut all = self.tab_motion.borrow_mut();
+            let m = &mut all[side];
+            let target = shown_id.and_then(|id| m.places.iter().find(|(e, ..)| *e == id).map(|(_, l, w)| (*l, *w)));
+            if m.target != shown_id {
+                m.slide = m.drawn.filter(|_| motion_on && target.is_some()).map(|(l, w)| (l, w, Instant::now()));
+                m.target = shown_id;
+            }
+            let rect = target.map(|(l, w)| match m.slide {
+                Some((from_l, from_w, since)) => {
+                    let t = since.elapsed().as_secs_f32() / TAB_SLIDE.as_secs_f32();
+                    if t >= 1. {
+                        m.slide = None;
+                    } else {
+                        window.request_animation_frame();
+                    }
+                    let k = ease(t);
+                    (from_l + (l - from_l) * k, from_w + (w - from_w) * k)
+                }
+                None => (l, w),
+            });
+            m.drawn = rect;
+            // Closed tabs gone by now go.
+            m.closing.retain(|(.., since)| since.elapsed() < TAB_SLIDE);
+            if !m.closing.is_empty() {
+                window.request_animation_frame();
+            }
+            rect
+        };
+        let resting_side = split && self.active.is_some_and(|a| self.tabs.get(a).is_some_and(|t| t.side != side));
+        let closing = self.tab_motion.borrow()[side].closing.clone();
+        let ghost = |width: f32, name: SharedString, since: Instant| {
+            let t = ease(since.elapsed().as_secs_f32() / TAB_SLIDE.as_secs_f32());
+            div()
+                .flex_none()
+                .h(px(28.))
+                .w(gpui::px(width * (1. - t)))
+                .overflow_hidden()
+                .opacity(1. - t)
+                .flex()
+                .items_center()
+                .pl(px(12.))
+                .whitespace_nowrap()
+                .text_size(px(ui::T_MD))
+                .text_color(theme.muted)
+                .child(name)
+                .into_any_element()
+        };
+        let tabs: Vec<(gpui::EntityId, AnyElement)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.side == side)
+            .map(|(ix, tab)| {
+                let element = {
+                    let editor = tab.editor.read(cx);
+                    let shown = self.shown[side].as_ref() == Some(&tab.editor);
+                    // (Its own background only while the sliding highlight has no place for it yet.)
+                    let lit_by_highlight = shown && highlight.is_some();
+                    // With two sides, the one not being worked in shows its tab a little quieter.
+                    let active = shown && (!split || self.active == Some(ix));
+                    let resting = shown && !active;
+                    let dirty = editor.buffer.is_dirty();
+                    let missing = editor.missing;
+                    let read_only = editor.read_only;
+                    let group = format!("tab-{ix}");
+                    let pinned = tab.pinned;
+                    let passing = tab.passing && cx.global::<Settings>().preview_tabs;
+                    let pin_editor = tab.editor.clone();
+                    // Unsaved: a small dot, which turns into the close button under the pointer.
+                    // Pinned: a pin in its place, which unpins.
+                    let close = div()
+                        .id(("close", ix))
+                        .map(|d| {
+                            if pinned {
+                                d.tooltip(ui::tip("Unpin", None))
+                            } else {
+                                d.tooltip(ui::tip("Close", Some(Box::new(CloseTab))))
+                            }
+                        })
+                        .relative()
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(px(ui::R_KEY))
+                        .hover(|s| s.bg(ui::hover(&theme)))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(!dirty, |d| d.invisible())
+                                .group_hover(group.clone(), |s| s.invisible())
+                                .child(div().size(px(7.)).rounded_full().bg(theme.muted)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(dirty || (!active && !pinned), |d| d.invisible())
+                                .group_hover(group.clone(), |s| s.visible())
+                                .child(
+                                    svg()
+                                        .path(if pinned { "icons/pin.svg" } else { "icons/x.svg" })
+                                        .size(px(if pinned { 11. } else { 10. }))
+                                        .text_color(theme.muted),
+                                ),
+                        )
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            if pinned {
+                                this.set_pinned(&pin_editor, false, cx);
+                            } else {
+                                this.close_tab_at(ix, window, cx);
+                            }
+                        }));
+                    let (name, folder) = labels[ix].clone();
+                    // Its language's logo, as the files have it: quieter than its name.
+                    let logo = editor.path().and_then(crate::file_icons::for_path).map(|logo| {
+                        svg().path(logo).size(px(11.)).flex_none().text_color(if active || resting {
+                            theme.muted
+                        } else {
+                            theme.faint
+                        })
+                    });
+                    let dragged = DraggedTab { editor: tab.editor.clone(), label: name.clone().into() };
+                    // Its whole path under the pointer (two "mod.rs" told apart without opening).
+                    let path_tip = editor.path().map(|p| {
+                        let root = self.roots.root_for(p);
+                        p.strip_prefix(root).unwrap_or(p).display().to_string()
+                    });
+                    let tab_id = tab.editor.entity_id().as_u64();
+                    let motion = cx.global::<Settings>().smooth_motion;
+                    div()
+                        .id(("tab", ix))
+                        .when_some(path_tip, |t, tip| t.tooltip(ui::tip(tip, None)))
+                        .debug_selector(|| format!("tab {name}"))
+                        .group(group)
+                        // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
+                        .when(!cfg!(target_os = "macos"), |t| {
+                            t.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                                // (Its menu, not also the system's for the title bar.)
+                                .on_mouse_up(MouseButton::Right, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                        })
+                        .on_drag(dragged, |tab, _, _, cx| cx.new(|_| TabGhost { label: tab.label.clone() }))
+                        .drag_over::<DraggedTab>({
+                            let line = theme.caret;
+                            move |style, _, _, _| style.border_l_2().border_color(line)
+                        })
+                        .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                            cx.stop_propagation();
+                            this.drop_tab(&dragged.editor, Some(ix), side, window, cx);
+                        }))
+                        .h(px(28.))
+                        .max_w(px(220.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .pl(px(12.))
+                        .pr(px(6.))
+                        .rounded(px(ui::R_CONTROL))
+                        .text_size(px(ui::T_MD))
+                        .text_color(if active || resting { theme.foreground } else { theme.muted })
+                        .when(active && !lit_by_highlight, |tab| tab.bg(theme.hairline))
+                        .when(resting && !lit_by_highlight, |tab| tab.bg(theme.hairline.opacity(0.45)))
+                        .when(!shown, |tab| tab.hover(|s| s.bg(ui::hover(&theme))))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .children(logo)
+                                // Deleted on disk: struck through, until saved back.
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(missing, |d| d.line_through().text_color(theme.muted))
+                                        // Passing: slanted, until kept.
+                                        .when(passing, |d| d.italic())
+                                        .child(name),
+                                )
+                                // Can't be written (its permissions): a lock, faintly.
+                                .when(read_only, |d| {
+                                    d.child(
+                                        svg().path("icons/lock.svg").size(px(11.)).flex_none().text_color(theme.faint),
+                                    )
+                                })
+                                .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
+                        )
+                        .child(close)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.activate(ix, window, cx);
+                            // A double-click keeps a passing tab.
+                            if event.click_count() >= 2
+                                && let Some(editor) = this.tabs.get(ix).map(|t| t.editor.clone())
+                            {
+                                this.keep_tab(&editor, cx);
+                            }
+                        }))
+                        // Right-click: what can be done with the tab.
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                if let Some(tab) = this.tabs.get(ix) {
+                                    this.tab_menu =
+                                        Some(TabMenu { editor: tab.editor.clone(), position: event.position });
+                                    // The keyboard stays with the editor, not the window behind it.
+                                    window.prevent_default();
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        // Middle-click closes, as in browsers.
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_tab_at(ix, window, cx)),
+                        )
+                        // A new tab comes in with a fade (once: keyed by its file's editor).
+                        .with_animation(
+                            SharedString::from(format!("tab-in-{tab_id}")),
+                            gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                            move |tab, t| if motion { tab.opacity(t) } else { tab },
+                        )
+                };
+                (tab.editor.entity_id(), element.into_any_element())
+            })
+            .collect();
+        // The row: the highlight behind, then the tabs, closing ones where they were.
+        let mut kinds: Vec<Option<gpui::EntityId>> = vec![None];
+        let mut children: Vec<AnyElement> = vec![
+            div()
+                .absolute()
+                .top_0()
+                .left(gpui::px(highlight.map_or(0., |h| h.0)))
+                .w(gpui::px(highlight.map_or(0., |h| h.1)))
+                .h(px(28.))
+                .rounded(px(ui::R_CONTROL))
+                .bg(if resting_side { theme.hairline.opacity(0.45) } else { theme.hairline })
+                .when(highlight.is_none(), |d| d.invisible())
+                .into_any_element(),
+        ];
+        let place_ghosts = |after: Option<gpui::EntityId>, kinds: &mut Vec<_>, children: &mut Vec<AnyElement>| {
+            for (_, width, name, since) in closing.iter().filter(|(a, ..)| *a == after) {
+                kinds.push(None);
+                children.push(ghost(*width, name.clone(), *since));
+            }
+        };
+        place_ghosts(None, &mut kinds, &mut children);
+        for (id, element) in tabs {
+            kinds.push(Some(id));
+            children.push(element);
+            place_ghosts(Some(id), &mut kinds, &mut children);
+        }
+        self.tab_motion.borrow_mut()[side].kinds = kinds;
+        let motion = self.tab_motion.clone();
+        let scroll = self.tab_scroll[side].clone();
+        let overflowing = scroll.max_offset().width > gpui::px(1.);
+        let (at_start, at_end) =
+            (scroll.offset().x >= gpui::px(-1.), scroll.offset().x <= -scroll.max_offset().width + gpui::px(1.));
+        let row = div()
+            // Where each tab was drawn, for the highlight to go to (the next frame).
+            .on_children_prepainted(move |bounds, _, _| {
+                let mut all = motion.borrow_mut();
+                let m = &mut all[side];
+                // (The row's start: its first child in the flow, the highlight aside.)
+                let Some(origin) = bounds.get(1).map(|b| b.left()) else {
+                    m.places.clear();
+                    return;
+                };
+                let places = m
+                    .kinds
+                    .iter()
+                    .zip(bounds.iter())
+                    .filter_map(|(kind, b)| kind.map(|id| (id, f32::from(b.left() - origin), f32::from(b.size.width))))
+                    .collect();
+                m.places = places;
+            })
             .id(("tabs", side))
+            .relative()
             .flex()
             .gap(px(2.))
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll[side])
+            // A mouse's wheel (up and down only) goes along the tabs too.
+            .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                let delta = event.delta.pixel_delta(gpui::px(20.));
+                if delta.y.abs() > delta.x.abs() {
+                    let handle = &this.tab_scroll[side];
+                    let most = handle.max_offset().width;
+                    let mut offset = handle.offset();
+                    offset.x = (offset.x + delta.y).clamp(-most, gpui::px(0.));
+                    handle.set_offset(offset);
+                    cx.notify();
+                }
+            }))
             // Dropped past the last tab: at the end of this side.
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.drop_tab(&dragged.editor, None, side, window, cx)
             }))
-            .children(self.tabs.iter().enumerate().filter(|(_, t)| t.side == side).map(|(ix, tab)| {
-                let editor = tab.editor.read(cx);
-                let shown = self.shown[side].as_ref() == Some(&tab.editor);
-                // With two sides, the one not being worked in shows its tab a little quieter.
-                let active = shown && (!split || self.active == Some(ix));
-                let resting = shown && !active;
-                let dirty = editor.buffer.is_dirty();
-                let missing = editor.missing;
-                let read_only = editor.read_only;
-                let group = format!("tab-{ix}");
-                let pinned = tab.pinned;
-                let passing = tab.passing && cx.global::<Settings>().preview_tabs;
-                let pin_editor = tab.editor.clone();
-                // Unsaved: a small dot, which turns into the close button under the pointer.
-                // Pinned: a pin in its place, which unpins.
-                let close = div()
-                    .id(("close", ix))
-                    .map(|d| {
-                        if pinned {
-                            d.tooltip(ui::tip("Unpin", None))
-                        } else {
-                            d.tooltip(ui::tip("Close", Some(Box::new(CloseTab))))
-                        }
-                    })
-                    .relative()
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded(px(ui::R_KEY))
-                    .hover(|s| s.bg(ui::hover(&theme)))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(!dirty, |d| d.invisible())
-                            .group_hover(group.clone(), |s| s.invisible())
-                            .child(div().size(px(7.)).rounded_full().bg(theme.muted)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(dirty || (!active && !pinned), |d| d.invisible())
-                            .group_hover(group.clone(), |s| s.visible())
-                            .child(
-                                svg()
-                                    .path(if pinned { "icons/pin.svg" } else { "icons/x.svg" })
-                                    .size(px(if pinned { 11. } else { 10. }))
-                                    .text_color(theme.muted),
-                            ),
-                    )
-                    .active(|s| s.opacity(0.7))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        if pinned {
-                            this.set_pinned(&pin_editor, false, cx);
-                        } else {
-                            this.close_tab_at(ix, window, cx);
-                        }
-                    }));
-                let (name, folder) = labels[ix].clone();
-                // Its language's logo, as the files have it: quieter than its name.
-                let logo = editor.path().and_then(crate::file_icons::for_path).map(|logo| {
-                    svg().path(logo).size(px(11.)).flex_none().text_color(if active || resting {
-                        theme.muted
-                    } else {
-                        theme.faint
-                    })
-                });
-                let dragged = DraggedTab { editor: tab.editor.clone(), label: name.clone().into() };
+            .children(children);
+        // Too many to show: faded ends say there's more, and a button lists them all.
+        let fade = |left: bool| {
+            let (from, to) = (theme.surface, theme.surface.opacity(0.));
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(px(24.))
+                .when(left, |d| {
+                    d.left_0().bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(to, 1.),
+                    ))
+                })
+                .when(!left, |d| {
+                    d.right_0().bg(gpui::linear_gradient(
+                        270.,
+                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(to, 1.),
+                    ))
+                })
+        };
+        div()
+            .relative()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(
                 div()
-                    .id(("tab", ix))
-                    .debug_selector(|| format!("tab {name}"))
-                    .group(group)
-                    // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
-                    .when(!cfg!(target_os = "macos"), |t| {
-                        t.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                            // (Its menu, not also the system's for the title bar.)
-                            .on_mouse_up(MouseButton::Right, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                    })
-                    .on_drag(dragged, |tab, _, _, cx| cx.new(|_| TabGhost { label: tab.label.clone() }))
-                    .drag_over::<DraggedTab>({
-                        let line = theme.caret;
-                        move |style, _, _, _| style.border_l_2().border_color(line)
-                    })
-                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
-                        cx.stop_propagation();
-                        this.drop_tab(&dragged.editor, Some(ix), side, window, cx);
-                    }))
-                    .h(px(28.))
-                    .max_w(px(220.))
+                    .relative()
                     .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .rounded(px(ui::R_CONTROL))
-                    .text_size(px(ui::T_MD))
-                    .text_color(if active || resting { theme.foreground } else { theme.muted })
-                    .when(active, |tab| tab.bg(theme.hairline))
-                    .when(resting, |tab| tab.bg(theme.hairline.opacity(0.45)))
-                    .when(!shown, |tab| tab.hover(|s| s.bg(ui::hover(&theme))))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .children(logo)
-                            // Deleted on disk: struck through, until saved back.
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(missing, |d| d.line_through().text_color(theme.muted))
-                                    // Passing: slanted, until kept.
-                                    .when(passing, |d| d.italic())
-                                    .child(name),
-                            )
-                            // Can't be written (its permissions): a lock, faintly.
-                            .when(read_only, |d| {
-                                d.child(svg().path("icons/lock.svg").size(px(11.)).flex_none().text_color(theme.faint))
-                            })
-                            .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
-                    )
-                    .child(close)
-                    .active(|s| s.opacity(0.7))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.activate(ix, window, cx);
-                        // A double-click keeps a passing tab.
-                        if event.click_count() >= 2
-                            && let Some(editor) = this.tabs.get(ix).map(|t| t.editor.clone())
-                        {
-                            this.keep_tab(&editor, cx);
-                        }
-                    }))
-                    // Right-click: what can be done with the tab.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            if let Some(tab) = this.tabs.get(ix) {
-                                this.tab_menu = Some(TabMenu { editor: tab.editor.clone(), position: event.position });
-                                // The keyboard stays with the editor, not the window behind it.
-                                window.prevent_default();
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    // Middle-click closes, as in browsers.
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_tab_at(ix, window, cx)),
-                    )
-            }))
+                    .min_w_0()
+                    .child(row)
+                    .when(overflowing && !at_start, |d| d.child(fade(true)))
+                    .when(overflowing && !at_end, |d| d.child(fade(false))),
+            )
+            .when(overflowing, |d| {
+                d.child(
+                    div()
+                        .id(("all-tabs", side))
+                        .flex_none()
+                        .ml(px(2.))
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(ui::R_KEY))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ui::hover(&theme)))
+                        .tooltip(ui::tip("All open tabs", Some(Box::new(ShowOpenTabs))))
+                        .child(
+                            svg()
+                                .path("icons/chevron-right.svg")
+                                .size(px(11.))
+                                .text_color(theme.muted)
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                    std::f32::consts::FRAC_PI_2,
+                                ))),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_open_tabs(&ShowOpenTabs, window, cx)
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -10970,11 +11763,84 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A file with a reading view says so where it shows, top right: Preview (Edit, in it),
+    /// beside it for Markdown, In Browser for a web page. Gone while typing, as the bars are.
+    fn render_preview_chips(&self, editor: Entity<Editor>, shown: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let e = editor.read(cx);
+        let web = e.path().is_some_and(crate::editor::is_web_page);
+        if !(e.has_preview() || web) || e.preview.is_some() || shown <= 0.01 {
+            return None;
+        }
+        let (reading, markdown) = (e.reading, e.is_markdown());
+        let theme = cx.global::<Theme>().clone();
+        let keys = crate::palette::shortcut(&crate::editor::ToggleMarkdownPreview, cx);
+        let chip = |id: &'static str, label: &'static str, keys: Option<String>| {
+            div()
+                .id(id)
+                .debug_selector(move || format!("chip {label}"))
+                .h(px(22.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(ui::R_CONTROL))
+                .border_1()
+                .border_color(theme.hairline)
+                .bg(theme.background)
+                .text_size(px(ui::T_SM))
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.foreground).bg(ui::hover(&theme)))
+                .active(|s| s.opacity(0.7))
+                .child(label)
+                .children(keys.map(|k| div().text_color(theme.faint).child(k)))
+        };
+        let main = if web {
+            let editor = editor.clone();
+            chip("chip-browser", "Preview in Browser", keys).on_click(cx.listener(
+                move |_, _: &ClickEvent, window, cx| {
+                    window.focus(&editor.focus_handle(cx));
+                    window.dispatch_action(Box::new(PreviewInBrowser), cx);
+                },
+            ))
+        } else {
+            let editor = editor.clone();
+            chip("chip-preview", if reading { "Edit" } else { "Preview" }, keys).on_click(cx.listener(
+                move |_, _: &ClickEvent, window, cx| {
+                    editor.update(cx, |e, cx| {
+                        e.toggle_markdown_preview(&crate::editor::ToggleMarkdownPreview, window, cx)
+                    });
+                },
+            ))
+        };
+        let side = (markdown && !reading).then(|| {
+            let editor = editor.clone();
+            chip("chip-side", "To the Side", crate::palette::shortcut(&OpenPreviewToTheSide, cx)).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    window.focus(&editor.focus_handle(cx));
+                    this.open_preview_to_the_side(&OpenPreviewToTheSide, window, cx);
+                },
+            ))
+        });
+        Some(
+            div()
+                .absolute()
+                .top(px(6.))
+                .right(px(18.))
+                .flex()
+                .gap(px(6.))
+                .opacity(shown)
+                .children(side)
+                .child(main)
+                .into_any_element(),
+        )
+    }
+
     /// While ⌃ is held after ⌃Tab: the tabs used lately, the one it has reached marked, so
     /// it isn't a blind walk past a few.
-    fn render_tab_switcher(&self, cx: &App) -> Option<AnyElement> {
+    fn render_tab_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.switching?;
-        let theme = cx.global::<Theme>();
+        let theme = cx.global::<Theme>().clone();
         let labels = self.tab_labels(cx);
         const SHOWN: usize = 9;
         // A window of them, around the one reached.
@@ -10982,16 +11848,28 @@ impl Workspace {
         let rows = self.used.iter().enumerate().skip(first).take(SHOWN).filter_map(|(i, id)| {
             let ix = self.tabs.iter().position(|t| t.editor.entity_id() == *id)?;
             let (name, folder) = labels.get(ix).cloned()?;
+            let logo = self.tabs[ix].editor.read(cx).path().and_then(crate::file_icons::for_path).map(|logo| {
+                svg().path(logo).size(px(11.)).flex_none().text_color(if i == at { theme.caret } else { theme.faint })
+            });
             Some(
                 div()
+                    .id(("tab-switcher", i))
                     .h(px(28.))
                     .px(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .rounded(px(ui::R_ROW))
+                    .cursor_pointer()
                     .text_color(if i == at { theme.foreground } else { theme.muted })
                     .when(i == at, |row| row.bg(theme.accent_soft))
+                    .when(i != at, |row| row.hover(|s| s.bg(ui::hover_on_raised(&theme))))
+                    // A click picks it, as letting go of ⌃ there would.
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.switching = Some(i);
+                        this.settle_switch_to(window, cx);
+                    }))
+                    .children(logo)
                     .child(div().truncate().child(name))
                     .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
             )
@@ -11045,6 +11923,7 @@ impl Workspace {
                         .rounded(px(ui::R_ROW))
                         .cursor_pointer()
                         .text_color(theme.foreground)
+                        .when(self.menu_selected == Some(i), |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
                         .child(label)
                         .children(keys.map(|k| div().text_color(theme.faint).child(k)))
@@ -11067,6 +11946,12 @@ impl Workspace {
                         .border_color(theme.hairline)
                         .shadow_lg()
                         .text_size(px(ui::T_MD))
+                        .key_context("PopupMenu")
+                        .track_focus(&self.menu_focus)
+                        .on_action(cx.listener(Self::popup_next))
+                        .on_action(cx.listener(Self::popup_previous))
+                        .on_action(cx.listener(Self::popup_confirm))
+                        .on_action(cx.listener(Self::popup_close))
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.text_menu = None;
                             cx.notify();
@@ -11098,6 +11983,7 @@ impl Workspace {
                         .rounded(px(ui::R_ROW))
                         .cursor_pointer()
                         .text_color(theme.foreground)
+                        .when(self.menu_selected == Some(i), |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
                         .child(item.label())
                         .active(|s| s.opacity(0.7))
@@ -11119,6 +12005,12 @@ impl Workspace {
                         .border_color(theme.hairline)
                         .shadow_lg()
                         .text_size(px(ui::T_MD))
+                        .key_context("PopupMenu")
+                        .track_focus(&self.menu_focus)
+                        .on_action(cx.listener(Self::popup_next))
+                        .on_action(cx.listener(Self::popup_previous))
+                        .on_action(cx.listener(Self::popup_confirm))
+                        .on_action(cx.listener(Self::popup_close))
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.tab_menu = None;
                             cx.notify();
@@ -11647,6 +12539,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keys_for_menus(window, cx);
         static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
         let _first = FIRST
             .swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -11689,11 +12582,21 @@ impl Render for Workspace {
         }
         let opacity = DIMMED + (1. - DIMMED) * chrome;
         // (In real pixels at the zoom: worked out beside the window's width.)
-        let full_width = ui::zoomed(SIDEBAR_WIDTH + (SEARCH_SIDEBAR_WIDTH - SIDEBAR_WIDTH) * searching, cx);
+        let base = self.sidebar_base;
+        let full_width = ui::zoomed(base + (SEARCH_SIDEBAR_WIDTH.max(base) - base) * searching, cx);
         // Focus mode hides the sidebar without changing the setting.
         let sidebar_width = if self.focus_mode { 0. } else { full_width * sidebar };
         let switch = self.render_sidebar_switch(cx);
-        let sidebar_content = if self.sidebar_search.on {
+        let sidebar_content = if self.sidebar_search.on && !self.project_search.read(cx).has_query(cx) {
+            // Nothing typed yet (or cleared with Esc): the field, the files still under it.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(div().flex_none().pt(px(6.)).pb(px(2.)).child(self.project_search.clone()))
+                .child(div().flex_1().min_h_0().child(self.tree.clone()))
+        } else if self.sidebar_search.on {
             div().flex_1().min_h_0().pt(px(6.)).child(self.project_search.clone())
         } else if self.sidebar_git && sidebar_width > 0.5 {
             div().flex_1().min_h_0().child(self.git_view.clone())
@@ -11835,10 +12738,10 @@ impl Render for Workspace {
         });
         let split = self.is_split();
         let stacked = split && self.stacked;
-        let tabs_left = self.render_tabs(0, cx);
+        let tabs_left = self.render_tabs(0, window, cx);
         // The second side's tabs: in the title bar beside the first's, or over it when below.
-        let tabs_right = (split && !stacked).then(|| self.render_tabs(1, cx));
-        let tabs_below = stacked.then(|| self.render_tabs(1, cx));
+        let tabs_right = (split && !stacked).then(|| self.render_tabs(1, window, cx));
+        let tabs_below = stacked.then(|| self.render_tabs(1, window, cx));
         // While debugging (and after, until closed), the Debug panel takes the terminal's place.
         let debug_panel = (!self.focus_mode).then(|| self.render_debug_panel(cx)).flatten();
         let terminal_panel = match debug_panel {
@@ -11853,10 +12756,20 @@ impl Render for Workspace {
         };
         // One editor, or two side by side, each side making its tab current when clicked into.
         let pane = |this: &Self, side: usize, cx: &mut Context<Self>| -> AnyElement {
+            // Another file shown: it comes in with a quick fade, not a cut (with Smooth motion).
+            let shown_id = this.shown_editor(side).map_or(0, |e| e.entity_id().as_u64());
+            let motion = cx.global::<Settings>().smooth_motion;
             let content = match this.shown_editor(side) {
                 Some(editor) => editor.clone().into_any_element(),
                 None => this.render_empty(cx),
             };
+            let content = div().size_full().child(content).with_animation(
+                SharedString::from(format!("pane-{side}-{shown_id}")),
+                gpui::Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()),
+                move |pane, t| if motion { pane.opacity(0.55 + 0.45 * t) } else { pane },
+            );
+            let preview_chips =
+                this.shown_editor(side).cloned().and_then(|editor| this.render_preview_chips(editor, chrome, cx));
             let theme = cx.global::<Theme>().clone();
             div()
                 .id(("pane", side))
@@ -11867,6 +12780,7 @@ impl Render for Workspace {
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| this.focus_side(side, window, cx)),
                 )
                 .child(content)
+                .children(preview_chips)
                 // A tab dropped on a side moves there.
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.accent_soft.opacity(0.5)))
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
@@ -12062,6 +12976,10 @@ impl Render for Workspace {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 this.update(cx, |this, cx| {
                     this.ai_dot_watch = None;
+                    // (A model that didn't answer, and the one that did instead.)
+                    if let Some(note) = crate::ai::take_model_note() {
+                        this.show_notice(note, cx);
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -12148,7 +13066,29 @@ impl Render for Workspace {
             .bg(theme.surface)
             .when(sidebar_width > 0.5, |panel| panel.border_r_1().border_color(theme.hairline))
             .opacity(opacity)
-            .child(div().w(gpui::px(full_width)).h_full().flex().flex_col().child(switch).child(sidebar_content));
+            .relative()
+            .child(div().w(gpui::px(full_width)).h_full().flex().flex_col().child(switch).child(sidebar_content))
+            // Its right edge: drag it to make it wider or narrower; a double-click, back.
+            .when(sidebar_width > 0.5 && !sliding, |panel| {
+                panel.child(
+                    div()
+                        .id("sidebar-edge")
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(gpui::px(5.))
+                        .h_full()
+                        .cursor_col_resize()
+                        .on_drag(DraggedSidebarEdge, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                            if event.click_count() == 2 {
+                                this.sidebar_base = SIDEBAR_WIDTH;
+                                this.schedule_session_save(cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+            });
 
         let mut items = status_items.into_iter().map(|item| spaced(&item));
         // (Text, with lines to go to: not a picture, not a preview.)
@@ -12446,6 +13386,29 @@ impl Render for Workspace {
                     },
                 ))
             })
+            // A page served for the browser: said, and a click stops it.
+            .when_some(self.live_preview.as_ref().map(|live| live.port()), |bar, port| {
+                bar.child(
+                    div()
+                        .id("live-preview")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .text_color(theme.muted)
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
+                        .child("Browser preview")
+                        .tooltip(ui::tip(
+                            format!("Served at 127.0.0.1:{port}, for this computer only. Click to stop."),
+                            None,
+                        ))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.stop_live_preview(&StopLivePreview, window, cx)
+                        })),
+                )
+            })
             .when(ai_dot, |bar| {
                 let failed = !crate::ai::working();
                 let dot = if failed { theme.error.opacity(0.8) } else { theme.caret.opacity(0.6) };
@@ -12546,9 +13509,9 @@ impl Render for Workspace {
         div()
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
-            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| {
+            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
                 if !event.modifiers.control && this.switching.is_some() {
-                    this.settle_switch();
+                    this.settle_switch_to(window, cx);
                     // (The tabs' card goes now, not at the next redraw.)
                     cx.notify();
                 }
@@ -12695,6 +13658,8 @@ impl Render for Workspace {
                 None => this.start_debugging(&StartDebugging, window, cx),
             }))
             .on_action(cx.listener(Self::open_preview_to_the_side))
+            .on_action(cx.listener(Self::preview_in_browser))
+            .on_action(cx.listener(Self::stop_live_preview))
             .on_action(cx.listener(|this, _: &RunTestsInFile, window, cx| this.run_test(false, window, cx)))
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::new_window))
@@ -12803,6 +13768,45 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::add_folder_to_window))
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::show_all_commands))
+            .on_action(cx.listener(Self::focus_code))
+            .on_action(cx.listener(Self::move_tab_earlier))
+            .on_action(cx.listener(Self::move_tab_later))
+            .on_action(cx.listener(Self::show_open_tabs))
+            .on_action(cx.listener(Self::show_tab_menu))
+            .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
+            .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))
+            .on_action(cx.listener(|this, _: &StopJoining, window, cx| {
+                if this.joining.is_some() {
+                    this.stop_joining(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FinishJoining, window, cx| {
+                if this.joining.is_some() {
+                    this.finish_joining(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusDebugPanel, window, cx| {
+                window.focus(&this.debug_focus);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseDebugPanel, window, cx| {
+                this.debugger.update(cx, |d, cx| d.stop(cx));
+                this.debug_panel_open = false;
+                this.focus_main(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
+                this.show_git(window, cx);
+                this.git_view.update(cx, |view, cx| view.draft(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ReviewBeforeCommit, window, cx| {
+                this.show_git(window, cx);
+                this.git_view.update(cx, |view, cx| view.review(cx));
+            }))
+            .on_action(cx.listener(Self::focus_other_side))
+            .on_action(cx.listener(Self::previous_terminal))
+            .on_action(cx.listener(Self::close_terminal))
+            .on_action(cx.listener(Self::show_features))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::set_suggestions_key))
             .on_action(cx.listener(Self::show_ai_usage))
@@ -12905,26 +13909,39 @@ impl Render for Workspace {
             })
             .children(joining)
             .child(
-                div().flex_1().min_h_0().flex().child(sidebar_panel).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .on_drag_move::<DraggedTerminalEdge>(cx.listener(
-                            |this, event: &DragMoveEvent<DraggedTerminalEdge>, _, cx| {
-                                let height = f32::from(event.bounds.bottom() - event.event.position.y);
-                                // (As the drawing has it: some of the code always shows.)
-                                let most = f32::from(event.bounds.size.height) - 100.;
-                                this.terminal_height = height.clamp(80., most.max(80.));
-                                this.terminal_maximized = false;
-                                this.schedule_session_save(cx);
-                                cx.notify();
-                            },
-                        ))
-                        .child(div().flex_1().min_h_0().child(body))
-                        .children(terminal_panel),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_drag_move::<DraggedSidebarEdge>(cx.listener(
+                        |this, event: &DragMoveEvent<DraggedSidebarEdge>, _, cx| {
+                            let width = f32::from(event.event.position.x - event.bounds.left());
+                            this.sidebar_base = (width / ui::zoomed(1., cx)).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                            this.schedule_session_save(cx);
+                            cx.notify();
+                        },
+                    ))
+                    .child(sidebar_panel)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .on_drag_move::<DraggedTerminalEdge>(cx.listener(
+                                |this, event: &DragMoveEvent<DraggedTerminalEdge>, _, cx| {
+                                    let height = f32::from(event.bounds.bottom() - event.event.position.y);
+                                    // (As the drawing has it: some of the code always shows.)
+                                    let most = f32::from(event.bounds.size.height) - 100.;
+                                    this.terminal_height = height.clamp(80., most.max(80.));
+                                    this.terminal_maximized = false;
+                                    this.schedule_session_save(cx);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(div().flex_1().min_h_0().child(body))
+                            .children(terminal_panel),
+                    ),
             )
             .when(!self.focus_mode, |root| root.child(status))
             // Linux drawing the frame: edges to resize by (the root's positioned for them).
@@ -13211,6 +14228,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(workspace.read_with(cx, |w, _| w.sidebar_git), "the Git view shown");
+        // By keys: the list has them; Space takes the first file out of the commit, and
+        // back in. Tab to the message: Space types there; Esc, back to the list.
+        let kept = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| v.files.iter().map(|f| f.kept).collect::<Vec<_>>())
+        };
+        let before = kept(cx);
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        assert_ne!(kept(cx), before, "Space in the list");
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        assert_eq!(kept(cx), before);
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        cx.simulate_input("a b");
+        cx.simulate_keystrokes("space");
+        assert_eq!(view.read_with(cx, |v, cx| v.summary.read(cx).text().to_string()), "a b ", "typed, not toggled");
+        assert_eq!(kept(cx), before);
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |v, cx| v.summary.update(cx, |i, cx| i.set_text("", cx)));
+        settle(cx);
         let a = dunce::canonicalize(dir.join("a.txt")).unwrap();
         workspace.update_in(cx, |w, window, cx| {
             let view = w.git_view.clone();
@@ -14186,6 +15224,49 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The tab's menu and the text's by keys: arrows, Return, Esc; the keys back in the
+    /// file after.
+    #[gpui::test]
+    fn menus_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("menus-by-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| w.open_file(dir.join("a.txt"), window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |w, window, cx| w.show_tab_menu(&ShowTabMenu, window, cx));
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.tab_menu.is_some() && w.menu_selected == Some(0)));
+        cx.simulate_keystrokes("down");
+        assert_eq!(workspace.read_with(cx, |w, _| w.menu_selected), Some(1));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.tab_menu.is_none()));
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, cx| assert_eq!(w.active_editor().unwrap().read(cx).buffer.to_string(), "xa\n"));
+        // Shift+F10 in the text: its menu; down down, Return runs Copy (Cut, Copy, Paste…),
+        // and the keys are back in the text.
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.text_menu.is_some()));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.text_menu.is_none()));
+        cx.simulate_input("y");
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, cx| assert_eq!(w.active_editor().unwrap().read(cx).buffer.to_string(), "xya\n"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Discard Changes… on a file: asked first, then back to its last commit, the open tab too.
     #[gpui::test]
     #[cfg(unix)]
@@ -14899,15 +15980,17 @@ mod tests {
             }
             // Used a, b, c, then a again: by last use, a, c, b.
             w.activate(0, window, cx);
-            // ⌃ held: c (used before a), then b.
+            // ⌃ held: the card's mark on c (used before a), then b; the file shown stays a
+            // until ⌃ is let go.
             w.switch_tab(false, true, window, cx);
-            assert_eq!(shown(w, cx), "c.txt");
+            assert_eq!(shown(w, cx), "a.txt");
             w.switch_tab(false, true, window, cx);
-            assert_eq!(shown(w, cx), "b.txt");
+            assert_eq!(shown(w, cx), "a.txt");
             // While held, the tabs show, by last use.
             assert!(w.render_tab_switcher(cx).is_some());
-            // Let go: b is the last used, so ⌃Tab alone goes back to a.
-            w.settle_switch();
+            // Let go: b shown, the last used, so ⌃Tab alone goes back to a.
+            w.settle_switch_to(window, cx);
+            assert_eq!(shown(w, cx), "b.txt");
             assert!(w.render_tab_switcher(cx).is_none(), "gone with ⌃");
             w.switch_tab(false, false, window, cx);
             assert_eq!(shown(w, cx), "a.txt");
@@ -14916,6 +15999,78 @@ mod tests {
             // ⌃⇧Tab goes the other way round: the one used longest ago.
             w.switch_tab(true, false, window, cx);
             assert_eq!(shown(w, cx), "c.txt");
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A tab closed: the one used before it comes back, not whichever was beside it.
+    #[gpui::test]
+    fn closing_a_tab_goes_back_to_the_one_used_before(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("close-goes-back");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| {
+            let shown = |w: &Workspace, cx: &App| w.active_editor().unwrap().read(cx).file_name();
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                w.open_file(dir.join(name), window, cx);
+            }
+            // a, then c: closing c goes back to a (its neighbour is b).
+            w.activate(0, window, cx);
+            w.activate(2, window, cx);
+            w.remove_tab(2, window, cx);
+            assert_eq!(shown(w, cx), "a.txt");
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Keys alone: ⌘⇧E to the files (and back), Esc back to the code, ⌘\\ to the other side.
+    #[gpui::test]
+    fn files_and_sides_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("files-sides-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| {
+            for name in ["a.txt", "b.txt"] {
+                w.open_file(dir.join(name), window, cx);
+            }
+            w.show_files(&ShowFiles, window, cx);
+            assert!(w.tree.focus_handle(cx).is_focused(window), "the files have the keys");
+            // Again: back to the code.
+            w.show_files(&ShowFiles, window, cx);
+            assert!(w.active_editor().unwrap().focus_handle(cx).is_focused(window));
+            w.show_files(&ShowFiles, window, cx);
+            w.focus_code(&FocusCode, window, cx);
+            assert!(w.active_editor().unwrap().focus_handle(cx).is_focused(window));
+            // Two sides: ⌘\\ goes across, and back.
+            w.move_tab_to(1, Some(false), window, cx);
+            assert!(w.is_split());
+            let before = w.focused_side();
+            w.focus_other_side(&FocusOtherSide, window, cx);
+            assert_ne!(w.focused_side(), before);
+            w.focus_other_side(&FocusOtherSide, window, cx);
+            assert_eq!(w.focused_side(), before);
         });
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -15044,7 +16199,11 @@ mod tests {
             let dir = file.parent().unwrap().to_path_buf();
             let calls = dir.join("calls.txt");
             let exe = dir.join("fake-null");
-            std::fs::write(&exe, format!("#!/bin/sh\necho \"$#:$*\" >> '{}'\n", calls.display())).unwrap();
+            // (Written by another process: a file this one had open for writing can't be
+            // run while a test elsewhere starts a program and holds it too, "text file busy".)
+            let source = dir.join("fake-null.txt");
+            std::fs::write(&source, format!("#!/bin/sh\necho \"$#:$*\" >> '{}'\n", calls.display())).unwrap();
+            crate::tools::command("cp").arg(&source).arg(&exe).status().unwrap();
             crate::tools::command("chmod").arg("+x").arg(&exe).status().unwrap();
             let script = dir.join("null-run");
             std::fs::write(&script, git_bash_script(&exe)).unwrap();
@@ -15054,15 +16213,16 @@ mod tests {
             let run = |args: &[&str]| {
                 std::fs::remove_file(&calls).ok();
                 crate::tools::command("sh").arg(&script).args(args).current_dir(&dir).status().unwrap();
-                // (Started in the background: a moment to write it down.)
-                for _ in 0..50 {
+                // (Started in the background: a moment to write it down; up to 5 s on a busy
+                // machine, where 1 s wasn't always enough.)
+                for _ in 0..250 {
                     let n = std::fs::read_to_string(&calls).map(|c| c.lines().count()).unwrap_or(0);
                     if n >= if args.len() > 1 && args.iter().all(|a| dir.join(a).is_dir()) { 1 } else { args.len() } {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(60));
+                std::thread::sleep(std::time::Duration::from_millis(150));
                 std::fs::read_to_string(&calls).unwrap_or_default()
             };
             let together = run(&["api", "web"]);

@@ -15,7 +15,17 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
-actions!(settings_panel, [CloseSettings]);
+actions!(settings_panel, [CloseSettings, NextControl, PreviousControl, Activate, PickPrevious, PickNext]);
+
+/// A control reached with Tab (Space or Return does it, ← → change a choice), lit while
+/// it has the keys.
+fn by_keys(control: gpui::Stateful<gpui::Div>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.caret;
+    control
+        .tab_index(0)
+        .key_context("SettingsControl")
+        .focus(move |s| s.border_1().border_color(ring).rounded(px(ui::R_CONTROL)))
+}
 
 /// The fonts installed on this computer, listed once a session: listing them takes most
 /// of a tenth of a second, too long to wait each time Settings opens.
@@ -51,7 +61,17 @@ fn shown_row(title: &str, detail: Option<&str>, build: impl FnOnce() -> AnyEleme
 }
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("SettingsPanel"))]);
+    let control = Some("SettingsControl");
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseSettings, Some("SettingsPanel")),
+        // Through the sections and the controls, as through a page's.
+        KeyBinding::new("tab", NextControl, Some("SettingsPanel")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("SettingsPanel")),
+        KeyBinding::new("space", Activate, control),
+        KeyBinding::new("enter", Activate, control),
+        KeyBinding::new("left", PickPrevious, control),
+        KeyBinding::new("right", PickNext, control),
+    ]);
 }
 
 const UI_FONTS: &[(&str, &str)] =
@@ -398,13 +418,16 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
         change: impl Fn(&mut Settings) + 'static,
     ) -> AnyElement {
-        div()
-            .id(id)
+        let change = std::rc::Rc::new(change);
+        let by_key = change.clone();
+        by_keys(div().id(id), theme)
             .debug_selector(|| format!("toggle {id}"))
             .cursor_pointer()
+            .p(px(1.))
             .child(ui::switch(on, theme))
             .active(|s| s.opacity(0.7))
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| settings::update(cx, &change)))
+            .on_action(cx.listener(move |_, _: &Activate, _, cx| settings::update(cx, &*by_key)))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| settings::update(cx, &*change)))
             .into_any_element()
     }
 
@@ -417,7 +440,23 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        ui::segmented(theme)
+        // With the keys: ← → (or Space) pick the one before or after.
+        let values: Vec<T> = options.iter().map(|(v, _)| *v).collect();
+        let at = values.iter().position(|v| *v == current).unwrap_or(0);
+        let step = {
+            let pick = pick.clone();
+            move |this: &mut Self, by: isize, cx: &mut Context<Self>| {
+                let n = values.len() as isize;
+                if n > 0 {
+                    pick(this, values[(at as isize + by).rem_euclid(n) as usize], cx);
+                }
+            }
+        };
+        let (back, on) = (step.clone(), step.clone());
+        by_keys(ui::segmented(theme).id((id, usize::MAX)), theme)
+            .on_action(cx.listener(move |this, _: &PickPrevious, _, cx| back(this, -1, cx)))
+            .on_action(cx.listener(move |this, _: &PickNext, _, cx| on(this, 1, cx)))
+            .on_action(cx.listener(move |this, _: &Activate, _, cx| step(this, 1, cx)))
             .flex_wrap()
             .children(options.into_iter().enumerate().map(|(i, (value, label))| {
                 let active = value == current;
@@ -450,10 +489,10 @@ impl SettingsPanel {
         // Following the Mac's light and dark: its pick for each is chosen.
         // One of yours in Null's place: none of these is the one.
         let chosen = (name == s.theme && s.own_theme.is_none()) || s.match_appearance && name == s.light_theme;
-        ui::theme_preview(name, chosen, &theme)
-            .id(name.label())
+        by_keys(ui::theme_preview(name, chosen, &theme).id(name.label()), &theme)
             .cursor_pointer()
             .active(|s| s.opacity(0.7))
+            .on_action(cx.listener(move |_, _: &Activate, _, cx| settings::update(cx, |s| s.pick_theme(name))))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| settings::update(cx, |s| s.pick_theme(name))))
             .into_any_element()
     }
@@ -1752,8 +1791,13 @@ impl Render for SettingsPanel {
             .child(ui::field(&theme).mx(px(2.)).mb(px(10.)).child(self.search.clone()))
             .children(Section::ALL.into_iter().map(|section| {
                 let active = Some(section) == current;
-                div()
-                    .id(section.label())
+                by_keys(div().id(section.label()), &theme)
+                    .on_action(cx.listener(move |this, _: &Activate, _, cx| {
+                        this.section = section;
+                        this.stop_recording(cx);
+                        this.search.update(cx, |search, cx| search.set_text("", cx));
+                        cx.notify();
+                    }))
                     .px(px(10.))
                     .py(px(6.))
                     .rounded(px(ui::R_CONTROL))
@@ -1817,6 +1861,8 @@ impl Render for SettingsPanel {
             .key_context("SettingsPanel")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
+            .on_action(|_: &NextControl, window, _| window.focus_next())
+            .on_action(|_: &PreviousControl, window, _| window.focus_prev())
             // Clicks inside shouldn't reach the backdrop, which closes it.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(780.))
@@ -1851,6 +1897,28 @@ impl Render for SettingsPanel {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    /// Tab goes through the sections (and the controls after), Return picks one.
+    #[gpui::test]
+    fn sections_and_controls_by_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let lsp = cx.new(|_| crate::lsp_store::LspStore::new(std::path::PathBuf::from("/tmp")));
+            SettingsPanel::new(Vec::new(), lsp, cx)
+        });
+        panel.update_in(cx, |panel, window, cx| window.focus(&panel.search.focus_handle(cx)));
+        cx.run_until_parked();
+        // First the sections: the second is Editor.
+        cx.simulate_keystrokes("tab tab enter");
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, _| p.section == Section::Editor));
+    }
 
     /// Every section draws, with and without an AI provider. (Only reads settings: nothing is saved.)
     #[gpui::test]

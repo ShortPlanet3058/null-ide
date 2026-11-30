@@ -6,7 +6,7 @@ use super::{Editor, EditorEvent};
 use crate::text_input::{TextInput, TextInputEvent};
 use gpui::{App, AppContext, Context, Entity, Focusable, KeyBinding, Subscription, Window, actions};
 
-actions!(notes, [AddNote, KeepNote, LeaveNote]);
+actions!(notes, [AddNote, KeepNote, LeaveNote, KeepAnswerAsNote, ReplyToNoteHere, RemoveAiNoteHere]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -56,6 +56,38 @@ impl Editor {
         let (line, _) = self.caret_point();
         let existing = self.line_notes.iter().find(|n| n.line == line && !n.by_ai).cloned();
         self.open_note_draft(line, existing.as_ref().map(|n| (n.id, n.text.clone())), window, cx);
+    }
+
+    /// What's on the caret's line, for ⌘K: an answer to keep, a conversation to reply to,
+    /// an AI's note to take away.
+    pub fn answer_showing(&self) -> bool {
+        self.note.as_ref().is_some_and(|n| !n.answer.trim().is_empty())
+    }
+
+    pub fn thread_here(&self) -> Option<u64> {
+        let (line, _) = self.caret_point();
+        self.threads.iter().find(|t| t.line == line).map(|t| t.id)
+    }
+
+    pub fn ai_note_here(&self) -> Option<u64> {
+        let (line, _) = self.caret_point();
+        self.line_notes.iter().find(|n| n.line == line && n.by_ai).map(|n| n.id)
+    }
+
+    pub(super) fn keep_answer_by_keys(&mut self, _: &KeepAnswerAsNote, _: &mut Window, cx: &mut Context<Self>) {
+        self.keep_answer_as_note(cx);
+    }
+
+    pub(super) fn reply_here(&mut self, _: &ReplyToNoteHere, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.thread_here() {
+            cx.emit(super::EditorEvent::ReplyAsked(id));
+        }
+    }
+
+    pub(super) fn remove_ai_note_here(&mut self, _: &RemoveAiNoteHere, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.ai_note_here() {
+            self.remove_note(id, cx);
+        }
     }
 
     /// The note `id` to change (a click on it).

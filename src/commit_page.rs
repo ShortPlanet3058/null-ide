@@ -5,7 +5,7 @@
 use crate::editor::Editor;
 use crate::git::{self, CommitFile, LogCommit};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel,
     Task, Window, actions, div, prelude::*,
@@ -59,7 +59,8 @@ impl CommitPage {
             files: Vec::new(),
             selected: None,
             shown: None,
-            focus_handle: cx.focus_handle(),
+            // (A stop itself: Tab from the page goes to its first button.)
+            focus_handle: cx.focus_handle().tab_stop(true),
             loading: None,
         };
         page.load(cx);
@@ -262,7 +263,7 @@ impl Render for CommitPage {
                             Some(Box::new(CloseCommit)),
                             &theme,
                         )
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(CommitPageEvent::Close))),
+                        .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(CommitPageEvent::Close))),
                     ),
             )
             .child(
@@ -287,15 +288,15 @@ impl Render for CommitPage {
                     .gap(px(8.))
                     .child(
                         button("commit-checkout", "Check Out")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.check_out(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.check_out(window, cx))),
                     )
                     .child(
                         button("commit-revert", "Revert")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.revert(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.revert(window, cx))),
                     )
                     .child(
                         button("commit-pick", "Cherry-Pick")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cherry_pick(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.cherry_pick(window, cx))),
                     )
                     .child(ui::link("commit-copy", "Copy ID", &theme).px(px(6.)).text_size(px(ui::T_SM)).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -340,9 +341,9 @@ impl Render for CommitPage {
                             d.child(div().text_color(theme.git_deleted).child(format!("−{}", file.removed)))
                         }),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(ix, cx)))
+                .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.select(ix, cx)))
         });
-        div()
+        ui::tabbing(div())
             .key_context("CommitPage")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))

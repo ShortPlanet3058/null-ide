@@ -335,6 +335,21 @@ fn parse_lines_at(lines: &[&str]) -> (Vec<Block>, Vec<usize>) {
             i += 1;
             continue;
         }
+        // HTML, as READMEs start with (`<p align="center"><img …></p>`): read as the
+        // Markdown it stands for, up to a blank line (where an HTML block ends).
+        if html_block_start(trimmed) {
+            let end = (i..lines.len()).find(|&j| lines[j].trim().is_empty()).unwrap_or(lines.len());
+            let html = lines[i..end].join("\n");
+            i = end;
+            if let Some(markdown) = crate::html_markdown::markdown(&html) {
+                let converted: Vec<&str> = markdown.lines().collect();
+                // (Its blocks all start where the HTML did.)
+                if let Some(_deeper) = Deeper::new() {
+                    blocks.extend(parse_lines_at(&converted).0);
+                }
+            }
+            continue;
+        }
         // A formula on lines of its own: `$$ … $$`, as a ```math block (when it closes:
         // a `$$` left open is text).
         let closes_later = || last_close.is_some_and(|last| last > i);
@@ -496,6 +511,18 @@ fn parse_lines_at(lines: &[&str]) -> (Vec<Block>, Vec<usize>) {
 
 /// Whether a line (not indented) starts a block of its own: a heading, a fence, a quote,
 /// a list item, a rule.
+/// A line that starts an HTML block: a tag (`<p …>`, `</div>`, `<img/>`), not an
+/// autolink (`<https://…>`) or a comparison.
+fn html_block_start(trimmed: &str) -> bool {
+    let rest = trimmed.strip_prefix("</").or_else(|| trimmed.strip_prefix('<'));
+    let Some(rest) = rest else { return false };
+    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let after = rest[name.len()..].chars().next();
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && matches!(after, None | Some(' ' | '>' | '/' | '\t'))
+        && trimmed.contains('>')
+}
+
 fn starts_block(line: &str) -> bool {
     let t = line.trim_start();
     heading(t).is_some() || fence_of(t).is_some() || t.starts_with('>') || list_marker(line).is_some() || is_rule(t)
@@ -1714,14 +1741,16 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
         Block::Table { head, align, rows } => {
             let cell = |content: &Vec<Inline>, column: usize, header: bool, n: usize| {
                 let a = align.get(column).copied().unwrap_or(Align::Left);
+                // (Its text wraps within the column: a long cell no longer runs over the next.)
                 div()
                     .flex_1()
+                    .flex_basis(px(0.))
                     .min_w(px(60.))
                     .px(px(10.))
                     .py(px(6.))
-                    .flex()
-                    .when(a == Align::Center, |d| d.justify_center())
-                    .when(a == Align::Right, |d| d.justify_end())
+                    .overflow_hidden()
+                    .when(a == Align::Center, |d| d.text_center())
+                    .when(a == Align::Right, |d| d.text_right())
                     .when(header, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(rich(
                         content,
@@ -1816,16 +1845,28 @@ fn image(alt: &str, url: &str, written: Option<&Written>, style: &Style) -> AnyE
     if local && file.is_file() {
         let alt = alt.to_string();
         let faint = theme.faint;
-        return crate::svg_image::image(&file)
-            .max_w_full()
-            .with_fallback(move || div().text_color(faint).child(alt.clone()).into_any_element())
-            .into_any_element();
+        let picture = crate::svg_image::image(&file)
+            .with_fallback(move || div().text_color(faint).child(alt.clone()).into_any_element());
+        // As wide as the page allows, up to its own width, and as tall as that makes it:
+        // (gpui keeps a picture's own height when only its width shrinks, leaving a gap).
+        return match image_width(&file) {
+            Some(width) => {
+                div().w_full().max_w(px(width)).child(picture.w_full().h(gpui::relative(1.))).into_any_element()
+            }
+            None => picture.max_w_full().into_any_element(),
+        };
     }
     // Images from the web aren't fetched: their description stands in.
     div()
         .text_color(theme.faint)
         .child(if alt.is_empty() { url.to_string() } else { alt.to_string() })
         .into_any_element()
+}
+
+/// A picture file's width, from its header (SVGs drawn at their own size are left to gpui).
+fn image_width(file: &Path) -> Option<f32> {
+    let is_svg = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    (!is_svg).then(|| image::image_dimensions(file).ok()).flatten().map(|(w, _)| w as f32)
 }
 
 /// Inline text with its styles, links clickable. Built from runs, so code can be in the
@@ -2524,5 +2565,23 @@ mod continuation_tests {
         assert!(super::written_image("data:image/png;base64,***").is_none());
         assert!(super::written_image("data:image/tiff;base64,AAAA").is_none());
         assert!(super::written_image("picture.png").is_none());
+    }
+}
+
+#[cfg(test)]
+mod html_block_tests {
+    use super::*;
+
+    #[test]
+    fn html_in_a_readme_reads_as_what_it_stands_for() {
+        let source = "<h1 align=\"center\">Null</h1>\n\n<p align=\"center\"><strong>Calm.</strong> <a href=\"https://x.test\">Site</a></p>\n\nAfter <https://y.test> and a < b.\n";
+        let blocks = parse(source);
+        assert!(matches!(&blocks[0], Block::Heading(1, text) if plain_text(text) == "Null"), "{blocks:?}");
+        let Block::Paragraph(p) = &blocks[1] else { panic!("{blocks:?}") };
+        assert!(p.iter().any(|i| matches!(i, Inline::Strong(_))));
+        assert!(p.iter().any(|i| matches!(i, Inline::Link { url, .. } if url == "https://x.test")));
+        // An autolink and a comparison stay Markdown.
+        assert!(matches!(&blocks[2], Block::Paragraph(_)));
+        assert!(!html_block_start("<https://y.test>") && !html_block_start("< b") && html_block_start("</div>"));
     }
 }

@@ -42,7 +42,7 @@ pub use assist::{Block, BlockKind};
 pub use bookmarks::{NextBookmark, PreviousBookmark, ToggleBookmark};
 pub use breakpoints::{BreakWhen, Breakpoint, ToggleBreakpoint};
 pub use completion::CompletionMenu;
-pub use notes::{AddNote, LineNote};
+pub use notes::{AddNote, KeepAnswerAsNote, LineNote, RemoveAiNoteHere, ReplyToNoteHere};
 
 /// Markdown for `html` copied along with `text`, when it's the same words (not left over
 /// from an earlier copy) and says more than the plain text does.
@@ -126,6 +126,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 actions!(markdown_preview, [ToggleMarkdownPreview]);
+// Shift+F10: the text's menu at the caret, as a right-click opens it under the pointer.
+actions!(editor_menu, [ShowTextMenu, ReviewChangesHere]);
 
 actions!(
     file_style,
@@ -259,6 +261,9 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-shift-v", ToggleMarkdownPreview, ctx),
         KeyBinding::new("escape", ToggleMarkdownPreview, Some("MarkdownPreview")),
+        KeyBinding::new("space", PageDown, Some("MarkdownPreview")),
+        KeyBinding::new("shift-f10", ShowTextMenu, ctx),
+        KeyBinding::new("shift-space", PageUp, Some("MarkdownPreview")),
     ]);
     let mut keys = vec![
         KeyBinding::new("left", MoveLeft, ctx),
@@ -577,6 +582,8 @@ pub struct Editor {
     measuring_longest: Option<Task<()>>,
     /// Set for an image or a file that isn't text, shown instead of the text.
     pub preview: Option<crate::preview::Preview>,
+    /// A PDF's pages, once shown (see `pdf_view`).
+    pdf_view: Option<Entity<crate::pdf_view::PdfView>>,
     /// What a tab with no file is called, when it's one Null opened ("Language server log").
     pub untitled_name: Option<String>,
     /// A file that isn't text, as its bytes (the first `HEX_LIMIT` of them), to show in hex.
@@ -882,6 +889,13 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
 }
 
 /// Whether `path` is a Jupyter notebook's, by its name.
+/// A web page, which the browser shows (Preview in Browser).
+pub fn is_web_page(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
 fn is_notebook_path(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
 }
@@ -986,6 +1000,7 @@ impl Editor {
             longest_line: std::cell::Cell::new((u64::MAX, 0)),
             measuring_longest: None,
             preview: None,
+            pdf_view: None,
             untitled_name: None,
             binary: None,
             server_image: None,
@@ -4415,8 +4430,14 @@ impl Editor {
         self.close_fixes(cx);
     }
 
+    /// F12 (⌘-click's key): a link at the caret is followed (Markdown's, a URL in a
+    /// comment), else the definition of the name there.
     fn go_to_definition(&mut self, _: &GoToDefinition, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_definition_at(self.selection.head, cx);
+        let at = self.selection.head;
+        match self.link_under(at) {
+            Some((_, target)) => self.follow_link(target, cx),
+            None => self.go_to_definition_at(at, cx),
+        }
     }
 
     fn peek_definition(&mut self, _: &PeekDefinition, _: &mut Window, cx: &mut Context<Self>) {
@@ -4479,6 +4500,24 @@ impl Editor {
             }
         }
         cx.notify();
+    }
+
+    /// The file's changes since the last commit, to keep (⇥) or take back (Esc), from the
+    /// caret's line: what a click on a change's mark does.
+    fn review_changes_here(&mut self, _: &ReviewChangesHere, _: &mut Window, cx: &mut Context<Self>) {
+        if self.git_base.is_none() {
+            let at = self.selection.head;
+            return self.show_notice(at, "No changes since the last commit here.".into(), cx);
+        }
+        let line = self.buffer.point(self.selection.head).0;
+        self.review_change_at(line, cx);
+    }
+
+    /// The text's menu at the caret (Shift+F10), its first item ready for Return.
+    fn show_text_menu_at_caret(&mut self, _: &ShowTextMenu, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.selection.head;
+        let Some(caret) = self.caret_bounds(at) else { return };
+        cx.emit(EditorEvent::TextMenu(caret.bottom_left(), at));
     }
 
     /// Screen bounds of the caret position at `offset`, if it was drawn last frame.
@@ -4739,6 +4778,17 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keys_back_after_writing(window, cx);
         if let Some(preview) = &self.preview {
+            // A PDF: its pages.
+            if let Some(path) = self.path.clone().filter(|p| crate::pdf_view::is_pdf(p))
+                && !matches!(preview, crate::preview::Preview::Unreadable { .. })
+            {
+                let focus = self.focus_handle.clone();
+                let view = self
+                    .pdf_view
+                    .get_or_insert_with(|| cx.new(|cx| crate::pdf_view::PdfView::new(path, focus, cx)))
+                    .clone();
+                return view.into_any_element();
+            }
             return self.render_preview(preview, cx);
         }
         if let Some(opening) = &self.opening {
@@ -4868,6 +4918,8 @@ impl Render for Editor {
             .on_action(cx.listener(|this, a: &ReopenWithEncoding, _, cx| this.reopen_with(a.encoding, cx)))
             .on_action(cx.listener(|this, a: &SaveWithEncoding, _, cx| this.set_encoding(a.encoding, cx)))
             .on_action(cx.listener(Self::toggle_markdown_preview))
+            .on_action(cx.listener(Self::show_text_menu_at_caret))
+            .on_action(cx.listener(Self::review_changes_here))
             .on_action(cx.listener(Self::keep_hunk))
             .on_action(cx.listener(Self::undo_hunk))
             .on_action(cx.listener(Self::fold))
@@ -4903,6 +4955,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::toggle_breakpoint))
             .on_action(cx.listener(Self::toggle_bookmark))
             .on_action(cx.listener(Self::add_note))
+            .on_action(cx.listener(Self::keep_answer_by_keys))
+            .on_action(cx.listener(Self::reply_here))
+            .on_action(cx.listener(Self::remove_ai_note_here))
             .on_action(cx.listener(Self::next_bookmark))
             .on_action(cx.listener(Self::previous_bookmark))
             .on_action(cx.listener(Self::expand_selection))
@@ -5079,21 +5134,47 @@ impl Editor {
         if self.is_prose() { settings.wrap_prose } else { settings.word_wrap_for(self.language_name()) }
     }
 
+    /// Whether the file has a reading view here (⌘⇧V).
+    pub fn has_preview(&self) -> bool {
+        self.is_markdown() || self.is_svg() || self.is_notebook()
+    }
+
     pub fn is_markdown(&self) -> bool {
         self.language().is_some_and(|l| l.name == "Markdown")
     }
 
-    /// ⌘⇧V: Markdown as it reads, or back to its source.
+    /// ⌘⇧V: Markdown as it reads, or back to its source. A web page: in the browser.
     pub fn toggle_markdown_preview(&mut self, _: &ToggleMarkdownPreview, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_markdown() && !self.is_svg() && !self.is_notebook() && !self.reading {
+        if self.path().is_some_and(is_web_page) && !self.reading {
+            window.dispatch_action(Box::new(crate::workspace::PreviewInBrowser), cx);
+            return;
+        }
+        if !self.has_preview() && !self.reading {
             let at = self.selection.head;
-            return self.show_notice(at, "The preview is for Markdown, SVG and notebook files.".into(), cx);
+            return self.show_notice(at, "The preview is for Markdown, SVG, notebook and web pages.".into(), cx);
         }
         self.reading = !self.reading;
         self.close_completion(cx);
         self.close_hover(cx);
         window.focus(&self.focus_handle);
         cx.notify();
+    }
+
+    /// The preview scrolled by `by` pixels down (up when negative), within its ends.
+    fn scroll_reading(&mut self, by: Option<f32>, cx: &mut Context<Self>) {
+        let Some(by) = by else { return };
+        let max = f32::from(self.reading_scroll.max_offset().height);
+        let now = -f32::from(self.reading_scroll.offset().y);
+        let to = (now + by).clamp(0., max.max(0.));
+        self.reading_scroll.set_offset(gpui::point(px(0.), px(-to)));
+        self.preview_scrolled = true;
+        cx.notify();
+    }
+
+    /// A page of the preview down (or up), keeping a line of the last in sight.
+    fn scroll_reading_page(&mut self, pages: f32, cx: &mut Context<Self>) {
+        let height = f32::from(self.reading_scroll.bounds().size.height);
+        self.scroll_reading(Some(pages * (height - 48.).max(48.)), cx);
     }
 
     /// The source's first line on screen, for a preview beside it to follow.
@@ -5346,6 +5427,15 @@ impl Editor {
             .size_full()
             .on_action(cx.listener(Self::toggle_markdown_preview))
             .on_action(cx.listener(Self::save))
+            // Read with the keys, as a page is: arrows a little, a page (Space too), the ends.
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.scroll_reading(Some(48.), cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.scroll_reading(Some(-48.), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_reading_page(1., cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_reading_page(-1., cx)))
+            .on_action(cx.listener(|this, _: &MoveDocStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
+            .on_action(cx.listener(|this, _: &MoveDocEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
             .child(
                 // Each block a child of the scroller, so the preview can scroll to one.
                 div()

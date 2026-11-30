@@ -39,6 +39,9 @@ actions!(
         MenuPrevious,
         MenuConfirm,
         MenuClose,
+        /// Shift+F10 (⌃Return on the Mac too): the picked row's menu, as a right-click
+        /// opens it, its first item ready for the arrows.
+        OpenMenu,
     ]
 );
 
@@ -79,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-v", PasteFiles, tree),
         ]);
     }
+    keys.extend([KeyBinding::new("shift-f10", OpenMenu, tree), KeyBinding::new("ctrl-enter", OpenMenu, tree)]);
     // Last, so that with the menu open its keys win over the tree's (Return renames otherwise).
     keys.extend([
         KeyBinding::new("down", MenuNext, menu),
@@ -1678,6 +1682,29 @@ impl FileTree {
         self.errors.contains(path) || self.error_folders.contains(path)
     }
 
+    /// The picked row's menu, beside it, from the keys.
+    fn open_menu_by_keys(&mut self, _: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.selected.clone();
+        let ix = picked
+            .as_ref()
+            .and_then(|path| self.rows.iter().position(|r| matches!(&r.kind, RowKind::Entry(e) if &e.path == path)));
+        let entry = ix.and_then(|ix| match &self.rows[ix].kind {
+            RowKind::Entry(e) => Some(e.clone()),
+            _ => None,
+        });
+        // Where the row is on screen (the list's place, its scroll, the rows before it).
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let bounds = list.bounds();
+        let row = gpui::px(ui::zoomed(ROW_HEIGHT, cx));
+        let y = bounds.top() + list.offset().y + row * (ix.unwrap_or(0) as f32 + 1.);
+        let at = gpui::point(bounds.left() + gpui::px(ui::zoomed(40., cx)), y.min(bounds.bottom()).max(bounds.top()));
+        self.open_menu(entry, at, window, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.selected = Some(0);
+        }
+        cx.notify();
+    }
+
     fn open_menu(
         &mut self,
         target: Option<Entry>,
@@ -2268,6 +2295,7 @@ impl Render for FileTree {
             .on_action(cx.listener(Self::commit_edit))
             .on_action(cx.listener(Self::cancel_edit))
             .on_action(cx.listener(Self::menu_next))
+            .on_action(cx.listener(Self::open_menu_by_keys))
             .on_action(cx.listener(Self::menu_previous))
             .on_action(cx.listener(Self::menu_confirm))
             .on_action(cx.listener(Self::menu_close))
@@ -2417,6 +2445,35 @@ mod tests {
 
     /// ⌘-click and ⇧-click pick several; their menu copies their paths, compares two files,
     /// and moves them all to the Trash with one question.
+    /// Shift+F10: the picked file's menu, its first item ready for Return.
+    #[gpui::test]
+    fn the_menu_opens_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("tree-menu-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Settings::default());
+            cx.set_global(crate::theme::Theme::oled());
+            cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            bind_keys(cx);
+        });
+        let root = dir.clone();
+        let (tree, cx) = cx.add_window_view(|_, cx| FileTree::new(root, cx));
+        tree.update_in(cx, |t, window, cx| {
+            let ix = (0..t.rows.len()).find(|&i| t.entry_at(i).is_some_and(|e| e.name.as_ref() == "a.txt")).unwrap();
+            t.click(ix, 1, Default::default(), window, cx);
+            window.focus(&t.focus_handle);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        tree.update_in(cx, |t, _, _| {
+            let menu = t.menu.as_ref().expect("open");
+            assert_eq!(menu.target.as_ref().map(|e| e.name.to_string()).as_deref(), Some("a.txt"));
+            assert_eq!(menu.selected, Some(0));
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[gpui::test]
     fn several_files_are_picked_together(cx: &mut gpui::TestAppContext) {
         let dir = crate::tools::test_dir("tree-picked");

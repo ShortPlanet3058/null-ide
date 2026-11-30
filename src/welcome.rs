@@ -16,11 +16,29 @@ use gpui::{
 };
 use std::time::{Duration, Instant};
 
-actions!(welcome, [WelcomeNext, WelcomeBack]);
+actions!(
+    welcome,
+    [WelcomeNext, WelcomeBack, WelcomePickNext, WelcomePickPrevious, WelcomeBigger, WelcomeSmaller, WelcomeUpdates]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Welcome");
-    cx.bind_keys([KeyBinding::new("enter", WelcomeNext, ctx), KeyBinding::new("escape", WelcomeBack, ctx)]);
+    // Each step's choice by the arrows (a theme, a typeface, a keymap…), Return on to the
+    // next; on the typeface's, + and − the size; on the last, U for being told of updates.
+    // (Only while no key is being typed in the provider's field: "picking".)
+    let picking = Some("Welcome && picking");
+    cx.bind_keys([
+        KeyBinding::new("enter", WelcomeNext, ctx),
+        KeyBinding::new("escape", WelcomeBack, ctx),
+        KeyBinding::new("right", WelcomePickNext, picking),
+        KeyBinding::new("down", WelcomePickNext, picking),
+        KeyBinding::new("left", WelcomePickPrevious, picking),
+        KeyBinding::new("up", WelcomePickPrevious, picking),
+        KeyBinding::new("=", WelcomeBigger, picking),
+        KeyBinding::new("+", WelcomeBigger, picking),
+        KeyBinding::new("-", WelcomeSmaller, picking),
+        KeyBinding::new("u", WelcomeUpdates, picking),
+    ]);
 }
 
 pub enum WelcomeEvent {
@@ -219,6 +237,90 @@ impl Welcome {
             Stage::Hello => self.go(Stage::Step(0), cx),
             Stage::Step(n) if n + 1 < count => self.go(Stage::Step(n + 1), cx),
             Stage::Step(_) => self.finish(cx),
+        }
+    }
+
+    /// The step shown, if one is.
+    fn step_now(&self, cx: &App) -> Option<StepKind> {
+        let steps = Self::steps(cx);
+        match self.stage {
+            Stage::Step(n) => steps.get(n.min(steps.len().saturating_sub(1))).copied(),
+            Stage::Hello => None,
+        }
+    }
+
+    /// The arrows: the step's choice moved to the one before or after.
+    fn pick(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        fn along<T: PartialEq + Copy>(all: &[T], now: T, by: isize) -> T {
+            let at = all.iter().position(|t| *t == now).unwrap_or(0) as isize;
+            all[(at + by).rem_euclid(all.len() as isize) as usize]
+        }
+        let settings = cx.global::<Settings>().clone();
+        match self.step_now(cx) {
+            Some(StepKind::Look) => {
+                let theme = along(&ThemeName::ALL, settings.theme, by);
+                settings::update(cx, |s| s.pick_theme(theme));
+            }
+            Some(StepKind::Type) => {
+                let installed = cx.text_system().all_font_names();
+                let fonts: Vec<&'static str> = crate::fonts::CODE_FONTS
+                    .iter()
+                    .map(|(family, _)| *family)
+                    .filter(|family| installed.iter().any(|i| i == family))
+                    .take(9)
+                    .collect();
+                if !fonts.is_empty() {
+                    let now = fonts.iter().copied().find(|f| *f == settings.code_font).unwrap_or(fonts[0]);
+                    let font = along(&fonts, now, by);
+                    settings::update(cx, |s| s.code_font = font.to_string());
+                }
+            }
+            Some(StepKind::Keys) => {
+                let keymap = along(&Keymap::ALL, settings.keymap, by);
+                settings::update(cx, |s| s.keymap = keymap);
+            }
+            Some(StepKind::Presence) => {
+                let now = match (settings.ai.enabled, settings.ai.completions) {
+                    (false, _) => Presence::Off,
+                    (true, false) => Presence::WhenAsked,
+                    (true, true) => Presence::WhileTyping,
+                };
+                let all: Vec<Presence> = PRESENCE.iter().map(|(p, ..)| *p).collect();
+                let choice = along(&all, now, by);
+                settings::update(cx, |s| {
+                    s.ai.enabled = choice != Presence::Off;
+                    s.ai.completions = choice == Presence::WhileTyping;
+                });
+            }
+            // (Not while a key is being typed: its field's arrows are its own.)
+            Some(StepKind::Provider) if !self.key.focus_handle(cx).is_focused(window) => {
+                let all: Vec<ProviderId> =
+                    SUBSCRIPTIONS.iter().chain(API_PROVIDERS.iter()).chain(LOCAL.iter()).map(|(id, _)| *id).collect();
+                let provider = along(&all, settings.ai.provider, by);
+                self.key.update(cx, |input, cx| input.set_text("", cx));
+                settings::update(cx, |s| {
+                    s.ai.enabled = true;
+                    s.ai.provider = provider;
+                });
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn pick_next(&mut self, _: &WelcomePickNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick(1, window, cx);
+    }
+
+    fn pick_previous(&mut self, _: &WelcomePickPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick(-1, window, cx);
+    }
+
+    fn resize(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.step_now(cx) == Some(StepKind::Type) {
+            settings::update(cx, |s| {
+                s.font_size = (s.font_size + delta).clamp(settings::MIN_FONT_SIZE, settings::MAX_FONT_SIZE)
+            });
         }
     }
 
@@ -903,14 +1005,78 @@ impl Render for Welcome {
             Stage::Step(n) => self.render_step(n, window, cx),
         };
         div()
-            .key_context("Welcome")
+            .key_context({
+                let mut context = gpui::KeyContext::new_with_defaults();
+                context.add("Welcome");
+                if !self.key.focus_handle(cx).is_focused(window) {
+                    context.add("picking");
+                }
+                context
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::next))
             .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::pick_next))
+            .on_action(cx.listener(Self::pick_previous))
+            .on_action(cx.listener(|this, _: &WelcomeBigger, _, cx| this.resize(1., cx)))
+            .on_action(cx.listener(|this, _: &WelcomeSmaller, _, cx| this.resize(-1., cx)))
+            .on_action(cx.listener(|this, _: &WelcomeUpdates, _, cx| {
+                // (On the last step, where it's asked.)
+                if matches!(this.stage, Stage::Step(n) if n + 1 >= Self::steps(cx).len()) {
+                    settings::update(cx, |s| s.check_for_updates = !s.check_for_updates);
+                }
+            }))
             .size_full()
             .bg(theme.background)
             .font_family(cx.global::<crate::fonts::Fonts>().ui.clone())
             .text_color(theme.foreground)
             .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The arrows change a step's choice; typing a key in the provider's field (with its
+    /// dashes) stays typing.
+    #[gpui::test]
+    fn choices_by_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (welcome, cx) = cx.add_window_view(|_, cx| Welcome::new(cx));
+        welcome.update_in(cx, |w, window, cx| {
+            window.focus(&w.focus_handle);
+            w.go(Stage::Step(0), cx);
+        });
+        cx.run_until_parked();
+        let before = cx.update(|_, cx| cx.global::<Settings>().theme);
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_ne!(cx.update(|_, cx| cx.global::<Settings>().theme), before, "another theme");
+        // On the provider's step, in the key's field: "-" is typed, the size untouched.
+        let size = cx.update(|_, cx| cx.global::<Settings>().font_size);
+        cx.update(|_, cx| {
+            settings::update(cx, |s| {
+                s.ai.enabled = true;
+                s.ai.provider = ProviderId::Groq;
+            })
+        });
+        welcome.update_in(cx, |w, window, cx| {
+            let last = Welcome::steps(cx).len() - 1;
+            w.go(Stage::Step(last), cx);
+            window.focus(&w.key.focus_handle(cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("sk-a");
+        cx.simulate_keystrokes("-");
+        cx.run_until_parked();
+        assert_eq!(welcome.read_with(cx, |w, cx| w.key.read(cx).text().to_string()), "sk-a-");
+        assert_eq!(cx.update(|_, cx| cx.global::<Settings>().font_size), size);
     }
 }
