@@ -259,6 +259,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-shift-v", ToggleMarkdownPreview, ctx),
         KeyBinding::new("escape", ToggleMarkdownPreview, Some("MarkdownPreview")),
+        KeyBinding::new("space", PageDown, Some("MarkdownPreview")),
+        KeyBinding::new("shift-space", PageUp, Some("MarkdownPreview")),
     ]);
     let mut keys = vec![
         KeyBinding::new("left", MoveLeft, ctx),
@@ -882,6 +884,13 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
 }
 
 /// Whether `path` is a Jupyter notebook's, by its name.
+/// A web page, which the browser shows (Preview in Browser).
+pub fn is_web_page(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
 fn is_notebook_path(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
 }
@@ -5079,21 +5088,47 @@ impl Editor {
         if self.is_prose() { settings.wrap_prose } else { settings.word_wrap_for(self.language_name()) }
     }
 
+    /// Whether the file has a reading view here (⌘⇧V).
+    pub fn has_preview(&self) -> bool {
+        self.is_markdown() || self.is_svg() || self.is_notebook()
+    }
+
     pub fn is_markdown(&self) -> bool {
         self.language().is_some_and(|l| l.name == "Markdown")
     }
 
-    /// ⌘⇧V: Markdown as it reads, or back to its source.
+    /// ⌘⇧V: Markdown as it reads, or back to its source. A web page: in the browser.
     pub fn toggle_markdown_preview(&mut self, _: &ToggleMarkdownPreview, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_markdown() && !self.is_svg() && !self.is_notebook() && !self.reading {
+        if self.path().is_some_and(is_web_page) && !self.reading {
+            window.dispatch_action(Box::new(crate::workspace::PreviewInBrowser), cx);
+            return;
+        }
+        if !self.has_preview() && !self.reading {
             let at = self.selection.head;
-            return self.show_notice(at, "The preview is for Markdown, SVG and notebook files.".into(), cx);
+            return self.show_notice(at, "The preview is for Markdown, SVG, notebook and web pages.".into(), cx);
         }
         self.reading = !self.reading;
         self.close_completion(cx);
         self.close_hover(cx);
         window.focus(&self.focus_handle);
         cx.notify();
+    }
+
+    /// The preview scrolled by `by` pixels down (up when negative), within its ends.
+    fn scroll_reading(&mut self, by: Option<f32>, cx: &mut Context<Self>) {
+        let Some(by) = by else { return };
+        let max = f32::from(self.reading_scroll.max_offset().height);
+        let now = -f32::from(self.reading_scroll.offset().y);
+        let to = (now + by).clamp(0., max.max(0.));
+        self.reading_scroll.set_offset(gpui::point(px(0.), px(-to)));
+        self.preview_scrolled = true;
+        cx.notify();
+    }
+
+    /// A page of the preview down (or up), keeping a line of the last in sight.
+    fn scroll_reading_page(&mut self, pages: f32, cx: &mut Context<Self>) {
+        let height = f32::from(self.reading_scroll.bounds().size.height);
+        self.scroll_reading(Some(pages * (height - 48.).max(48.)), cx);
     }
 
     /// The source's first line on screen, for a preview beside it to follow.
@@ -5346,6 +5381,15 @@ impl Editor {
             .size_full()
             .on_action(cx.listener(Self::toggle_markdown_preview))
             .on_action(cx.listener(Self::save))
+            // Read with the keys, as a page is: arrows a little, a page (Space too), the ends.
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.scroll_reading(Some(48.), cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.scroll_reading(Some(-48.), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_reading_page(1., cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_reading_page(-1., cx)))
+            .on_action(cx.listener(|this, _: &MoveDocStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
+            .on_action(cx.listener(|this, _: &MoveDocEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
             .child(
                 // Each block a child of the scroller, so the preview can scroll to one.
                 div()

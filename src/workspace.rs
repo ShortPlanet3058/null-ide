@@ -37,6 +37,7 @@ actions!(
         AddFolderToWindow,
         CloseFolder,
         ShowAllCommands,
+        ShowFeatures,
         ShowKeyboardShortcuts,
         CloseTab,
         ToggleSidebar,
@@ -115,6 +116,8 @@ actions!(
         DebugAgain,
         RunTestsInFile,
         OpenPreviewToTheSide,
+        PreviewInBrowser,
+        StopLivePreview,
         OpenRecent,
         NewWindow,
         StartDebugging,
@@ -890,6 +893,8 @@ pub struct Workspace {
     moving_window: bool,
     /// While AI's dot shows: a redraw soon, so it goes when AI's done (or its failure's old).
     ai_dot_watch: Option<Task<()>>,
+    /// A web page's folder served for the browser, reloading it on changes.
+    live_preview: Option<crate::live_preview::LivePreview>,
     settings_panel: Option<(Entity<SettingsPanel>, Subscription)>,
     /// The first-launch screen, until it's been seen.
     welcome: Option<(Entity<Welcome>, Subscription)>,
@@ -1248,6 +1253,7 @@ impl Workspace {
             last_mouse: None,
             palette: None,
             ai_dot_watch: None,
+            live_preview: None,
             moving_window: false,
             settings_panel: None,
             welcome: None,
@@ -3362,6 +3368,42 @@ impl Workspace {
         }
     }
 
+    /// A web page in the browser, as it is and as it'll be after each save: its project
+    /// folder served on this computer only, the page loading again when what it loaded
+    /// changes.
+    fn preview_in_browser(&mut self, _: &PreviewInBrowser, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.active_path(cx) else {
+            return self.show_notice("Save the page first: the browser shows a file.".into(), cx);
+        };
+        if !crate::editor::is_web_page(&path) {
+            return self.show_notice("Preview in Browser is for web pages (.html).".into(), cx);
+        }
+        // Its project's folder, so its links up a level (../css) work; else its own.
+        let root = if self.roots.contains(&path) {
+            self.roots.root_for(&path).to_path_buf()
+        } else {
+            path.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        if self.live_preview.as_ref().is_none_or(|live| live.root != root) {
+            match crate::live_preview::LivePreview::start(root) {
+                Ok(live) => self.live_preview = Some(live),
+                Err(e) => return self.show_notice(format!("Couldn't start the preview: {e}"), cx),
+            }
+        }
+        if let Some(url) = self.live_preview.as_ref().and_then(|live| live.url_of(&path)) {
+            cx.open_url(&url);
+            self.show_notice("In your browser: it loads again each time the page or its files change.".into(), cx);
+        }
+        cx.notify();
+    }
+
+    fn stop_live_preview(&mut self, _: &StopLivePreview, _: &mut Window, cx: &mut Context<Self>) {
+        if self.live_preview.take().is_some() {
+            self.show_notice("The browser preview stopped.".into(), cx);
+        }
+        cx.notify();
+    }
+
     /// A Markdown preview beside its source follows it: the block at the source's top
     /// is at the preview's. Scrolled by hand, the preview leads: the source follows it.
     fn sync_preview(&mut self, source: &Entity<Editor>, cx: &mut Context<Self>) {
@@ -3619,6 +3661,9 @@ impl Workspace {
                     this.twin_seen.insert(editor.entity_id(), editor.read(cx).buffer.revision());
                 }
                 EditorEvent::Saved => {
+                    if let (Some(live), Some(path)) = (&this.live_preview, editor.read(cx).path()) {
+                        live.saved(path);
+                    }
                     if let Some(path) = editor.read(cx).path().map(Path::to_path_buf) {
                         let text = editor.read(cx).buffer.to_string();
                         this.tests_saved(path, text, cx);
@@ -5504,6 +5549,7 @@ impl Workspace {
             (View, "Debug Test at Cursor".into(), Box::new(DebugTestAtCursor)),
             (View, "Markdown Preview".into(), Box::new(crate::editor::ToggleMarkdownPreview)),
             (View, "Markdown Preview to the Side".into(), Box::new(OpenPreviewToTheSide)),
+            (View, "Preview in Browser".into(), Box::new(PreviewInBrowser)),
             (View, "Run Tests in File".into(), Box::new(RunTestsInFile)),
             (Go, "Start Debugging".into(), Box::new(StartDebugging)),
             (Go, "Stop Debugging".into(), Box::new(StopDebugging)),
@@ -5821,10 +5867,14 @@ impl Workspace {
         if !self.terminals.is_empty() {
             commands.push((View, "Rename Terminal".into(), Box::new(RenameTerminal)));
         }
+        if self.live_preview.is_some() {
+            commands.push((View, "Stop Browser Preview".into(), Box::new(StopLivePreview)));
+        }
         if let Some(tab) = self.active.and_then(|a| self.tabs.get(a)) {
             let label = if tab.pinned { "Unpin Tab" } else { "Pin Tab" };
             commands.push((View, label.into(), Box::new(TogglePinTab)));
         }
+        commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
         commands.push((App, "Welcome to Null…".into(), Box::new(ShowWelcome)));
         commands.push((App, "Quit Null".into(), Box::new(Quit)));
         commands
@@ -5905,6 +5955,7 @@ impl Workspace {
             branches: std::mem::take(&mut self.pending_branches),
             tasks: std::mem::take(&mut self.pending_tasks),
             projects: std::mem::take(&mut self.pending_projects),
+            for_this_file: (kind == PaletteKind::Quick).then(|| self.for_this_file(cx)).flatten(),
         };
         let palette = cx.new(|cx| Palette::new(options, cx));
         let subscription = cx.subscribe_in(&palette, window, |this, palette, event, window, cx| match event {
@@ -6078,6 +6129,42 @@ impl Workspace {
     }
 
     /// The ≡ button off the Mac (the menu bar's place): every command, listed.
+    fn show_features(&mut self, _: &ShowFeatures, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteKind::Features, window, cx);
+    }
+
+    /// What can be done with the open file, best first, for ⌘K with nothing typed: its
+    /// preview, its tests, its language's tools, its changes.
+    fn for_this_file(&self, cx: &App) -> Option<(String, Vec<&'static str>)> {
+        let editor = self.active_editor()?.read(cx);
+        let path = editor.path()?;
+        let name = path.file_name()?.to_string_lossy().to_string();
+        let mut actions = Vec::new();
+        if crate::editor::is_web_page(path) {
+            actions.push("workspace::PreviewInBrowser");
+        }
+        if editor.has_preview() {
+            actions.push("markdown_preview::ToggleMarkdownPreview");
+        }
+        if editor.is_markdown() {
+            actions.push("workspace::OpenPreviewToTheSide");
+        }
+        // (A Rust file only when it has tests in it.)
+        let rust = path.extension().is_some_and(|x| x == "rs");
+        let small = editor.buffer.len_chars() < 400_000;
+        if crate::test_at::may_hold_tests(path) && (!rust || (small && editor.buffer.to_string().contains("#[test]"))) {
+            actions.extend(["workspace::RunTestAtCursor", "workspace::RunTestsInFile"]);
+        }
+        actions.push("workspace::ShowOutline");
+        if editor.has_language_server(cx) {
+            actions.extend(["workspace::GoToSymbol", "editor::FormatDocument"]);
+        }
+        if self.branch.is_some() {
+            actions.extend(["workspace::CompareWithSaved", "workspace::FileHistory"]);
+        }
+        Some((name, actions))
+    }
+
     fn show_all_commands(&mut self, _: &ShowAllCommands, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(PaletteKind::Commands, window, cx);
     }
@@ -10970,6 +11057,79 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A file with a reading view says so where it shows, top right: Preview (Edit, in it),
+    /// beside it for Markdown, In Browser for a web page. Gone while typing, as the bars are.
+    fn render_preview_chips(&self, editor: Entity<Editor>, shown: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let e = editor.read(cx);
+        let web = e.path().is_some_and(crate::editor::is_web_page);
+        if !(e.has_preview() || web) || e.preview.is_some() || shown <= 0.01 {
+            return None;
+        }
+        let (reading, markdown) = (e.reading, e.is_markdown());
+        let theme = cx.global::<Theme>().clone();
+        let keys = crate::palette::shortcut(&crate::editor::ToggleMarkdownPreview, cx);
+        let chip = |id: &'static str, label: &'static str, keys: Option<String>| {
+            div()
+                .id(id)
+                .debug_selector(move || format!("chip {label}"))
+                .h(px(22.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(ui::R_CONTROL))
+                .border_1()
+                .border_color(theme.hairline)
+                .bg(theme.background)
+                .text_size(px(ui::T_SM))
+                .text_color(theme.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.foreground).bg(ui::hover(&theme)))
+                .active(|s| s.opacity(0.7))
+                .child(label)
+                .children(keys.map(|k| div().text_color(theme.faint).child(k)))
+        };
+        let main = if web {
+            let editor = editor.clone();
+            chip("chip-browser", "Preview in Browser", keys).on_click(cx.listener(
+                move |_, _: &ClickEvent, window, cx| {
+                    window.focus(&editor.focus_handle(cx));
+                    window.dispatch_action(Box::new(PreviewInBrowser), cx);
+                },
+            ))
+        } else {
+            let editor = editor.clone();
+            chip("chip-preview", if reading { "Edit" } else { "Preview" }, keys).on_click(cx.listener(
+                move |_, _: &ClickEvent, window, cx| {
+                    editor.update(cx, |e, cx| {
+                        e.toggle_markdown_preview(&crate::editor::ToggleMarkdownPreview, window, cx)
+                    });
+                },
+            ))
+        };
+        let side = (markdown && !reading).then(|| {
+            let editor = editor.clone();
+            chip("chip-side", "To the Side", crate::palette::shortcut(&OpenPreviewToTheSide, cx)).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    window.focus(&editor.focus_handle(cx));
+                    this.open_preview_to_the_side(&OpenPreviewToTheSide, window, cx);
+                },
+            ))
+        });
+        Some(
+            div()
+                .absolute()
+                .top(px(6.))
+                .right(px(18.))
+                .flex()
+                .gap(px(6.))
+                .opacity(shown)
+                .children(side)
+                .child(main)
+                .into_any_element(),
+        )
+    }
+
     /// While ⌃ is held after ⌃Tab: the tabs used lately, the one it has reached marked, so
     /// it isn't a blind walk past a few.
     fn render_tab_switcher(&self, cx: &App) -> Option<AnyElement> {
@@ -11693,7 +11853,16 @@ impl Render for Workspace {
         // Focus mode hides the sidebar without changing the setting.
         let sidebar_width = if self.focus_mode { 0. } else { full_width * sidebar };
         let switch = self.render_sidebar_switch(cx);
-        let sidebar_content = if self.sidebar_search.on {
+        let sidebar_content = if self.sidebar_search.on && !self.project_search.read(cx).has_query(cx) {
+            // Nothing typed yet (or cleared with Esc): the field, the files still under it.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(div().flex_none().pt(px(6.)).pb(px(2.)).child(self.project_search.clone()))
+                .child(div().flex_1().min_h_0().child(self.tree.clone()))
+        } else if self.sidebar_search.on {
             div().flex_1().min_h_0().pt(px(6.)).child(self.project_search.clone())
         } else if self.sidebar_git && sidebar_width > 0.5 {
             div().flex_1().min_h_0().child(self.git_view.clone())
@@ -11857,6 +12026,8 @@ impl Render for Workspace {
                 Some(editor) => editor.clone().into_any_element(),
                 None => this.render_empty(cx),
             };
+            let preview_chips =
+                this.shown_editor(side).cloned().and_then(|editor| this.render_preview_chips(editor, chrome, cx));
             let theme = cx.global::<Theme>().clone();
             div()
                 .id(("pane", side))
@@ -11867,6 +12038,7 @@ impl Render for Workspace {
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| this.focus_side(side, window, cx)),
                 )
                 .child(content)
+                .children(preview_chips)
                 // A tab dropped on a side moves there.
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.accent_soft.opacity(0.5)))
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
@@ -12450,6 +12622,29 @@ impl Render for Workspace {
                     },
                 ))
             })
+            // A page served for the browser: said, and a click stops it.
+            .when_some(self.live_preview.as_ref().map(|live| live.port()), |bar, port| {
+                bar.child(
+                    div()
+                        .id("live-preview")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .text_color(theme.muted)
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
+                        .child("Browser preview")
+                        .tooltip(ui::tip(
+                            format!("Served at 127.0.0.1:{port}, for this computer only. Click to stop."),
+                            None,
+                        ))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.stop_live_preview(&StopLivePreview, window, cx)
+                        })),
+                )
+            })
             .when(ai_dot, |bar| {
                 let failed = !crate::ai::working();
                 let dot = if failed { theme.error.opacity(0.8) } else { theme.caret.opacity(0.6) };
@@ -12699,6 +12894,8 @@ impl Render for Workspace {
                 None => this.start_debugging(&StartDebugging, window, cx),
             }))
             .on_action(cx.listener(Self::open_preview_to_the_side))
+            .on_action(cx.listener(Self::preview_in_browser))
+            .on_action(cx.listener(Self::stop_live_preview))
             .on_action(cx.listener(|this, _: &RunTestsInFile, window, cx| this.run_test(false, window, cx)))
             .on_action(cx.listener(Self::open_recent))
             .on_action(cx.listener(Self::new_window))
@@ -12807,6 +13004,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::add_folder_to_window))
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::show_all_commands))
+            .on_action(cx.listener(Self::show_features))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::set_suggestions_key))
             .on_action(cx.listener(Self::show_ai_usage))
