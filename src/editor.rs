@@ -126,6 +126,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 actions!(markdown_preview, [ToggleMarkdownPreview]);
+// Shift+F10: the text's menu at the caret, as a right-click opens it under the pointer.
+actions!(editor_menu, [ShowTextMenu]);
 
 actions!(
     file_style,
@@ -260,6 +262,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-v", ToggleMarkdownPreview, ctx),
         KeyBinding::new("escape", ToggleMarkdownPreview, Some("MarkdownPreview")),
         KeyBinding::new("space", PageDown, Some("MarkdownPreview")),
+        KeyBinding::new("shift-f10", ShowTextMenu, ctx),
         KeyBinding::new("shift-space", PageUp, Some("MarkdownPreview")),
     ]);
     let mut keys = vec![
@@ -4493,6 +4496,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// The text's menu at the caret (Shift+F10), its first item ready for Return.
+    fn show_text_menu_at_caret(&mut self, _: &ShowTextMenu, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.selection.head;
+        let Some(caret) = self.caret_bounds(at) else { return };
+        cx.emit(EditorEvent::TextMenu(caret.bottom_left(), at));
+    }
+
     /// Screen bounds of the caret position at `offset`, if it was drawn last frame.
     pub(crate) fn caret_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
@@ -4891,6 +4901,7 @@ impl Render for Editor {
             .on_action(cx.listener(|this, a: &ReopenWithEncoding, _, cx| this.reopen_with(a.encoding, cx)))
             .on_action(cx.listener(|this, a: &SaveWithEncoding, _, cx| this.set_encoding(a.encoding, cx)))
             .on_action(cx.listener(Self::toggle_markdown_preview))
+            .on_action(cx.listener(Self::show_text_menu_at_caret))
             .on_action(cx.listener(Self::keep_hunk))
             .on_action(cx.listener(Self::undo_hunk))
             .on_action(cx.listener(Self::fold))

@@ -171,6 +171,13 @@ actions!(
         MoveTabLater,
         /// Every open tab, last used first, to pick one.
         ShowOpenTabs,
+        /// The current tab's menu, from the keys.
+        ShowTabMenu,
+        /// In an open menu (a tab's, the text's): the arrows, Return, Esc.
+        PopupNext,
+        PopupPrevious,
+        PopupConfirm,
+        PopupClose,
         /// ✦ Draft and Review in the Git panel, from the keys.
         DraftCommitMessage,
         ReviewBeforeCommit,
@@ -319,6 +326,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-e", ShowFiles, ctx),
         KeyBinding::new("escape", FocusCode, Some("FileTree")),
         KeyBinding::new("secondary-\\", FocusOtherSide, ctx),
+        KeyBinding::new("down", PopupNext, Some("PopupMenu")),
+        KeyBinding::new("up", PopupPrevious, Some("PopupMenu")),
+        KeyBinding::new("enter", PopupConfirm, Some("PopupMenu")),
+        KeyBinding::new("space", PopupConfirm, Some("PopupMenu")),
+        KeyBinding::new("escape", PopupClose, Some("PopupMenu")),
         KeyBinding::new(
             if cfg!(target_os = "macos") { "cmd-alt-shift-left" } else { "alt-shift-pageup" },
             MoveTabEarlier,
@@ -980,6 +992,11 @@ pub struct Workspace {
     session_task: Option<Task<()>>,
     /// The tab strip, scrolled so the current tab is always in view.
     tab_scroll: [gpui::ScrollHandle; 2],
+    /// An open menu (a tab's, the text's) has the keys while it shows; where they were.
+    menu_focus: FocusHandle,
+    menu_keys_from: Option<FocusHandle>,
+    /// The menu's item the keys are on.
+    menu_selected: Option<usize>,
     /// Each row's highlight and closing tabs (filled in as they're drawn).
     tab_motion: std::rc::Rc<std::cell::RefCell<[TabMotion; 2]>>,
     /// The window's place on screen, for the session.
@@ -1346,6 +1363,9 @@ impl Workspace {
             session_task: None,
             tab_scroll: [gpui::ScrollHandle::new(), gpui::ScrollHandle::new()],
             tab_motion: Default::default(),
+            menu_focus: cx.focus_handle(),
+            menu_keys_from: None,
+            menu_selected: None,
             window_state: None,
             reindex_task: None,
             reindex_pending: HashSet::new(),
@@ -1431,11 +1451,18 @@ impl Workspace {
         // type over the selection). Caught before the text or the terminal gets it.
         let this = cx.weak_entity();
         let own_window = window.window_handle();
-        let menus_close = cx.intercept_keystrokes(move |_, window, cx| {
+        let menus_close = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != own_window {
                 return;
             }
             let Some(this) = this.upgrade() else { return };
+            // (The menu's own keys, while it has them: its arrows, Return, Space, Esc.)
+            let stroke = &event.keystroke;
+            let menu_key = !stroke.modifiers.modified()
+                && matches!(stroke.key.as_str(), "up" | "down" | "enter" | "space" | "escape");
+            if menu_key && this.read(cx).menu_focus.is_focused(window) {
+                return;
+            }
             this.update(cx, |this, cx| {
                 if this.text_menu.take().is_some() | this.tab_menu.take().is_some() {
                     cx.stop_propagation();
@@ -5974,6 +6001,9 @@ impl Workspace {
             commands.push((View, label.into(), Box::new(TogglePinTab)));
         }
         commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
+        if !self.tabs.is_empty() {
+            commands.push((View, "Tab Menu…".into(), Box::new(ShowTabMenu)));
+        }
         if cx.global::<Settings>().ai.ready() && self.branch.is_some() {
             commands.push((Ai, "Draft the Commit Message".into(), Box::new(DraftCommitMessage)));
             commands.push((Ai, "Review the Changes Before Committing".into(), Box::new(ReviewBeforeCommit)));
@@ -7290,6 +7320,88 @@ impl Workspace {
 
     fn show_open_tabs(&mut self, _: &ShowOpenTabs, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(PaletteKind::Tabs, window, cx);
+    }
+
+    /// The current tab's menu, under it, from the keys.
+    fn show_tab_menu(&mut self, _: &ShowTabMenu, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else { return };
+        let side = self.focused_side().min(1);
+        let id = editor.entity_id();
+        let row = self.tab_scroll[side].bounds();
+        let left = self.tab_motion.borrow()[side].places.iter().find(|(e, ..)| *e == id).map_or(0., |(_, l, _)| *l);
+        let position = gpui::point(row.left() + self.tab_scroll[side].offset().x + gpui::px(left), row.bottom());
+        self.tab_menu = Some(TabMenu { editor, position });
+        self.menu_selected = Some(0);
+        cx.notify();
+    }
+
+    /// How many items the open menu has.
+    fn popup_len(&self, cx: &App) -> usize {
+        if let Some(menu) = &self.text_menu {
+            menu.items.len()
+        } else if let Some(menu) = &self.tab_menu {
+            self.tab_menu_items(&menu.editor, cx).len()
+        } else {
+            0
+        }
+    }
+
+    fn popup_step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.popup_len(cx) as isize;
+        if n > 0 {
+            let at = self.menu_selected.map_or(if by > 0 { -1 } else { 0 }, |s| s as isize);
+            self.menu_selected = Some((at + by).rem_euclid(n) as usize);
+            cx.notify();
+        }
+    }
+
+    fn popup_next(&mut self, _: &PopupNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.popup_step(1, cx);
+    }
+
+    fn popup_previous(&mut self, _: &PopupPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.popup_step(-1, cx);
+    }
+
+    fn popup_confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.menu_selected else { return };
+        if self.text_menu.is_some() {
+            self.run_text_menu_item(at, window, cx);
+        } else if let Some(menu) = &self.tab_menu
+            && let Some(item) = self.tab_menu_items(&menu.editor, cx).get(at).copied()
+        {
+            self.run_tab_menu_item(item, window, cx);
+        }
+        self.menu_selected = None;
+    }
+
+    fn popup_close(&mut self, _: &PopupClose, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_menu = None;
+        self.tab_menu = None;
+        self.menu_selected = None;
+        if let Some(back) = self.menu_keys_from.take() {
+            window.focus(&back);
+        }
+        cx.notify();
+    }
+
+    /// A menu just shown takes the keys (its arrows, Return, Esc); one gone gives them back.
+    fn keys_for_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.text_menu.is_some() || self.tab_menu.is_some();
+        let has_keys = self.menu_focus.is_focused(window);
+        if open && !has_keys && self.menu_keys_from.is_none() {
+            self.menu_keys_from = window.focused(cx);
+            window.focus(&self.menu_focus);
+        } else if !open && self.menu_keys_from.is_some() {
+            let back = self.menu_keys_from.take();
+            self.menu_selected = None;
+            if has_keys {
+                match back {
+                    Some(back) => window.focus(&back),
+                    None => self.focus_main(window, cx),
+                }
+            }
+        }
     }
 
     fn focus_code(&mut self, _: &FocusCode, window: &mut Window, cx: &mut Context<Self>) {
@@ -11680,6 +11792,7 @@ impl Workspace {
                         .rounded(px(ui::R_ROW))
                         .cursor_pointer()
                         .text_color(theme.foreground)
+                        .when(self.menu_selected == Some(i), |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
                         .child(label)
                         .children(keys.map(|k| div().text_color(theme.faint).child(k)))
@@ -11702,6 +11815,12 @@ impl Workspace {
                         .border_color(theme.hairline)
                         .shadow_lg()
                         .text_size(px(ui::T_MD))
+                        .key_context("PopupMenu")
+                        .track_focus(&self.menu_focus)
+                        .on_action(cx.listener(Self::popup_next))
+                        .on_action(cx.listener(Self::popup_previous))
+                        .on_action(cx.listener(Self::popup_confirm))
+                        .on_action(cx.listener(Self::popup_close))
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.text_menu = None;
                             cx.notify();
@@ -11733,6 +11852,7 @@ impl Workspace {
                         .rounded(px(ui::R_ROW))
                         .cursor_pointer()
                         .text_color(theme.foreground)
+                        .when(self.menu_selected == Some(i), |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
                         .child(item.label())
                         .active(|s| s.opacity(0.7))
@@ -11754,6 +11874,12 @@ impl Workspace {
                         .border_color(theme.hairline)
                         .shadow_lg()
                         .text_size(px(ui::T_MD))
+                        .key_context("PopupMenu")
+                        .track_focus(&self.menu_focus)
+                        .on_action(cx.listener(Self::popup_next))
+                        .on_action(cx.listener(Self::popup_previous))
+                        .on_action(cx.listener(Self::popup_confirm))
+                        .on_action(cx.listener(Self::popup_close))
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.tab_menu = None;
                             cx.notify();
@@ -12282,6 +12408,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keys_for_menus(window, cx);
         static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
         let _first = FIRST
             .swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -13514,6 +13641,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_earlier))
             .on_action(cx.listener(Self::move_tab_later))
             .on_action(cx.listener(Self::show_open_tabs))
+            .on_action(cx.listener(Self::show_tab_menu))
             .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
                 this.show_git(window, cx);
                 this.git_view.update(cx, |view, cx| view.draft(cx));
@@ -14940,6 +15068,49 @@ mod tests {
         workspace.read_with(cx, |w, cx| {
             assert_eq!(w.active_editor().unwrap().read(cx).buffer.to_string(), "xa\n");
         });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The tab's menu and the text's by keys: arrows, Return, Esc; the keys back in the
+    /// file after.
+    #[gpui::test]
+    fn menus_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("menus-by-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| w.open_file(dir.join("a.txt"), window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |w, window, cx| w.show_tab_menu(&ShowTabMenu, window, cx));
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.tab_menu.is_some() && w.menu_selected == Some(0)));
+        cx.simulate_keystrokes("down");
+        assert_eq!(workspace.read_with(cx, |w, _| w.menu_selected), Some(1));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.tab_menu.is_none()));
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, cx| assert_eq!(w.active_editor().unwrap().read(cx).buffer.to_string(), "xa\n"));
+        // Shift+F10 in the text: its menu; down down, Return runs Copy (Cut, Copy, Paste…),
+        // and the keys are back in the text.
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.text_menu.is_some()));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, _| w.text_menu.is_none()));
+        cx.simulate_input("y");
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, cx| assert_eq!(w.active_editor().unwrap().read(cx).buffer.to_string(), "xya\n"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
