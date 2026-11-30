@@ -19,10 +19,41 @@ mod github_tab;
 pub use branches::Branches;
 pub use github_tab::GitHub;
 
-actions!(git_view, [CommitChanges]);
+actions!(
+    git_view,
+    [
+        CommitChanges,
+        GitDown,
+        GitUp,
+        GitToggle,
+        GitOpen,
+        GitUnfold,
+        GitFold,
+        GitNextTab,
+        GitPreviousTab,
+        GitToMessage,
+        GitToList
+    ]
+);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-enter", CommitChanges, Some("GitMessage"))]);
+    // The lists (changes, history) with the keys: arrows through them, Space in or out
+    // of the commit, Return to open, → ← to unfold and fold a file's changes, [ ] for
+    // the panel's tabs, Tab to the message (Esc there, back).
+    let list = Some("GitList");
+    cx.bind_keys([
+        KeyBinding::new("secondary-enter", CommitChanges, Some("GitMessage")),
+        KeyBinding::new("escape", GitToList, Some("GitMessage")),
+        KeyBinding::new("down", GitDown, list),
+        KeyBinding::new("up", GitUp, list),
+        KeyBinding::new("space", GitToggle, list),
+        KeyBinding::new("enter", GitOpen, list),
+        KeyBinding::new("right", GitUnfold, list),
+        KeyBinding::new("left", GitFold, list),
+        KeyBinding::new("]", GitNextTab, list),
+        KeyBinding::new("[", GitPreviousTab, list),
+        KeyBinding::new("tab", GitToMessage, list),
+    ]);
     branches::bind_keys(cx);
     github_tab::bind_keys(cx);
 }
@@ -201,6 +232,16 @@ pub struct GitView {
     /// The window's folders when it has several (each its repository), to pick from.
     repos: Vec<PathBuf>,
     focus_handle: FocusHandle,
+    /// The changes' or the history's list, with the keys (see `bind_keys`).
+    list_focus: FocusHandle,
+    /// Where the keys are in the changes: a file (by its place in `files`), or one of its
+    /// parts once unfolded.
+    cursor: Option<(usize, Option<usize>)>,
+    /// Where the keys are in the history (its place among those shown).
+    history_cursor: usize,
+    history_scroll: gpui::UniformListScrollHandle,
+    /// Whether the list had the keys when last drawn (its picked row shows only then).
+    list_focused: bool,
     /// None until read: then whether this is a repository.
     pub repository: Option<bool>,
     pub files: Vec<ChangedFile>,
@@ -368,6 +409,11 @@ impl GitView {
             root,
             repos: Vec::new(),
             focus_handle: cx.focus_handle(),
+            list_focus: cx.focus_handle(),
+            cursor: None,
+            history_cursor: 0,
+            history_scroll: gpui::UniformListScrollHandle::new(),
+            list_focused: false,
             repository: None,
             files: Vec::new(),
             branch: None,
@@ -672,6 +718,152 @@ impl GitView {
         self.toggle_file(ix, cx);
     }
 
+    /// The list (of changes, or commits) gets the keys, its first row picked.
+    pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cursor.is_none() {
+            self.cursor = self.rows_by_keys().first().copied();
+        }
+        window.focus(&self.list_focus);
+        cx.notify();
+    }
+
+    /// The row the keys are on: the one picked, while it's still there, else the first.
+    fn current(&self) -> Option<(usize, Option<usize>)> {
+        let rows = self.rows_by_keys();
+        self.cursor.filter(|c| rows.contains(c)).or(rows.first().copied())
+    }
+
+    /// The rows the keys go through in the changes, in the list's order.
+    fn rows_by_keys(&self) -> Vec<(usize, Option<usize>)> {
+        let mut rows = Vec::new();
+        for entry in &self.changes_entries {
+            if let Entry::File { ix, parts } = entry {
+                rows.push((*ix, None));
+                rows.extend((0..*parts).map(|p| (*ix, Some(p))));
+            }
+        }
+        rows
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.tab == Tab::History {
+            let n = self.history_shown.len();
+            if n > 0 {
+                self.history_cursor = (self.history_cursor as isize + by).clamp(0, n as isize - 1) as usize;
+                self.history_scroll.scroll_to_item(self.history_cursor, gpui::ScrollStrategy::Center);
+            }
+            return cx.notify();
+        }
+        let rows = self.rows_by_keys();
+        let at = self.current().and_then(|c| rows.iter().position(|r| *r == c));
+        let next = match at {
+            Some(at) => (at as isize + by).clamp(0, rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.cursor = rows.get(next).copied();
+        // In sight: the list's entry holding it.
+        if let Some((file, _)) = self.cursor
+            && let Some(entry) =
+                self.changes_entries.iter().position(|e| matches!(e, Entry::File { ix, .. } if *ix == file))
+        {
+            self.changes_list.scroll_to_reveal_item(entry);
+        }
+        cx.notify();
+    }
+
+    fn down(&mut self, _: &GitDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    fn up(&mut self, _: &GitUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    fn toggle(&mut self, _: &GitToggle, _: &mut Window, cx: &mut Context<Self>) {
+        // (The keys stay with that file as it moves between In this commit and Left out.)
+        self.cursor = self.current();
+        match self.cursor {
+            Some((file, None)) if self.tab == Tab::Changes => self.toggle_file(file, cx),
+            Some((file, Some(part))) if self.tab == Tab::Changes => self.toggle_part(file, part, cx),
+            _ => {}
+        }
+    }
+
+    fn open(&mut self, _: &GitOpen, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::History {
+            let Some(&i) = self.history_shown.get(self.history_cursor) else { return };
+            let commit = self.history[i].clone();
+            self.shown = Some(commit.id.clone());
+            cx.emit(GitViewEvent::ShowCommit(commit));
+            return cx.notify();
+        }
+        if let Some(file) = self.current().and_then(|(f, _)| self.files.get(f)) {
+            cx.emit(GitViewEvent::Open(file.path.clone()));
+        }
+    }
+
+    fn unfold(&mut self, _: &GitUnfold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, None)) = self.current()
+            && let Some(file) = self.files.get_mut(f)
+            && file.parts.len() > 1
+        {
+            file.unfolded = true;
+            cx.notify();
+        }
+    }
+
+    fn fold(&mut self, _: &GitFold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, _)) = self.current()
+            && let Some(file) = self.files.get_mut(f)
+        {
+            file.unfolded = false;
+            self.cursor = Some((f, None));
+            cx.notify();
+        }
+    }
+
+    fn next_tab(&mut self, _: &GitNextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(1, window, cx);
+    }
+
+    fn previous_tab(&mut self, _: &GitPreviousTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(-1, window, cx);
+    }
+
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut tabs = vec![Tab::Changes, Tab::History, Tab::Branches];
+        if self.on_github == Some(true) {
+            tabs.push(Tab::GitHub);
+        }
+        let at = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        let next = tabs[(at + by).rem_euclid(tabs.len() as isize) as usize];
+        self.show_tab(next, cx);
+        // (Branches and GitHub have fields of their own: the keys stay on the panel.)
+        window.focus(&self.list_focus);
+    }
+
+    fn to_message(&mut self, _: &GitToMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Changes && !self.files.is_empty() {
+            window.focus(&self.summary.focus_handle(cx));
+        }
+    }
+
+    fn to_list(&mut self, _: &GitToList, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_list(window, cx);
+    }
+
+    /// ✦ Draft from the keys (⌘K): a message for the files in the commit.
+    pub fn draft(&mut self, cx: &mut Context<Self>) {
+        let files = self.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
+        cx.emit(GitViewEvent::Draft(files));
+    }
+
+    /// Review from the keys (⌘K): the files in the commit read by AI first.
+    pub fn review(&mut self, cx: &mut Context<Self>) {
+        let files = self.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
+        cx.emit(GitViewEvent::Review(files));
+    }
+
     fn toggle_file(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(file) = self.files.get_mut(ix) {
             file.kept = !file.kept;
@@ -731,6 +923,7 @@ impl GitView {
                             .collect()
                     }),
                 )
+                .track_scroll(self.history_scroll.clone())
                 .flex_1()
                 .min_h_0()
                 .text_size(px(ui::T_SM)),
@@ -754,6 +947,7 @@ impl GitView {
             let commit = self.history[i].clone();
             let row = self.graph.get(i).cloned();
             let selected = self.shown.as_deref() == Some(commit.id.as_str());
+            let by_keys = self.list_focused && self.history_shown.get(self.history_cursor) == Some(&i);
             let refs: Vec<String> = commit
                 .refs
                 .iter()
@@ -830,7 +1024,8 @@ impl GitView {
                 .pr(px(12.))
                 .cursor_pointer()
                 .when(selected, |r| r.bg(theme.hairline))
-                .when(!selected, |r| r.hover(|s| s.bg(ui::hover(&theme))))
+                .when(by_keys, |r| r.bg(theme.accent_soft))
+                .when(!selected && !by_keys, |r| r.hover(|s| s.bg(ui::hover(&theme))))
                 .children(graph)
                 .child(
                     div()
@@ -1007,6 +1202,7 @@ impl GitView {
         ui::card(&theme)
             .key_context("GitMessage")
             .on_action(cx.listener(Self::ask_commit))
+            .on_action(cx.listener(Self::to_list))
             .mx(px(12.))
             .mt(px(10.))
             .p(px(10.))
@@ -1066,6 +1262,9 @@ impl GitView {
         let many = file.parts.len() > 1;
         let unfolded = file.unfolded;
         let partly = file.partly();
+        let current = self.current();
+        let by_keys = self.list_focused && current == Some((ix, None));
+        let part_by_keys = |p: usize| self.list_focused && current == Some((ix, Some(p)));
         let row = div()
             .id(("git-file", ix))
             .flex()
@@ -1074,6 +1273,7 @@ impl GitView {
             .px(px(10.))
             .h(px(ui::ROW))
             .rounded(px(ui::R_ROW))
+            .when(by_keys, |r| r.bg(theme.accent_soft))
             .hover(|s| s.bg(ui::hover(&theme)))
             .child(
                 ui::checkbox(file.kept, partly, &theme)
@@ -1144,6 +1344,8 @@ impl GitView {
                     .items_center()
                     .gap(px(8.))
                     .h(px(ui::ROW_SM))
+                    .rounded(px(ui::R_ROW))
+                    .when(part_by_keys(p), |r| r.bg(theme.accent_soft))
                     .text_size(px(ui::T_SM))
                     .text_color(theme.muted)
                     .cursor_pointer()
@@ -1176,6 +1378,7 @@ impl Render for GitView {
             self.focus_message = false;
             window.focus(&self.summary.focus_handle(cx));
         }
+        self.list_focused = self.list_focus.is_focused(window);
         let repos = self.render_repos(cx);
         let tabs = self.render_tabs(cx);
         let shown = match self.tab {
@@ -1192,7 +1395,25 @@ impl Render for GitView {
             .text_size(px(ui::T_MD))
             .children(repos)
             .child(tabs)
-            .child(div().flex_1().min_h_0().child(shown))
+            .child(
+                div()
+                    // (Only while the list itself has the keys: typing in a field inside
+                    // it, the message or a filter, keeps Space, arrows and brackets.)
+                    .when(self.list_focused, |d| d.key_context("GitList"))
+                    .track_focus(&self.list_focus)
+                    .on_action(cx.listener(Self::down))
+                    .on_action(cx.listener(Self::up))
+                    .on_action(cx.listener(Self::toggle))
+                    .on_action(cx.listener(Self::open))
+                    .on_action(cx.listener(Self::unfold))
+                    .on_action(cx.listener(Self::fold))
+                    .on_action(cx.listener(Self::next_tab))
+                    .on_action(cx.listener(Self::previous_tab))
+                    .on_action(cx.listener(Self::to_message))
+                    .flex_1()
+                    .min_h_0()
+                    .child(shown),
+            )
     }
 }
 

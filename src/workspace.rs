@@ -171,6 +171,9 @@ actions!(
         MoveTabLater,
         /// Every open tab, last used first, to pick one.
         ShowOpenTabs,
+        /// ✦ Draft and Review in the Git panel, from the keys.
+        DraftCommitMessage,
+        ReviewBeforeCommit,
         ShowOutline,
         ShowChanges,
         ImportVsCodeSettings,
@@ -5971,6 +5974,10 @@ impl Workspace {
             commands.push((View, label.into(), Box::new(TogglePinTab)));
         }
         commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
+        if cx.global::<Settings>().ai.ready() && self.branch.is_some() {
+            commands.push((Ai, "Draft the Commit Message".into(), Box::new(DraftCommitMessage)));
+            commands.push((Ai, "Review the Changes Before Committing".into(), Box::new(ReviewBeforeCommit)));
+        }
         if !self.tabs.is_empty() {
             commands.push((Go, "Open Tabs…".into(), Box::new(ShowOpenTabs)));
             commands.push((View, "Move Tab Left".into(), Box::new(MoveTabEarlier)));
@@ -6883,9 +6890,13 @@ impl Workspace {
     }
 
     /// The Changes tab: what changed since the last commit, to commit; the branch.
+    /// The changes, with the keys (arrows, Space, Return; Tab to the message).
     fn show_changes(&mut self, _: &ShowChanges, window: &mut Window, cx: &mut Context<Self>) {
         self.show_git(window, cx);
-        self.git_view.update(cx, |view, cx| view.show_tab(crate::git_view::Tab::Changes, cx));
+        self.git_view.update(cx, |view, cx| {
+            view.show_tab(crate::git_view::Tab::Changes, cx);
+            view.focus_list(window, cx);
+        });
     }
 
     /// A commit from the history, in the place of the code.
@@ -13503,6 +13514,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_earlier))
             .on_action(cx.listener(Self::move_tab_later))
             .on_action(cx.listener(Self::show_open_tabs))
+            .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
+                this.show_git(window, cx);
+                this.git_view.update(cx, |view, cx| view.draft(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ReviewBeforeCommit, window, cx| {
+                this.show_git(window, cx);
+                this.git_view.update(cx, |view, cx| view.review(cx));
+            }))
             .on_action(cx.listener(Self::focus_other_side))
             .on_action(cx.listener(Self::previous_terminal))
             .on_action(cx.listener(Self::close_terminal))
@@ -13928,6 +13947,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(workspace.read_with(cx, |w, _| w.sidebar_git), "the Git view shown");
+        // By keys: the list has them; Space takes the first file out of the commit, and
+        // back in. Tab to the message: Space types there; Esc, back to the list.
+        let kept = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| v.files.iter().map(|f| f.kept).collect::<Vec<_>>())
+        };
+        let before = kept(cx);
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        assert_ne!(kept(cx), before, "Space in the list");
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        assert_eq!(kept(cx), before);
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        cx.simulate_input("a b");
+        cx.simulate_keystrokes("space");
+        assert_eq!(view.read_with(cx, |v, cx| v.summary.read(cx).text().to_string()), "a b ", "typed, not toggled");
+        assert_eq!(kept(cx), before);
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |v, cx| v.summary.update(cx, |i, cx| i.set_text("", cx)));
+        settle(cx);
         let a = dunce::canonicalize(dir.join("a.txt")).unwrap();
         workspace.update_in(cx, |w, window, cx| {
             let view = w.git_view.clone();
