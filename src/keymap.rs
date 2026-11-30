@@ -190,6 +190,7 @@ pub fn register(keymap: Keymap, cx: &mut App) {
     cx.set_global(Epoch(next));
     cx.clear_key_bindings();
     crate::editor::bind_keys(cx);
+    crate::pdf_view::bind_keys(cx);
     crate::workspace::bind_keys(cx);
     crate::file_tree::bind_keys(cx);
     crate::find_bar::bind_keys(cx);

@@ -579,6 +579,8 @@ pub struct Editor {
     measuring_longest: Option<Task<()>>,
     /// Set for an image or a file that isn't text, shown instead of the text.
     pub preview: Option<crate::preview::Preview>,
+    /// A PDF's pages, once shown (see `pdf_view`).
+    pdf_view: Option<Entity<crate::pdf_view::PdfView>>,
     /// What a tab with no file is called, when it's one Null opened ("Language server log").
     pub untitled_name: Option<String>,
     /// A file that isn't text, as its bytes (the first `HEX_LIMIT` of them), to show in hex.
@@ -995,6 +997,7 @@ impl Editor {
             longest_line: std::cell::Cell::new((u64::MAX, 0)),
             measuring_longest: None,
             preview: None,
+            pdf_view: None,
             untitled_name: None,
             binary: None,
             server_image: None,
@@ -4748,6 +4751,17 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keys_back_after_writing(window, cx);
         if let Some(preview) = &self.preview {
+            // A PDF: its pages.
+            if let Some(path) = self.path.clone().filter(|p| crate::pdf_view::is_pdf(p))
+                && !matches!(preview, crate::preview::Preview::Unreadable { .. })
+            {
+                let focus = self.focus_handle.clone();
+                let view = self
+                    .pdf_view
+                    .get_or_insert_with(|| cx.new(|cx| crate::pdf_view::PdfView::new(path, focus, cx)))
+                    .clone();
+                return view.into_any_element();
+            }
             return self.render_preview(preview, cx);
         }
         if let Some(opening) = &self.opening {

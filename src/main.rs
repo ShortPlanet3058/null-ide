@@ -63,6 +63,7 @@ mod notebook;
 mod ollama;
 mod outline;
 mod palette;
+mod pdf_view;
 mod preview;
 mod problem_matcher;
 mod project_fs;
