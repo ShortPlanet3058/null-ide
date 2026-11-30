@@ -21,6 +21,10 @@ pub enum ProviderId {
     Claude,
     ClaudeCode,
     Codex,
+    /// Agents speaking ACP (see `acp`): the person's own program, signed in there.
+    Antigravity,
+    GeminiCli,
+    AcpAgent,
     Mistral,
     Groq,
     Gemini,
@@ -44,6 +48,9 @@ impl ProviderId {
             ProviderId::Claude => "Claude API",
             ProviderId::ClaudeCode => "Claude Code",
             ProviderId::Codex => "Codex",
+            ProviderId::Antigravity => "Antigravity",
+            ProviderId::GeminiCli => "Gemini CLI",
+            ProviderId::AcpAgent => "ACP agent",
             ProviderId::Mistral => "Mistral",
             ProviderId::Groq => "Groq",
             ProviderId::Gemini => "Gemini",
@@ -57,6 +64,9 @@ impl ProviderId {
             ProviderId::Off => "No AI.",
             ProviderId::ClaudeCode => "Your Claude plan (Pro or Max), through the claude command line tool",
             ProviderId::Codex => "Your ChatGPT plan, through the codex command line tool",
+            ProviderId::Antigravity => "Your Google AI plan, through Antigravity's agy (Google's terms: see Settings)",
+            ProviderId::GeminiCli => "Your Google account, through the gemini command line tool",
+            ProviderId::AcpAgent => "Any agent that speaks the Agent Client Protocol, by its command",
             ProviderId::Claude => "The Anthropic API, paid per use, with an API key",
             ProviderId::OpenaiCompatible => "The OpenAI API, or any server that speaks it, with an API key",
             ProviderId::Mistral => "Free tier · Codestral makes the best suggestions while typing",
@@ -78,6 +88,9 @@ impl ProviderId {
             ProviderId::Claude => "claude",
             ProviderId::ClaudeCode => "claude_code",
             ProviderId::Codex => "codex",
+            ProviderId::Antigravity => "antigravity",
+            ProviderId::GeminiCli => "gemini_cli",
+            ProviderId::AcpAgent => "acp_agent",
             ProviderId::Mistral => "mistral",
             ProviderId::Groq => "groq",
             ProviderId::Gemini => "gemini",
@@ -90,6 +103,8 @@ impl ProviderId {
         use Effort::*;
         match self {
             ProviderId::Off | ProviderId::Ollama | ProviderId::Mistral => &[],
+            // (Chosen in the agent itself.)
+            ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent => &[],
             // Nemotron's thinking is on or off.
             ProviderId::Nvidia => &[Off, Medium],
             // Opus 5.5 always thinks a little; "low" is the least.
@@ -113,7 +128,7 @@ impl ProviderId {
     }
 
     /// Every provider, Off first.
-    pub const ALL: [ProviderId; 11] = [
+    pub const ALL: [ProviderId; 14] = [
         ProviderId::Off,
         ProviderId::Nvidia,
         ProviderId::Ollama,
@@ -121,6 +136,9 @@ impl ProviderId {
         ProviderId::Claude,
         ProviderId::ClaudeCode,
         ProviderId::Codex,
+        ProviderId::Antigravity,
+        ProviderId::GeminiCli,
+        ProviderId::AcpAgent,
         ProviderId::Mistral,
         ProviderId::Groq,
         ProviderId::Gemini,
@@ -129,7 +147,23 @@ impl ProviderId {
 
     /// A command line tool on the computer (Claude Code, Codex): seconds to start each time.
     pub fn is_cli(self) -> bool {
-        matches!(self, ProviderId::ClaudeCode | ProviderId::Codex)
+        matches!(self, ProviderId::ClaudeCode | ProviderId::Codex) || self.is_acp()
+    }
+
+    /// An agent Null talks to over ACP (see `acp`).
+    pub fn is_acp(self) -> bool {
+        matches!(self, ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent)
+    }
+
+    /// The agent to start, for one that speaks ACP (an ACP agent: its command, set in
+    /// Settings, kept as its address).
+    pub fn acp_agent(self, settings: &AiSettings) -> Option<crate::acp::Agent> {
+        match self {
+            ProviderId::Antigravity => Some(crate::acp::Agent::antigravity()),
+            ProviderId::GeminiCli => Some(crate::acp::Agent::gemini_cli()),
+            ProviderId::AcpAgent => settings.base_url(self).and_then(|c| crate::acp::Agent::other(&c)),
+            _ => None,
+        }
     }
 
     /// Where suggestions while typing can come from: quick enough to answer between two
@@ -148,6 +182,7 @@ impl ProviderId {
     /// Whether this provider takes an API key (Ollama and the CLIs don't).
     pub fn uses_api_key(self) -> bool {
         !matches!(self, ProviderId::Off | ProviderId::Ollama | ProviderId::ClaudeCode | ProviderId::Codex)
+            && !self.is_acp()
     }
 
     fn key_env(self) -> Option<&'static str> {
@@ -194,6 +229,7 @@ impl ProviderId {
         match self {
             // The command line tools use the model chosen in them, unless one is set here.
             ProviderId::ClaudeCode | ProviderId::Codex => None,
+            p if p.is_acp() => None,
             _ => self.recommended().first().map(|r| r.model),
         }
     }
@@ -201,7 +237,7 @@ impl ProviderId {
     /// Models worth picking for answers and edits, the default first.
     pub fn recommended(self) -> &'static [Recommended] {
         match self {
-            ProviderId::Off => &[],
+            ProviderId::Off | ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent => &[],
             ProviderId::Claude => &[
                 Recommended { model: "claude-opus-5-5", note: "strongest" },
                 Recommended { model: "claude-sonnet-5-5", note: "balanced" },
@@ -275,6 +311,7 @@ impl ProviderId {
             }
             ProviderId::OpenaiCompatible => &[Recommended { model: "gpt-6-luna", note: "fastest" }],
             ProviderId::Off | ProviderId::ClaudeCode | ProviderId::Codex => &[],
+            ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent => &[],
         }
     }
 }
@@ -629,6 +666,8 @@ pub struct Prompt {
     pub effort: Option<Effort>,
     /// More varied answers (for another option); the usual when unset.
     pub temperature: Option<f32>,
+    /// Where an agent works (the project): an ACP agent's session starts there.
+    pub root: Option<std::path::PathBuf>,
 }
 
 impl Prompt {
@@ -778,6 +817,7 @@ fn ask_inner(settings: &AiSettings, prompt: &Prompt, on_text: &mut dyn FnMut(&st
         }
         ProviderId::ClaudeCode => claude_code(model, effort, prompt, on_text),
         ProviderId::Codex => codex(model, effort, prompt, on_text),
+        id if id.is_acp() => acp_ask(id, settings, prompt, on_text),
         _ => {
             let base = settings.base_url(id).unwrap_or_default();
             let model = model.ok_or_else(|| format!("Choose a model for {} in Settings → AI.", id.label()))?;
@@ -1224,6 +1264,15 @@ pub fn install_hint(id: ProviderId) -> Option<&'static str> {
         ProviderId::Codex => Some(
             "Install Codex with “npm install -g @openai/codex”, then run “codex” once to sign in with your ChatGPT plan.",
         ),
+        ProviderId::Antigravity => Some(if cfg!(windows) {
+            "Install Antigravity's CLI with “irm https://antigravity.google/cli/install.ps1 | iex” in PowerShell, then run “agy” once to sign in."
+        } else {
+            "Install Antigravity's CLI with “curl -fsSL https://antigravity.google/cli/install.sh | bash”, then run “agy” once to sign in."
+        }),
+        ProviderId::GeminiCli => {
+            Some("Install Gemini CLI with “npm install -g @google/gemini-cli”, then run “gemini” once to sign in.")
+        }
+        ProviderId::AcpAgent => Some("Set the command that starts the agent's ACP side in Settings → AI."),
         _ => None,
     }
 }
@@ -1379,6 +1428,136 @@ pub enum TaskEvent {
     File(String),
     /// What it did, in a few words ("Read src/a.rs", "Changed src/a.rs"): a step to show.
     Step(String),
+    /// An ACP agent asks whether it may do something: answered through `session`.
+    Asks {
+        session: std::sync::Arc<crate::acp::Session>,
+        request: Value,
+        title: String,
+        options: Vec<crate::acp::PermissionOption>,
+    },
+}
+
+/// ACP agents started, by program and folder: kept between questions (starting one takes
+/// seconds), each question its own session.
+static AGENTS: std::sync::Mutex<Vec<(String, std::path::PathBuf, std::sync::Arc<crate::acp::Session>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn acp_session(
+    agent: &crate::acp::Agent,
+    root: &std::path::Path,
+) -> Result<std::sync::Arc<crate::acp::Session>, String> {
+    let mut agents = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
+    agents.retain(|(.., s)| s.alive());
+    if let Some((.., session)) = agents.iter().find(|(p, r, _)| *p == agent.program && r == root) {
+        return Ok(session.clone());
+    }
+    let session = crate::acp::Session::launch(agent, root)?;
+    agents.push((agent.program.clone(), root.to_path_buf(), session.clone()));
+    Ok(session)
+}
+
+/// What's sent to an agent, in one text (it has no separate system part).
+fn acp_text(prompt: &Prompt) -> String {
+    [prompt.system.as_str(), prompt.context.as_str(), prompt.user.as_str()]
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// A question to an ACP agent: its answer as it comes. (Asking only: anything it would do
+/// is refused.)
+fn acp_ask(
+    id: ProviderId,
+    settings: &AiSettings,
+    prompt: &Prompt,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
+    let root = prompt.root.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    let session = acp_session(&agent, &root)?;
+    session.renew()?;
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    session.listen(tx.clone());
+    let (asking, text) = (session.clone(), acp_text(prompt));
+    std::thread::spawn(move || {
+        let end = match asking.prompt(&text) {
+            Ok(reason) => crate::acp::AcpEvent::Done(reason),
+            Err(e) => crate::acp::AcpEvent::Failed(e),
+        };
+        tx.unbounded_send(end).ok();
+    });
+    for event in futures::executor::block_on_stream(rx) {
+        match event {
+            crate::acp::AcpEvent::Text(text) => on_text(&text),
+            crate::acp::AcpEvent::Permission { request, options, .. } => {
+                let no = options.iter().find(|o| o.kind.starts_with("reject")).map(|o| o.id.clone());
+                session.answer_permission(&request, no.as_deref());
+            }
+            crate::acp::AcpEvent::Done(_) => return Ok(()),
+            crate::acp::AcpEvent::Failed(why) => return Err(why),
+            _ => {}
+        }
+    }
+    Err(format!("{} stopped.", agent.label))
+}
+
+/// A task for an ACP agent: its steps, what it asks (answered by the person), its files.
+fn acp_task(
+    id: ProviderId,
+    settings: &AiSettings,
+    root: &std::path::Path,
+    task: &str,
+    stop: &std::sync::atomic::AtomicBool,
+    on_event: &mut dyn FnMut(TaskEvent),
+) -> Result<String, String> {
+    use crate::acp::AcpEvent;
+    let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
+    let session = acp_session(&agent, root)?;
+    session.renew()?;
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    session.listen(tx.clone());
+    let working = session.clone();
+    let text = format!(
+        "You are working on the person's project from inside their code editor, Null. Make the change they ask for \
+         by editing the project's files. Every change is reviewed in the editor afterwards. When done, say in one or \
+         two sentences what you changed.\n\n{task}"
+    );
+    std::thread::spawn(move || {
+        let end = match working.prompt(&text) {
+            Ok(reason) => AcpEvent::Done(reason),
+            Err(e) => AcpEvent::Failed(e),
+        };
+        tx.unbounded_send(end).ok();
+    });
+    let relative = |path: &std::path::Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+    let mut said = String::new();
+    let mut cancelled = false;
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) && !cancelled {
+            session.cancel();
+            cancelled = true;
+        }
+        match rx.try_recv() {
+            Ok(event) => match event {
+                AcpEvent::Text(text) => said.push_str(&text),
+                AcpEvent::Step { title, .. } => on_event(TaskEvent::Step(title)),
+                AcpEvent::Wrote(path) => {
+                    on_event(TaskEvent::Step(format!("Wrote {}", relative(&path))));
+                    on_event(TaskEvent::File(relative(&path)));
+                }
+                AcpEvent::Permission { request, title, options } => {
+                    on_event(TaskEvent::Asks { session: session.clone(), request, title, options })
+                }
+                AcpEvent::Done(reason) if reason == "cancelled" => return Err("Stopped.".into()),
+                AcpEvent::Done(_) => return Ok(said),
+                AcpEvent::Failed(why) => return Err(why),
+                _ => {}
+            },
+            Err(futures::channel::mpsc::TryRecvError::Closed) => return Err(format!("{} stopped.", agent.label)),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
+        }
+    }
 }
 
 /// Whether the provider can carry out a task: Claude Code and Codex by themselves, the
@@ -1400,6 +1579,9 @@ pub fn run_task(
     on_event: &mut dyn FnMut(TaskEvent),
 ) -> Result<String, String> {
     let id = settings.active();
+    if id.is_acp() {
+        return acp_task(id, settings, root, task, stop, on_event);
+    }
     if !matches!(id, ProviderId::ClaudeCode | ProviderId::Codex) {
         return crate::ai_agent::run(settings, root, task, stop, on_event);
     }
@@ -1863,7 +2045,7 @@ mod request_tests {
         let keys: std::collections::HashSet<_> = ProviderId::ALL.iter().map(|id| id.key()).collect();
         assert_eq!(keys.len(), ProviderId::ALL.len(), "each provider once");
         for id in ProviderId::ALL.into_iter().filter(|id| *id != ProviderId::Off) {
-            assert!(id.default_model().is_some() || matches!(id, ProviderId::ClaudeCode | ProviderId::Codex), "{id:?}");
+            assert!(id.default_model().is_some() || id.is_cli(), "{id:?}");
             let efforts = id.efforts();
             assert!(efforts.is_empty() || efforts.contains(&id.default_effort()), "{id:?}");
         }

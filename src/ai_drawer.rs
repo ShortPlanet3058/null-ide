@@ -184,7 +184,7 @@ impl AiDrawer {
 
     /// `question` answered with `context` (the file shown, @files), the conversation so far
     /// going with it.
-    pub fn answer(&mut self, question: String, context: String, cx: &mut Context<Self>) {
+    pub fn answer(&mut self, question: String, context: String, root: std::path::PathBuf, cx: &mut Context<Self>) {
         let settings = cx.global::<Settings>().ai.clone();
         let before: String = self
             .messages
@@ -202,6 +202,7 @@ impl AiDrawer {
                 .into(),
             context,
             user: if before.is_empty() { question } else { format!("{before}Question: {question}") },
+            root: Some(root),
             ..Default::default()
         };
         let mut events = ai::stream(settings, prompt);
@@ -256,11 +257,6 @@ impl AiDrawer {
         cx.notify();
     }
 
-    pub fn task_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.task_said.push_str(text);
-        cx.notify();
-    }
-
     pub fn task_asks(&mut self, asking: Option<Asking>, cx: &mut Context<Self>) {
         self.asking = asking;
         cx.notify();
@@ -278,10 +274,6 @@ impl AiDrawer {
         self.asking = None;
         self.task_done = Some(result);
         cx.notify();
-    }
-
-    pub fn task_running(&self) -> bool {
-        self.task.is_some() && self.task_done.is_none()
     }
 
     // ---------- drawing ----------

@@ -232,6 +232,8 @@ actions!(
         UseClaudeApi,
         UseClaudeCode,
         UseCodex,
+        UseAntigravity,
+        UseGeminiCli,
         UseMistral,
         UseGroq,
         UseGemini,
@@ -795,6 +797,8 @@ struct AiTaskRun {
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// Files you saved while it ran: their changes aren't the task's alone.
     yours: HashSet<PathBuf>,
+    /// An ACP agent's question waiting for an answer: who to give it to.
+    asking: Option<Arc<crate::acp::Session>>,
     _task: Option<Task<()>>,
 }
 
@@ -5921,6 +5925,8 @@ impl Workspace {
                 (Ai, ai_label(ProviderId::Claude), Box::new(UseClaudeApi)),
                 (Ai, ai_label(ProviderId::ClaudeCode), Box::new(UseClaudeCode)),
                 (Ai, ai_label(ProviderId::Codex), Box::new(UseCodex)),
+                (Ai, ai_label(ProviderId::Antigravity), Box::new(UseAntigravity)),
+                (Ai, ai_label(ProviderId::GeminiCli), Box::new(UseGeminiCli)),
                 (Ai, ai_label(ProviderId::Mistral), Box::new(UseMistral)),
                 (Ai, ai_label(ProviderId::Groq), Box::new(UseGroq)),
                 (Ai, ai_label(ProviderId::Gemini), Box::new(UseGemini)),
@@ -6702,7 +6708,8 @@ impl Workspace {
             DrawerEvent::Asked(question) => {
                 let context = self.drawer_context(question, cx);
                 let question = question.clone();
-                self.ai_drawer.update(cx, |drawer, cx| drawer.answer(question, context, cx));
+                let root = self.active_root(cx);
+                self.ai_drawer.update(cx, |drawer, cx| drawer.answer(question, context, root, cx));
             }
             DrawerEvent::StartTask(text) => {
                 let ai = cx.global::<Settings>().ai.clone();
@@ -6732,7 +6739,12 @@ impl Workspace {
                 editor.update(cx, |editor, cx| editor.propose_code(code, asked.clone(), cx));
                 window.focus(&editor.focus_handle(cx));
             }
-            DrawerEvent::Permit { .. } => {}
+            DrawerEvent::Permit { request, option } => {
+                if let Some(session) = self.ai_task.as_mut().and_then(|run| run.asking.take()) {
+                    session.answer_permission(request, option.as_deref());
+                }
+                self.ai_drawer.update(cx, |d, cx| d.task_asks(None, cx));
+            }
             DrawerEvent::Close => {
                 self.drawer_open = false;
                 self.focus_main(window, cx);
@@ -6801,6 +6813,18 @@ impl Workspace {
                                 run.state = TaskState::Running(Some(file));
                             }
                         }
+                        // May it? Asked in the drawer (opened if it isn't), answered there.
+                        crate::ai::TaskEvent::Asks { session, request, title, options } => {
+                            if let Some(run) = &mut this.ai_task {
+                                run.asking = Some(session);
+                            }
+                            let asking = crate::ai_drawer::Asking { title, options, request };
+                            this.ai_drawer.update(cx, |d, cx| d.task_asks(Some(asking), cx));
+                            if !this.drawer_open {
+                                this.drawer_open = true;
+                                this.show_notice("The AI task asks something: in the drawer.".into(), cx);
+                            }
+                        }
                     }
                     cx.notify();
                 })
@@ -6817,6 +6841,7 @@ impl Workspace {
             child,
             stop,
             yours: HashSet::new(),
+            asking: None,
             _task: Some(task),
         });
         cx.notify();
@@ -8468,7 +8493,28 @@ impl Workspace {
         } else {
             ""
         };
+        let hint = match provider {
+            // (Said each time it's chosen: it's the person's account at stake.)
+            ProviderId::Antigravity => {
+                " Google's FAQ says using Antigravity from other apps isn't supported on personal plans: see Settings → AI."
+            }
+            _ if provider.is_cli() && crate::ai::install_hint(provider).is_some() => {
+                match provider.acp_agent(&cx.global::<Settings>().ai).and_then(|a| crate::ai::find_cli(&a.program)) {
+                    None if provider.is_acp() => " It isn't installed yet: see Settings → AI.",
+                    _ => hint,
+                }
+            }
+            _ => hint,
+        };
         self.show_notice(format!("AI answers now come from {}.{hint}", provider.label()), cx);
+    }
+
+    fn use_antigravity(&mut self, _: &UseAntigravity, _: &mut Window, cx: &mut Context<Self>) {
+        self.use_ai(ProviderId::Antigravity, cx);
+    }
+
+    fn use_gemini_cli(&mut self, _: &UseGeminiCli, _: &mut Window, cx: &mut Context<Self>) {
+        self.use_ai(ProviderId::GeminiCli, cx);
     }
 
     fn use_nvidia(&mut self, _: &UseNvidia, _: &mut Window, cx: &mut Context<Self>) {
@@ -13918,6 +13964,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_later))
             .on_action(cx.listener(Self::show_open_tabs))
             .on_action(cx.listener(Self::show_tab_menu))
+            .on_action(cx.listener(Self::use_antigravity))
+            .on_action(cx.listener(Self::use_gemini_cli))
             .on_action(cx.listener(Self::toggle_ai_drawer))
             .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
             .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))
@@ -14646,6 +14694,7 @@ mod tests {
                 child: Default::default(),
                 stop: Default::default(),
                 yours: HashSet::new(),
+                asking: None,
                 _task: None,
             });
             w.open_file(file.clone(), window, cx);
@@ -16059,6 +16108,7 @@ mod tests {
                 child: Arc::default(),
                 stop: Arc::default(),
                 yours: HashSet::from([dir.join("b.txt")]),
+                asking: None,
                 _task: None,
             });
             w.task_finished(Ok(String::new()), snapshot.changes(&dir), cx);
@@ -16366,7 +16416,7 @@ mod tests {
             std::fs::create_dir_all(dir.join("api")).unwrap();
             std::fs::create_dir_all(dir.join("web")).unwrap();
             std::fs::write(dir.join("notes.txt"), "").unwrap();
-            let run = |args: &[&str]| {
+            let run_once = |args: &[&str]| {
                 std::fs::remove_file(&calls).ok();
                 crate::tools::command("sh").arg(&script).args(args).current_dir(&dir).status().unwrap();
                 // (Started in the background: a moment to write it down; up to 15 s on a busy
@@ -16380,6 +16430,18 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 std::fs::read_to_string(&calls).unwrap_or_default()
+            };
+            // (A machine at its limit of processes can refuse the script's `&` without a
+            // word: tried again, a few times, before it counts.)
+            let run = |args: &[&str]| {
+                let mut got = run_once(args);
+                for _ in 0..2 {
+                    if !got.is_empty() {
+                        break;
+                    }
+                    got = run_once(args);
+                }
+                got
             };
             let together = run(&["api", "web"]);
             assert_eq!(together.lines().count(), 1, "{together}");

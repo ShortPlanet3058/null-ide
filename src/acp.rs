@@ -55,6 +55,9 @@ pub struct Session {
     pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>>,
     session_id: Mutex<Option<String>>,
     pub root: PathBuf,
+    /// Who hears what the agent says now (each question or task its own).
+    listener: Mutex<Option<futures::channel::mpsc::UnboundedSender<AcpEvent>>>,
+    pub label: &'static str,
 }
 
 /// The program and arguments that start an agent's ACP side.
@@ -83,6 +86,7 @@ impl Agent {
 }
 
 impl Session {
+    #[cfg(test)]
     /// Starts `agent` in `root`, says hello, opens a session. Blocking (seconds at most,
     /// unless the agent hangs): run it off the window's thread. `events` hears what it says.
     pub fn start(
@@ -90,6 +94,14 @@ impl Session {
         root: &Path,
         events: futures::channel::mpsc::UnboundedSender<AcpEvent>,
     ) -> Result<Arc<Session>, String> {
+        let session = Self::launch(agent, root)?;
+        session.listen(events);
+        session.renew()?;
+        Ok(session)
+    }
+
+    /// The agent started and greeted, no session open yet (see [`Session::renew`]).
+    pub fn launch(agent: &Agent, root: &Path) -> Result<Arc<Session>, String> {
         let program = crate::ai::find_cli(&agent.program).ok_or_else(|| {
             format!("{} isn't installed (no `{}` on this computer's PATH).", agent.label, agent.program)
         })?;
@@ -110,13 +122,15 @@ impl Session {
             pending: Arc::default(),
             session_id: Mutex::new(None),
             root: root.to_path_buf(),
+            listener: Mutex::new(None),
+            label: agent.label,
         });
         let reader = session.clone();
         std::thread::Builder::new()
             .name("acp".into())
-            .spawn(move || reader.read(BufReader::new(stdout), events))
+            .spawn(move || reader.read(BufReader::new(stdout)))
             .map_err(|e| e.to_string())?;
-        let hello = session.request(
+        session.request(
             "initialize",
             json!({
                 "protocolVersion": 1,
@@ -124,21 +138,32 @@ impl Session {
                 "clientInfo": { "name": "null", "version": env!("CARGO_PKG_VERSION") },
             }),
         )?;
-        let made = session.request("session/new", json!({ "cwd": root, "mcpServers": [] })).map_err(|e| {
+        Ok(session)
+    }
+
+    /// Who hears the agent from now on.
+    pub fn listen(&self, events: futures::channel::mpsc::UnboundedSender<AcpEvent>) {
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(events);
+    }
+
+    /// A new session (a fresh conversation) with the agent already running.
+    pub fn renew(&self) -> Result<(), String> {
+        let made = self.request("session/new", json!({ "cwd": self.root, "mcpServers": [] })).map_err(|e| {
             // Not signed in: said so, with what to do.
             if e.to_lowercase().contains("auth") {
-                let _ = &hello;
-                format!(
-                    "{} needs you to sign in first: run `{}` once in a terminal and sign in there.",
-                    agent.label, agent.program
-                )
+                format!("{} needs you to sign in first: start it once in a terminal and sign in there.", self.label)
             } else {
                 e
             }
         })?;
         let id = made["sessionId"].as_str().ok_or("The agent opened no session")?.to_string();
-        *session.session_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
-        Ok(session)
+        *self.session_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        Ok(())
+    }
+
+    /// Whether the agent's program still runs.
+    pub fn alive(&self) -> bool {
+        self.child.lock().unwrap_or_else(|e| e.into_inner()).try_wait().is_ok_and(|done| done.is_none())
     }
 
     fn id(&self) -> Option<String> {
@@ -188,7 +213,7 @@ impl Session {
     }
 
     /// The agent's lines: answers to requests, what it tells, what it asks.
-    fn read(self: Arc<Self>, out: impl BufRead, events: futures::channel::mpsc::UnboundedSender<AcpEvent>) {
+    fn read(self: Arc<Self>, out: impl BufRead) {
         for line in out.lines() {
             let Ok(line) = line else { break };
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
@@ -207,8 +232,8 @@ impl Session {
                 }
                 (Some(method), id) => {
                     for event in self.handle(method, &message["params"], id) {
-                        if events.unbounded_send(event).is_err() {
-                            return;
+                        if let Some(events) = self.listener.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                            events.unbounded_send(event).ok();
                         }
                     }
                 }
@@ -311,6 +336,16 @@ impl Session {
             })
             .ok()?;
         real.starts_with(&root).then_some(real)
+    }
+}
+
+impl Session {
+    /// Ends the agent's program (its reader then lets the session go).
+    #[cfg(test)]
+    pub fn stop(&self) {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -436,7 +471,7 @@ read -r line
             seen
         });
         assert_eq!(session.prompt("Write b").unwrap(), "end_turn");
-        drop(session);
+        session.stop();
         let _ = listener;
         assert_eq!(std::fs::read_to_string(dir.join("src/b.txt")).unwrap(), "new\n");
         assert!(!dir.parent().unwrap().join("outside.txt").exists(), "nothing written outside");

@@ -500,6 +500,7 @@ impl Editor {
             // Thinking makes suggestions arrive too late to help: the least the provider allows.
             effort: provider.efforts().iter().copied().find(|e| *e != ai::Effort::Auto),
             temperature: None,
+            root: None,
         };
         let block = before.trim().is_empty() || before.trim_end().ends_with([':', '{', '(', '[']);
         SuggestionRequest {
