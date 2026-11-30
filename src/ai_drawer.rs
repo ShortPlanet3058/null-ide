@@ -597,12 +597,23 @@ impl Render for AiDrawer {
                     .children(body),
             )
             .child(
+                // (Its width said outright: left to the layout, it shrank to its field's text.)
                 div()
                     .flex_none()
+                    .w(gpui::px(ui::zoomed(WIDTH, cx) - 1.))
+                    .flex()
+                    .flex_col()
                     .p(px(10.))
                     .border_t_1()
                     .border_color(theme.hairline)
-                    .child(ui::field(&theme).min_h(px(36.)).py(px(6.)).child(self.input.clone()))
+                    .child(
+                        ui::field(&theme)
+                            .w_full()
+                            .h_auto()
+                            .min_h(px(36.))
+                            .py(px(6.))
+                            .child(div().flex_1().min_w_0().child(self.input.clone())),
+                    )
                     .child(div().mt(px(4.)).text_size(px(ui::T_XS)).text_color(theme.faint).child(hint)),
             )
     }

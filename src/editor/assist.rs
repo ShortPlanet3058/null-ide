@@ -1041,7 +1041,7 @@ impl Editor {
                     };
                     let failed_long = prompt.failed.as_ref().filter(|f| f.len() > 60).cloned();
                     // Several lines typed: what's beside the field stays by its first.
-                    let tall = block.rows > 1;
+                    let tall = prompt.added_rows > 0;
                     // What goes with it, while nothing's wrong and nothing's being written.
                     let sends = (!prompt.writing && prompt.failed.is_none()).then(|| prompt.sends.clone());
                     let typed = prompt.input.read(cx).text().trim().to_string();
@@ -1054,27 +1054,47 @@ impl Editor {
                         format!("{} · {}", ai.active().label(), model.rsplit('/').next().unwrap_or(&model))
                     };
                     let switch_keys = crate::palette::shortcut(&SwitchAskChange, cx).unwrap_or_else(|| "⇧⇥".into());
+                    // Everything sized from the code's line (the rows it takes are lines): the
+                    // bar never spills over the code, whatever the interface's size.
+                    let (text, small, chip) = (lh * 0.62, lh * 0.5, lh - gpui::px(6.));
+                    let mark = lh * 0.8;
                     let mode_chip = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-                        ui::segment(on, &theme).id(id).cursor_pointer().text_size(px(ui::T_XS)).child(label).on_click(
-                            cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        div()
+                            .id(id)
+                            .h(chip)
+                            .px(lh * 0.35)
+                            .flex()
+                            .items_center()
+                            .rounded(gpui::px(4.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(theme.hairline).text_color(theme.foreground))
+                            .when(!on, |d| d.hover(|s| s.text_color(theme.foreground)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                                 if let Some(prompt) = this.prompt.as_mut() {
                                     prompt.mode = Some(id == "ai-ask");
                                 }
                                 cx.notify();
-                            }),
-                        )
+                            }))
                     };
                     let chips = div()
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .h(lh)
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .pl(px(22.))
-                        .text_size(px(ui::T_XS))
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .text_size(small)
+                        .line_height(lh)
                         .text_color(theme.faint)
+                        // (In line with the field's text: the ✦'s room left empty.)
+                        .child(div().flex_none().w(mark))
                         .child(
-                            ui::segmented(&theme)
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(gpui::px(2.))
+                                .text_color(theme.muted)
                                 .child(mode_chip("ai-change", "Change", !asking, cx))
                                 .child(mode_chip("ai-ask", "Ask", asking, cx)),
                         )
@@ -1085,8 +1105,11 @@ impl Editor {
                             div()
                                 .id("ai-model")
                                 .flex_none()
-                                .px(px(6.))
-                                .rounded(px(ui::R_KEY))
+                                .h(chip)
+                                .flex()
+                                .items_center()
+                                .px(lh * 0.35)
+                                .rounded(gpui::px(4.))
                                 .border_1()
                                 .border_color(theme.hairline)
                                 .cursor_pointer()
@@ -1124,8 +1147,9 @@ impl Editor {
                                         theme.hairline
                                     })
                                     .bg(theme.raised)
-                                    .text_size(px(ui::T_MD))
-                                    .child(div().text_color(theme.caret).child("✦"))
+                                    .text_size(text)
+                                    .line_height(lh * 0.9)
+                                    .child(div().flex_none().w(mark).text_color(theme.caret).child("✦"))
                                     .child(
                                         div()
                                             .flex_1()
@@ -1146,7 +1170,7 @@ impl Editor {
                                     .child(
                                         div()
                                             .flex_none()
-                                            .text_size(px(ui::T_XS))
+                                            .text_size(small)
                                             .text_color(if prompt.failed.is_some() { theme.error } else { theme.muted })
                                             .child(ui::key_words(hint)),
                                     ),
