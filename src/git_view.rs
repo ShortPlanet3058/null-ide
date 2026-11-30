@@ -842,13 +842,13 @@ impl GitView {
         window.focus(&self.list_focus);
     }
 
-    fn to_message(&mut self, _: &GitToMessage, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_to_message(&mut self, _: &GitToMessage, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab == Tab::Changes && !self.files.is_empty() {
             window.focus(&self.summary.focus_handle(cx));
         }
     }
 
-    fn to_list(&mut self, _: &GitToList, window: &mut Window, cx: &mut Context<Self>) {
+    fn back_to_list(&mut self, _: &GitToList, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_list(window, cx);
     }
 
@@ -1205,7 +1205,7 @@ impl GitView {
         ui::card(&theme)
             .key_context("GitMessage")
             .on_action(cx.listener(Self::ask_commit))
-            .on_action(cx.listener(Self::to_list))
+            .on_action(cx.listener(Self::back_to_list))
             .mx(px(12.))
             .mt(px(10.))
             .p(px(10.))
@@ -1417,7 +1417,7 @@ impl Render for GitView {
                     .on_action(cx.listener(Self::fold))
                     .on_action(cx.listener(Self::next_tab))
                     .on_action(cx.listener(Self::previous_tab))
-                    .on_action(cx.listener(Self::to_message))
+                    .on_action(cx.listener(Self::go_to_message))
                     .flex_1()
                     .min_h_0()
                     .child(shown),

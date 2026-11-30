@@ -490,7 +490,7 @@ impl GitView {
                             .child(ui::checkbox(draft, false, theme))
                             .child("Draft")
                             .on_press(
-                                &theme,
+                                theme,
                                 cx.listener(|this, _: &(), _, cx| {
                                     this.github.draft = !this.github.draft;
                                     cx.notify();
