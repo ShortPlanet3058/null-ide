@@ -1,5 +1,5 @@
 //! Agents that speak the Agent Client Protocol (ACP: JSON-RPC 2.0, a message a line, over
-//! the agent's stdin and stdout): Antigravity (`agy acp`), Gemini CLI, any other. The
+//! the agent's stdin and stdout): Antigravity (`agy acp`, which took Gemini CLI's place) or any other. The
 //! person's own program, signed in by them: Null starts it in the project, asks, shows what
 //! it says and does, answers its questions (may it run this?), and reads and writes the
 //! project's files for it, inside the project only.
@@ -71,10 +71,6 @@ pub struct Agent {
 impl Agent {
     pub fn antigravity() -> Self {
         Agent { program: "agy".into(), args: vec!["acp".into()], label: "Antigravity" }
-    }
-
-    pub fn gemini_cli() -> Self {
-        Agent { program: "gemini".into(), args: vec!["--experimental-acp".into()], label: "Gemini CLI" }
     }
 
     /// Any other, from settings: `"command": "my-agent --acp"`.
@@ -482,5 +478,40 @@ read -r line
         let outside = std::fs::read_to_string(dir.join("outside-answer.json")).unwrap();
         assert!(outside.contains("error"), "{outside}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// With the person's own Antigravity, signed in: `cargo test antigravity_answers -- --ignored
+/// --nocapture`. One short question, in an empty folder.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn antigravity_answers() {
+        let dir = crate::tools::test_dir("acp-live");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let session = Session::launch(&Agent::antigravity(), &dir).expect("agy started");
+        session.listen(tx.clone());
+        session.renew().expect("a session");
+        let asking = session.clone();
+        let done = std::thread::spawn(move || asking.prompt("Reply with exactly one word: pong"));
+        let reason = done.join().unwrap();
+        drop(tx);
+        session.listen(futures::channel::mpsc::unbounded().0);
+        let mut text = String::new();
+        let mut other = Vec::new();
+        for event in futures::executor::block_on_stream(rx) {
+            match event {
+                AcpEvent::Text(t) => text.push_str(&t),
+                e => other.push(format!("{e:?}")),
+            }
+        }
+        println!("stop: {reason:?}\ntext: {text:?}\nother: {other:?}");
+        session.stop();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(text.to_lowercase().contains("pong"), "{text}");
     }
 }

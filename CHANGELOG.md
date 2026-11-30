@@ -29,7 +29,7 @@
     code with Apply to the File and Copy), @ for files, earlier conversations; or a
     task, its steps as they happen, what it asks before acting, then its changes to
     review.
-  - Antigravity, Gemini CLI and any agent speaking ACP (the Agent Client Protocol) as
+  - Antigravity (its agy command) and any agent speaking ACP (the Agent Client Protocol) as
     where answers come from: your own program, signed in there. Antigravity says
     Google's terms where it's chosen.
 

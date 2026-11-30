@@ -1227,7 +1227,7 @@ impl SettingsPanel {
         }
         let groups: [(&str, &[ProviderId]); 4] = [
             ("Your subscriptions", &[ProviderId::ClaudeCode, ProviderId::Codex]),
-            ("Agents (ACP)", &[ProviderId::Antigravity, ProviderId::GeminiCli, ProviderId::AcpAgent]),
+            ("Agents (ACP)", &[ProviderId::Antigravity, ProviderId::AcpAgent]),
             (
                 "Free to start",
                 &[

@@ -23,7 +23,6 @@ pub enum ProviderId {
     Codex,
     /// Agents speaking ACP (see `acp`): the person's own program, signed in there.
     Antigravity,
-    GeminiCli,
     AcpAgent,
     Mistral,
     Groq,
@@ -49,7 +48,6 @@ impl ProviderId {
             ProviderId::ClaudeCode => "Claude Code",
             ProviderId::Codex => "Codex",
             ProviderId::Antigravity => "Antigravity",
-            ProviderId::GeminiCli => "Gemini CLI",
             ProviderId::AcpAgent => "ACP agent",
             ProviderId::Mistral => "Mistral",
             ProviderId::Groq => "Groq",
@@ -64,8 +62,9 @@ impl ProviderId {
             ProviderId::Off => "No AI.",
             ProviderId::ClaudeCode => "Your Claude plan (Pro or Max), through the claude command line tool",
             ProviderId::Codex => "Your ChatGPT plan, through the codex command line tool",
-            ProviderId::Antigravity => "Your Google AI plan, through Antigravity's agy (Google's terms: see Settings)",
-            ProviderId::GeminiCli => "Your Google account, through the gemini command line tool",
+            ProviderId::Antigravity => {
+                "Your Google plan, through Antigravity's agy command (Google's terms: see Settings)"
+            }
             ProviderId::AcpAgent => "Any agent that speaks the Agent Client Protocol, by its command",
             ProviderId::Claude => "The Anthropic API, paid per use, with an API key",
             ProviderId::OpenaiCompatible => "The OpenAI API, or any server that speaks it, with an API key",
@@ -89,7 +88,6 @@ impl ProviderId {
             ProviderId::ClaudeCode => "claude_code",
             ProviderId::Codex => "codex",
             ProviderId::Antigravity => "antigravity",
-            ProviderId::GeminiCli => "gemini_cli",
             ProviderId::AcpAgent => "acp_agent",
             ProviderId::Mistral => "mistral",
             ProviderId::Groq => "groq",
@@ -104,7 +102,7 @@ impl ProviderId {
         match self {
             ProviderId::Off | ProviderId::Ollama | ProviderId::Mistral => &[],
             // (Chosen in the agent itself.)
-            ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent => &[],
+            ProviderId::Antigravity | ProviderId::AcpAgent => &[],
             // Nemotron's thinking is on or off.
             ProviderId::Nvidia => &[Off, Medium],
             // Opus 5.5 always thinks a little; "low" is the least.
@@ -128,7 +126,7 @@ impl ProviderId {
     }
 
     /// Every provider, Off first.
-    pub const ALL: [ProviderId; 14] = [
+    pub const ALL: [ProviderId; 13] = [
         ProviderId::Off,
         ProviderId::Nvidia,
         ProviderId::Ollama,
@@ -137,7 +135,6 @@ impl ProviderId {
         ProviderId::ClaudeCode,
         ProviderId::Codex,
         ProviderId::Antigravity,
-        ProviderId::GeminiCli,
         ProviderId::AcpAgent,
         ProviderId::Mistral,
         ProviderId::Groq,
@@ -152,7 +149,7 @@ impl ProviderId {
 
     /// An agent Null talks to over ACP (see `acp`).
     pub fn is_acp(self) -> bool {
-        matches!(self, ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent)
+        matches!(self, ProviderId::Antigravity | ProviderId::AcpAgent)
     }
 
     /// The agent to start, for one that speaks ACP (an ACP agent: its command, set in
@@ -160,7 +157,6 @@ impl ProviderId {
     pub fn acp_agent(self, settings: &AiSettings) -> Option<crate::acp::Agent> {
         match self {
             ProviderId::Antigravity => Some(crate::acp::Agent::antigravity()),
-            ProviderId::GeminiCli => Some(crate::acp::Agent::gemini_cli()),
             ProviderId::AcpAgent => settings.base_url(self).and_then(|c| crate::acp::Agent::other(&c)),
             _ => None,
         }
@@ -237,7 +233,7 @@ impl ProviderId {
     /// Models worth picking for answers and edits, the default first.
     pub fn recommended(self) -> &'static [Recommended] {
         match self {
-            ProviderId::Off | ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent => &[],
+            ProviderId::Off | ProviderId::Antigravity | ProviderId::AcpAgent => &[],
             ProviderId::Claude => &[
                 Recommended { model: "claude-opus-5-5", note: "strongest" },
                 Recommended { model: "claude-sonnet-5-5", note: "balanced" },
@@ -311,7 +307,7 @@ impl ProviderId {
             }
             ProviderId::OpenaiCompatible => &[Recommended { model: "gpt-6-luna", note: "fastest" }],
             ProviderId::Off | ProviderId::ClaudeCode | ProviderId::Codex => &[],
-            ProviderId::Antigravity | ProviderId::GeminiCli | ProviderId::AcpAgent => &[],
+            ProviderId::Antigravity | ProviderId::AcpAgent => &[],
         }
     }
 }
@@ -1269,9 +1265,6 @@ pub fn install_hint(id: ProviderId) -> Option<&'static str> {
         } else {
             "Install Antigravity's CLI with “curl -fsSL https://antigravity.google/cli/install.sh | bash”, then run “agy” once to sign in."
         }),
-        ProviderId::GeminiCli => {
-            Some("Install Gemini CLI with “npm install -g @google/gemini-cli”, then run “gemini” once to sign in.")
-        }
         ProviderId::AcpAgent => Some("Set the command that starts the agent's ACP side in Settings → AI."),
         _ => None,
     }

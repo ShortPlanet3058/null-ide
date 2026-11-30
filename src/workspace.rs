@@ -233,7 +233,6 @@ actions!(
         UseClaudeCode,
         UseCodex,
         UseAntigravity,
-        UseGeminiCli,
         UseMistral,
         UseGroq,
         UseGemini,
@@ -5934,7 +5933,6 @@ impl Workspace {
                 (Ai, ai_label(ProviderId::ClaudeCode), Box::new(UseClaudeCode)),
                 (Ai, ai_label(ProviderId::Codex), Box::new(UseCodex)),
                 (Ai, ai_label(ProviderId::Antigravity), Box::new(UseAntigravity)),
-                (Ai, ai_label(ProviderId::GeminiCli), Box::new(UseGeminiCli)),
                 (Ai, ai_label(ProviderId::Mistral), Box::new(UseMistral)),
                 (Ai, ai_label(ProviderId::Groq), Box::new(UseGroq)),
                 (Ai, ai_label(ProviderId::Gemini), Box::new(UseGemini)),
@@ -8519,10 +8517,6 @@ impl Workspace {
 
     fn use_antigravity(&mut self, _: &UseAntigravity, _: &mut Window, cx: &mut Context<Self>) {
         self.use_ai(ProviderId::Antigravity, cx);
-    }
-
-    fn use_gemini_cli(&mut self, _: &UseGeminiCli, _: &mut Window, cx: &mut Context<Self>) {
-        self.use_ai(ProviderId::GeminiCli, cx);
     }
 
     fn use_nvidia(&mut self, _: &UseNvidia, _: &mut Window, cx: &mut Context<Self>) {
@@ -13973,7 +13967,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_open_tabs))
             .on_action(cx.listener(Self::show_tab_menu))
             .on_action(cx.listener(Self::use_antigravity))
-            .on_action(cx.listener(Self::use_gemini_cli))
             .on_action(cx.listener(Self::toggle_ai_drawer))
             .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
             .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))

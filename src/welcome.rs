@@ -129,11 +129,10 @@ const PRESENCE: [(Presence, &str, &str); 3] = [
 
 /// Where answers come from, in three groups: a plan you already pay for, an API key
 /// (free tiers or paid), this computer.
-const SUBSCRIPTIONS: [(ProviderId, &str); 4] = [
+const SUBSCRIPTIONS: [(ProviderId, &str); 3] = [
     (ProviderId::ClaudeCode, "Your Claude Pro or Max plan"),
     (ProviderId::Codex, "Your ChatGPT Plus or Pro plan"),
     (ProviderId::Antigravity, "Your Google AI plan (see Google's terms)"),
-    (ProviderId::GeminiCli, "Your Google account"),
 ];
 const API_PROVIDERS: [(ProviderId, &str); 7] = [
     (ProviderId::OpenaiCompatible, "GPT models"),
