@@ -128,7 +128,6 @@ pub fn run_tool(root: &Path, name: &str, input: &Value, on_event: &mut dyn FnMut
             let path = target("path")?;
             kept_from_ai(&path)?;
             on_event(TaskEvent::Step(format!("Read {}", arg("path"))));
-            on_event(TaskEvent::File(arg("path")));
             std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read it: {e}"))
         }
         "search" => {
@@ -166,7 +165,6 @@ pub fn run_tool(root: &Path, name: &str, input: &Value, on_event: &mut dyn FnMut
                 return Err("old_text isn't in the file: read it again and copy the text exactly.".into());
             };
             on_event(TaskEvent::Step(format!("Changed {}", arg("path"))));
-            on_event(TaskEvent::File(arg("path")));
             let edited = format!("{}{new}{}", &text[..at.start], &text[at.end..]);
             crate::fs_ops::write_file(&path, edited.as_bytes()).map_err(|e| e.to_string())?;
             Ok("Done.".into())
@@ -179,7 +177,6 @@ pub fn run_tool(root: &Path, name: &str, input: &Value, on_event: &mut dyn FnMut
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             on_event(TaskEvent::Step(format!("Wrote {}", arg("path"))));
-            on_event(TaskEvent::File(arg("path")));
             crate::fs_ops::write_file(&path, arg("content").as_bytes()).map_err(|e| e.to_string())?;
             Ok("Done.".into())
         }
@@ -581,8 +578,11 @@ mod tests {
         std::fs::write(root.join("src/a.rs"), "fn total() {}\nfn other() {}\n").unwrap();
         let mut seen = Vec::new();
         let mut on_event = |e: TaskEvent| {
-            if let TaskEvent::File(f) = e {
-                seen.push(f)
+            // The files changed, as its steps say them.
+            if let TaskEvent::Step(step) = e
+                && let Some(file) = step.strip_prefix("Changed ").or(step.strip_prefix("Wrote "))
+            {
+                seen.push(file.to_string())
             }
         };
         let run = |name: &str, input: Value, on: &mut dyn FnMut(TaskEvent)| run_tool(&root, name, &input, on);

@@ -798,6 +798,8 @@ struct AiTaskRun {
     yours: HashSet<PathBuf>,
     /// An ACP agent's question waiting for an answer: who to give it to.
     asking: Option<Arc<crate::acp::Session>>,
+    /// How many changes each file had when the task ended (for the bubble's list).
+    counts: std::collections::HashMap<PathBuf, usize>,
     _task: Option<Task<()>>,
 }
 
@@ -812,8 +814,8 @@ enum TestStatus {
 enum TaskState {
     /// Saving open files and copying the project, to compare with afterwards.
     Starting,
-    /// At work; the file it's at, when it says.
-    Running(Option<String>),
+    /// At work (its steps shown in AI's bubble).
+    Running,
     /// Done: the files it changed, still to review.
     Review(Vec<crate::ai_task::FileChange>),
 }
@@ -928,9 +930,8 @@ pub struct Workspace {
     /// The sidebar shows the Changes tab (git).
     sidebar_git: bool,
     git_view: Entity<crate::git_view::GitView>,
-    /// The AI drawer (⌥⌘I): its conversation or task, and whether it's open.
+    /// AI's bubble (⌥⌘I), in the bottom right corner: its conversation or task.
     ai_drawer: Entity<crate::ai_drawer::AiDrawer>,
-    drawer_open: bool,
     /// A commit looked at, in the place of the code (until a file's opened, or Esc).
     git_page: Option<(Entity<crate::commit_page::CommitPage>, Subscription)>,
     /// A pull request (or issue) looked at, the same way.
@@ -1333,7 +1334,6 @@ impl Workspace {
             sidebar_git: false,
             git_view,
             ai_drawer: cx.new(crate::ai_drawer::AiDrawer::new),
-            drawer_open: false,
             git_page: None,
             github_page: None,
             joining: None,
@@ -3802,7 +3802,7 @@ impl Workspace {
                     }
                     // Saved while an AI task works: that file's change is yours too.
                     // (Not the saves that start it: those are in the copy it's compared with.)
-                    if let Some(run) = this.ai_task.as_mut().filter(|r| matches!(r.state, TaskState::Running(_)))
+                    if let Some(run) = this.ai_task.as_mut().filter(|r| matches!(r.state, TaskState::Running))
                         && let Some(path) = editor.read(cx).path()
                     {
                         run.yours.insert(path.to_path_buf());
@@ -3903,9 +3903,11 @@ impl Workspace {
                 EditorEvent::ContinueInDrawer { question, answer } => {
                     let (question, answer) = (question.clone(), answer.clone());
                     this.ai_drawer.update(cx, |d, cx| d.continue_with(question, answer, cx));
-                    this.drawer_open = true;
                     let drawer = this.ai_drawer.clone();
-                    drawer.update(cx, |d, cx| d.focus_input(window, cx));
+                    drawer.update(cx, |d, cx| {
+                        d.open = true;
+                        d.focus_input(window, cx)
+                    });
                     cx.notify();
                 }
                 EditorEvent::SavedToClose => {
@@ -5964,7 +5966,7 @@ impl Workspace {
             match self.ai_task.as_ref().map(|t| &t.state) {
                 None if settings.ai.ready() => {
                     commands.push((Ai, "New AI Task…".into(), Box::new(NewAiTask)));
-                    commands.push((Ai, "AI Drawer".into(), Box::new(ToggleAiDrawer)));
+                    commands.push((Ai, "AI Bubble".into(), Box::new(ToggleAiDrawer)));
                 }
                 None => {}
                 Some(TaskState::Review(_)) => commands.extend([
@@ -6625,7 +6627,7 @@ impl Workspace {
             return self.show_notice("AI tasks need Claude Code or Codex: choose one in Settings → AI.".into(), cx);
         }
         match self.ai_task.as_ref().map(|t| &t.state) {
-            Some(TaskState::Starting | TaskState::Running(_)) => {
+            Some(TaskState::Starting | TaskState::Running) => {
                 return self.show_notice("An AI task is already running.".into(), cx);
             }
             Some(TaskState::Review(_)) => {
@@ -6641,19 +6643,56 @@ impl Workspace {
         if !cx.global::<Settings>().ai.ready() {
             return;
         }
-        self.drawer_open = true;
         self.ai_drawer.update(cx, |drawer, cx| {
+            drawer.open = true;
             drawer.set_mode(mode, cx);
             drawer.focus_input(window, cx);
         });
         cx.notify();
     }
 
+    fn fold_bubble(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_drawer.update(cx, |drawer, cx| {
+            drawer.open = false;
+            cx.notify();
+        });
+        self.focus_main(window, cx);
+        cx.notify();
+    }
+
+    /// The bubble's list of files to review, as things stand (the counts kept from the
+    /// task's end for files not opened yet; an open one's, live).
+    fn sync_bubble_review(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<crate::ai_drawer::ReviewRow> = match &self.ai_task {
+            Some(AiTaskRun { state: TaskState::Review(changes), counts, .. }) => changes
+                .iter()
+                .map(|change| {
+                    let open = self
+                        .tabs
+                        .iter()
+                        .map(|t| t.editor.read(cx))
+                        .find(|e| e.path() == Some(change.path.as_path()) && e.in_review());
+                    crate::ai_drawer::ReviewRow {
+                        path: change.path.clone(),
+                        shown: self.roots.display(&change.path),
+                        left: open.map_or_else(|| counts.get(&change.path).copied().unwrap_or(1), |e| e.review_left()),
+                        open: open.is_some(),
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if self.ai_drawer.read(cx).review != rows {
+            self.ai_drawer.update(cx, |d, cx| {
+                d.review = rows;
+                cx.notify();
+            });
+        }
+    }
+
     fn toggle_ai_drawer(&mut self, _: &ToggleAiDrawer, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drawer_open {
-            self.drawer_open = false;
-            self.focus_main(window, cx);
-            return cx.notify();
+        if self.ai_drawer.read(cx).open {
+            return self.fold_bubble(window, cx);
         }
         let mode = self.ai_drawer.read(cx).mode;
         self.open_drawer(mode, window, cx);
@@ -6724,7 +6763,7 @@ impl Workspace {
                     return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
                 }
                 match self.ai_task.as_ref().map(|t| &t.state) {
-                    Some(TaskState::Starting | TaskState::Running(_)) => {
+                    Some(TaskState::Starting | TaskState::Running) => {
                         let why = "A task is already running.".to_string();
                         return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
                     }
@@ -6737,7 +6776,12 @@ impl Workspace {
                 self.start_task(text.clone(), window, cx);
             }
             DrawerEvent::StopTask => self.stop_ai_task(&StopAiTask, window, cx),
-            DrawerEvent::Review => self.review_ai_task(&ReviewAiTask, window, cx),
+            DrawerEvent::ReviewFile(path) => {
+                let path = path.clone();
+                self.review_file(&path, window, cx);
+            }
+            DrawerEvent::KeepRest => self.keep_all_task_changes(&KeepAllTaskChanges, window, cx),
+            DrawerEvent::UndoRest => self.undo_all_task_changes(&UndoAllTaskChanges, window, cx),
             DrawerEvent::Apply { code, asked } => {
                 let Some(editor) = self.active_editor().cloned() else {
                     return self.show_notice("Open the file to apply it to first.".into(), cx);
@@ -6751,11 +6795,7 @@ impl Workspace {
                 }
                 self.ai_drawer.update(cx, |d, cx| d.task_asks(None, cx));
             }
-            DrawerEvent::Close => {
-                self.drawer_open = false;
-                self.focus_main(window, cx);
-                cx.notify();
-            }
+            DrawerEvent::Close => self.fold_bubble(window, cx),
         }
     }
 
@@ -6788,7 +6828,7 @@ impl Workspace {
             };
             this.update(cx, |this, cx| {
                 if let Some(run) = &mut this.ai_task {
-                    run.state = TaskState::Running(None);
+                    run.state = TaskState::Running;
                 }
                 cx.notify();
             })
@@ -6814,11 +6854,6 @@ impl Workspace {
                                 crate::ai_drawer::Step { id: step.to_string(), title, status: "in_progress".into() };
                             this.ai_drawer.update(cx, |d, cx| d.task_step(shown, cx));
                         }
-                        crate::ai::TaskEvent::File(file) => {
-                            if let Some(run) = &mut this.ai_task {
-                                run.state = TaskState::Running(Some(file));
-                            }
-                        }
                         // May it? Asked in the drawer (opened if it isn't), answered there.
                         crate::ai::TaskEvent::Asks { session, request, title, options } => {
                             if let Some(run) = &mut this.ai_task {
@@ -6826,10 +6861,7 @@ impl Workspace {
                             }
                             let asking = crate::ai_drawer::Asking { title, options, request };
                             this.ai_drawer.update(cx, |d, cx| d.task_asks(Some(asking), cx));
-                            if !this.drawer_open {
-                                this.drawer_open = true;
-                                this.show_notice("The AI task asks something: in the drawer.".into(), cx);
-                            }
+                            // (Folded, its pill says so, in the caret's colour.)
                         }
                     }
                     cx.notify();
@@ -6848,6 +6880,7 @@ impl Workspace {
             stop,
             yours: HashSet::new(),
             asking: None,
+            counts: std::collections::HashMap::new(),
             _task: Some(task),
         });
         cx.notify();
@@ -6874,7 +6907,10 @@ impl Workspace {
             (Err(error), 0) => error.clone(),
             (Err(error), _) => format!("{error} It changed {files} before stopping: review them from the status bar."),
         };
-        self.show_notice(message.trim().to_string(), cx);
+        // (Said by AI's bubble when it's there; a notice only for a task no one sees.)
+        if cx.global::<Settings>().ai.active() == ProviderId::Off {
+            self.show_notice(message.trim().to_string(), cx);
+        }
         let said = result.as_ref().ok().cloned();
         let outcome = match &result {
             Err(error) if count == 0 => Err(error.clone()),
@@ -6884,6 +6920,10 @@ impl Workspace {
         if count == 0 {
             self.ai_task = None;
         } else if let Some(run) = &mut self.ai_task {
+            run.counts = changes
+                .iter()
+                .map(|c| (c.path.clone(), crate::editor::changes_between(&c.before, &c.after).max(1)))
+                .collect();
             run.state = TaskState::Review(changes);
             run._task = None;
         }
@@ -11685,22 +11725,23 @@ impl Workspace {
         // Too many to show: faded ends say there's more, and a button lists them all.
         let fade = |left: bool| {
             let (from, to) = (theme.surface, theme.surface.opacity(0.));
+            // (Opaque at the edge, so no half letter shows there.)
             div()
                 .absolute()
                 .top_0()
                 .h_full()
-                .w(px(24.))
+                .w(px(40.))
                 .when(left, |d| {
                     d.left_0().bg(gpui::linear_gradient(
                         90.,
-                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(from, 0.35),
                         gpui::linear_color_stop(to, 1.),
                     ))
                 })
                 .when(!left, |d| {
                     d.right_0().bg(gpui::linear_gradient(
                         270.,
-                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(from, 0.35),
                         gpui::linear_color_stop(to, 1.),
                     ))
                 })
@@ -12733,6 +12774,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keys_for_menus(window, cx);
+        self.sync_bubble_review(cx);
         static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
         let _first = FIRST
             .swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -13500,53 +13542,7 @@ impl Render for Workspace {
                         this.toggle_terminal(&ToggleTerminal, window, cx);
                     }))
             }))
-            .children(self.ai_task.as_ref().map(|run| {
-                // One line for a task: what it's at, then how many files to review.
-                let text: String = match &run.state {
-                    TaskState::Starting => "Starting the task…".into(),
-                    TaskState::Running(Some(file)) => {
-                        let name =
-                            Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
-                        format!("Working on {name}…")
-                    }
-                    TaskState::Running(None) => format!("{}…", run.title.trim()),
-                    TaskState::Review(changes) if changes.len() == 1 => "Review 1 file".into(),
-                    TaskState::Review(changes) => format!("Review {} files", changes.len()),
-                };
-                let reviewing = matches!(run.state, TaskState::Review(_));
-                div()
-                    .id("ai-task")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .whitespace_nowrap()
-                    .max_w(px(320.))
-                    .text_color(theme.foreground)
-                    .child(div().flex_none().text_color(theme.caret).child("✦"))
-                    .child(div().min_w_0().truncate().child(text))
-                    // While it works, only "Stop" stops it; once done, the line opens the review.
-                    .when(!reviewing, |d| {
-                        d.child(
-                            div()
-                                .id("stop-ai-task")
-                                .flex_none()
-                                .cursor_pointer()
-                                .text_color(theme.muted)
-                                .hover(|s| s.text_color(theme.foreground))
-                                .child("Stop")
-                                .active(|s| s.opacity(0.7))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.stop_ai_task(&StopAiTask, window, cx)
-                                })),
-                        )
-                    })
-                    .when(reviewing, |d| {
-                        d.cursor_pointer().active(|s| s.opacity(0.7)).on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| this.review_ai_task(&ReviewAiTask, window, cx),
-                        ))
-                    })
-            }))
+            // (A task says what it's at in AI's bubble, not here too.)
             // AI's only mark: a dot, while it answers (or just after it failed). Its name shows
             // on hover; a click opens its settings.
             // A newer Null out: Update gets it, then Restart to Update.
@@ -14136,19 +14132,13 @@ impl Render for Workspace {
                             ))
                             .child(div().flex_1().min_h_0().child(body))
                             .children(terminal_panel),
-                    )
-                    // The AI drawer, on the right while open.
-                    .when(self.drawer_open && !self.focus_mode, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .w(gpui::px(ui::zoomed(crate::ai_drawer::WIDTH, cx)))
-                                .h_full()
-                                .child(self.ai_drawer.clone()),
-                        )
-                    }),
+                    ),
             )
             .when(!self.focus_mode, |root| root.child(status))
+            // AI's bubble, over the bottom right corner (a pill, its card, or nothing).
+            .when(ai_provider != ProviderId::Off && !self.focus_mode, |root| {
+                root.child(div().absolute().right(px(16.)).bottom(px(40.)).child(self.ai_drawer.clone()))
+            })
             // Linux drawing the frame: edges to resize by (the root's positioned for them).
             .relative()
             .children(crate::window_frame::resize_edges(window))
@@ -14696,6 +14686,7 @@ mod tests {
                 stop: Default::default(),
                 yours: HashSet::new(),
                 asking: None,
+                counts: Default::default(),
                 _task: None,
             });
             w.open_file(file.clone(), window, cx);
@@ -16105,11 +16096,12 @@ mod tests {
         workspace.update_in(cx, |w, window, cx| {
             w.ai_task = Some(AiTaskRun {
                 title: "t".into(),
-                state: TaskState::Running(None),
+                state: TaskState::Running,
                 child: Arc::default(),
                 stop: Arc::default(),
                 yours: HashSet::from([dir.join("b.txt")]),
                 asking: None,
+                counts: Default::default(),
                 _task: None,
             });
             w.task_finished(Ok(String::new()), snapshot.changes(&dir), cx);

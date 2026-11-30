@@ -894,6 +894,11 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
 }
 
 /// Whether `path` is a Jupyter notebook's, by its name.
+/// How many changes (runs of lines) there are from `before` to `after`.
+pub fn changes_between(before: &str, after: &str) -> usize {
+    review::hunks(before, after).len()
+}
+
 /// A web page, which the browser shows (Preview in Browser).
 pub fn is_web_page(path: &Path) -> bool {
     path.extension()

@@ -1332,7 +1332,7 @@ impl Editor {
                                         .text_color(theme.muted)
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme.foreground))
-                                        .child("In the drawer")
+                                        .child("Continue in ✦")
                                         .on_click(
                                             cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.answer_to_drawer(cx)),
                                         ),

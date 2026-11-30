@@ -191,6 +191,11 @@ impl Editor {
         self.review.is_some()
     }
 
+    /// Changes still to keep or undo in the review shown.
+    pub fn review_left(&self) -> usize {
+        self.review.as_ref().map_or(0, |r| r.hunks.len())
+    }
+
     /// Stops showing the changes (they stay as they are).
     pub fn end_review(&mut self, cx: &mut Context<Self>) {
         if self.review.take().is_some() {

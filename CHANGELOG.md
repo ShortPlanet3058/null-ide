@@ -24,11 +24,11 @@
 - AI, redone around how it's used:
   - ⌘I: Change or Ask (⇧⇥ switches; a question asks on its own), what goes with the
     request and the model under the field (a click for the next one); an answer goes
-    on in the drawer when there's more to say.
-  - The AI drawer (⌥⌘I): a conversation beside the code with room to read (Markdown,
-    code with Apply to the File and Copy), @ for files, earlier conversations; or a
-    task, its steps as they happen, what it asks before acting, then its changes to
-    review.
+    on in AI's bubble when there's more to say.
+  - AI's bubble (⌥⌘I), in the bottom right corner, never a panel: folded, a pill
+    saying what AI is at; open, a card as big as what it holds (Markdown, code with
+    Apply and Copy, @ for files), or a task's steps, what it asks before acting, then
+    its files to review one change at a time (⇥ keep, Esc undo), as git stages them.
   - Antigravity (its agy command) and any agent speaking ACP (the Agent Client Protocol) as
     where answers come from: your own program, signed in there. Antigravity says
     Google's terms where it's chosen.

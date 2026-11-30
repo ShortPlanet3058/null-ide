@@ -1,7 +1,9 @@
-//! The AI drawer (⌘⇧I): on the right, closed until called. A conversation with room to
-//! read (Markdown, code with Apply), follow-ups, @files; or a task, its steps as they
-//! happen, what it asks before acting, then its changes to review. The code stays in
-//! sight; Esc closes it.
+//! AI's bubble, in the window's bottom right corner (never a panel: Null has the files
+//! and the terminal, nothing else docked). Folded, a pill saying what AI is at (answering,
+//! a task's step, changes to review), or nothing at all. Open (⌥⌘I, or a click), a card as
+//! big as what it holds, up to half the window: a conversation (Markdown, code with Apply,
+//! @files), or a task's steps, what it asks before acting, then its files to review one
+//! change at a time, as git stages them. Esc folds it back.
 
 use crate::ai::{self, AiEvent, Prompt};
 use crate::settings::Settings;
@@ -26,8 +28,19 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// How wide the drawer is, in points at 100%.
-pub const WIDTH: f32 = 400.;
+/// How wide the open bubble is, in points at 100%.
+pub const WIDTH: f32 = 420.;
+
+/// A file a task changed, as the bubble lists it: its changes left to decide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewRow {
+    pub path: std::path::PathBuf,
+    pub shown: String,
+    /// Changes still to keep or undo (0: decided).
+    pub left: usize,
+    /// Opened in its tab, being reviewed there.
+    pub open: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -72,8 +85,11 @@ pub enum DrawerEvent {
     /// A task to start, as typed.
     StartTask(String),
     StopTask,
-    /// The task's changes, to go through.
-    Review,
+    /// A changed file, opened at its first change to keep (⇥) or undo (Esc).
+    ReviewFile(std::path::PathBuf),
+    /// What's left of the task's changes: all kept, or all undone.
+    KeepRest,
+    UndoRest,
     /// Code from an answer, into the file shown (as a change to keep or undo).
     Apply {
         code: String,
@@ -104,6 +120,10 @@ pub struct AiDrawer {
     pub asking: Option<Asking>,
     pub task_said: String,
     pub task_done: Option<Result<usize, String>>,
+    /// Open (the card), else folded (a pill, when there's something to say).
+    pub open: bool,
+    /// The task's files to review (kept up to date by the window).
+    pub review: Vec<ReviewRow>,
     _subscription: Subscription,
 }
 
@@ -124,11 +144,34 @@ impl AiDrawer {
             asking: None,
             task_said: String::new(),
             task_done: None,
+            open: false,
+            review: Vec::new(),
             _subscription: subscription,
         }
     }
 
-    /// The field gets the keys (the drawer just opened, or a mode picked).
+    /// What the folded bubble says, if anything's going on.
+    pub fn pill(&self) -> Option<String> {
+        if self.asking.is_some() {
+            return Some("The task asks something".into());
+        }
+        if self.task.is_some() && self.task_done.is_none() {
+            let at = self.steps.last().map(|s| format!(" · {}", s.title)).unwrap_or_default();
+            return Some(format!("Working{at}"));
+        }
+        let left: usize = self.review.iter().map(|r| r.left).sum();
+        if left > 0 {
+            let files = self.review.iter().filter(|r| r.left > 0).count();
+            let files = if files == 1 { "1 file".into() } else { format!("{files} files") };
+            return Some(format!("{left} changes to review in {files}"));
+        }
+        if self.answering.is_some() {
+            return Some("Answering…".into());
+        }
+        None
+    }
+
+    /// The field gets the keys (the bubble just opened, or a mode picked).
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx));
     }
@@ -433,18 +476,68 @@ impl AiDrawer {
                     .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(DrawerEvent::StopTask))),
             ),
             Some(Ok(0)) => div().text_color(theme.muted).child("Done: nothing changed."),
-            Some(Ok(n)) => div()
+            Some(Ok(_)) if self.review.iter().all(|r| r.left == 0) => {
+                div().text_color(theme.muted).child("Every change decided.")
+            }
+            // Each file, its changes left: Return opens it at the first, where ⇥ keeps
+            // and Esc undoes them one at a time.
+            Some(Ok(_)) => div()
                 .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().text_color(theme.muted).child(if *n == 1 {
-                    "1 file changed".to_string()
-                } else {
-                    format!("{n} files changed")
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(ui::T_SM)).text_color(theme.faint).child("To review, one change at a time"))
+                .children(self.review.iter().enumerate().map(|(i, row)| {
+                    let path = row.path.clone();
+                    let done = row.left == 0;
+                    div()
+                        .id(("review-file", i))
+                        .h(px(ui::ROW))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(ui::R_ROW))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ui::hover(&theme)))
+                        .child(div().flex_none().w(px(10.)).text_color(theme.caret).child(if row.open {
+                            "›"
+                        } else {
+                            ""
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if done { theme.faint } else { theme.foreground })
+                                .when(done, |d| d.line_through())
+                                .child(row.shown.clone()),
+                        )
+                        .child(div().flex_none().text_size(px(ui::T_SM)).text_color(theme.muted).child(
+                            match row.left {
+                                0 => "decided".to_string(),
+                                1 => "1 left".to_string(),
+                                n => format!("{n} left"),
+                            },
+                        ))
+                        .on_press(
+                            &theme,
+                            cx.listener(move |_, _: &(), _, cx| cx.emit(DrawerEvent::ReviewFile(path.clone()))),
+                        )
                 }))
                 .child(
-                    ui::primary_button("task-review", "Review the Changes", true, &theme)
-                        .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(DrawerEvent::Review))),
+                    div()
+                        .mt(px(6.))
+                        .flex()
+                        .gap(px(6.))
+                        .child(
+                            ui::button("keep-rest", "Keep the Rest", &theme)
+                                .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(DrawerEvent::KeepRest))),
+                        )
+                        .child(
+                            ui::button("undo-rest", "Undo the Rest", &theme)
+                                .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(DrawerEvent::UndoRest))),
+                        ),
                 ),
             Some(Err(why)) => div().text_color(theme.error).child(why.clone()),
         };
@@ -468,37 +561,74 @@ impl Focusable for AiDrawer {
 }
 
 impl Render for AiDrawer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        // Folded: a pill saying what's going on (a click opens it), or nothing.
+        if !self.open {
+            let Some(said) = self.pill() else { return div().into_any_element() };
+            let keys = crate::palette::shortcut(&crate::workspace::ToggleAiDrawer, cx);
+            return div()
+                .id("ai-pill")
+                .max_w(px(360.))
+                .h(px(30.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(if self.asking.is_some() { theme.caret } else { theme.line_strong })
+                .bg(theme.raised)
+                .shadow_md()
+                .cursor_pointer()
+                .text_size(px(ui::T_SM))
+                .text_color(theme.muted)
+                .hover(|s| s.text_color(theme.foreground))
+                .child(div().flex_none().text_color(theme.caret).child("✦"))
+                .child(div().min_w_0().truncate().child(said))
+                .children(keys.map(|k| ui::key_cap(k, &theme)))
+                .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                    this.open = true;
+                    this.focus_input(window, cx);
+                    cx.notify();
+                }))
+                .into_any_element();
+        }
         let provider = cx.global::<Settings>().ai.active().label();
         let mode_chip = |id: &'static str, label: &'static str, mode: Mode, cx: &mut Context<Self>| {
             let on = self.mode == mode;
-            ui::segment(on, &theme).id(id).cursor_pointer().child(label).on_press(
-                &theme,
-                cx.listener(move |this, _: &(), window, cx| {
-                    this.set_mode(mode, cx);
-                    this.focus_input(window, cx);
-                }),
-            )
+            div()
+                .id(id)
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(ui::R_KEY))
+                .cursor_pointer()
+                .text_color(if on { theme.foreground } else { theme.muted })
+                .when(on, |d| d.bg(theme.hairline))
+                .child(label)
+                .on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| {
+                        this.set_mode(mode, cx);
+                        this.focus_input(window, cx);
+                    }),
+                )
         };
         let header = div()
             .flex_none()
-            .h(px(40.))
             .px(px(12.))
+            .pt(px(10.))
+            .pb(px(6.))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(theme.hairline)
-            .child(ui::segmented(&theme).child(mode_chip("drawer-ask", "Ask", Mode::Ask, cx)).child(mode_chip(
-                "drawer-task",
-                "Task",
-                Mode::Task,
-                cx,
-            )))
+            .gap(px(6.))
+            .text_size(px(ui::T_SM))
+            .child(div().flex_none().text_color(theme.caret).child("✦"))
+            .child(mode_chip("bubble-ask", "Ask", Mode::Ask, cx))
+            .child(mode_chip("bubble-task", "Task", Mode::Task, cx))
             .child(div().flex_1())
-            .child(div().text_size(px(ui::T_SM)).text_color(theme.faint).child(provider))
-            .child(ui::icon_button("drawer-new", "icons/plus.svg", "New conversation", &theme).on_press(
+            .child(div().text_color(theme.faint).child(provider))
+            .child(ui::icon_button("bubble-new", "icons/plus.svg", "New conversation", &theme).on_press(
                 &theme,
                 cx.listener(|this, _: &(), window, cx| {
                     this.new_conversation();
@@ -506,52 +636,39 @@ impl Render for AiDrawer {
                     cx.notify();
                 }),
             ))
-            .child(
-                ui::icon_button("drawer-close", "icons/x.svg", "Close", &theme)
-                    .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(DrawerEvent::Close))),
-            );
+            .child(div().text_color(theme.faint).child("esc"));
         let body: Vec<AnyElement> = match self.mode {
             Mode::Ask if self.messages.is_empty() => {
                 let mut hints = vec![
                     div()
                         .text_color(theme.muted)
-                        .child("Ask about the file shown, its selection, or the project. @ adds a file. Code in answers has Apply.")
+                        .child("Ask about the file shown, its selection, or the project; @ adds a file.")
                         .into_any_element(),
                 ];
-                if !self.earlier.is_empty() {
+                for (i, conversation) in self.earlier.iter().enumerate().take(4) {
+                    let title = conversation.first().map(|m| m.text.clone()).unwrap_or_default();
                     hints.push(
                         div()
-                            .mt(px(14.))
+                            .id(("earlier", i))
+                            .truncate()
                             .text_size(px(ui::T_SM))
                             .text_color(theme.faint)
-                            .child("Earlier")
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.foreground))
+                            .child(format!("Earlier: {title}"))
+                            .on_press(
+                                &theme,
+                                cx.listener(move |this, _: &(), _, cx| {
+                                    if i < this.earlier.len() {
+                                        let picked = this.earlier.remove(i);
+                                        this.new_conversation();
+                                        this.messages = picked;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
                             .into_any_element(),
                     );
-                    for (i, conversation) in self.earlier.iter().enumerate().take(6) {
-                        let title = conversation.first().map(|m| m.text.clone()).unwrap_or_default();
-                        hints.push(
-                            div()
-                                .id(("earlier", i))
-                                .truncate()
-                                .text_size(px(ui::T_SM))
-                                .text_color(theme.muted)
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(theme.foreground))
-                                .child(title)
-                                .on_press(
-                                    &theme,
-                                    cx.listener(move |this, _: &(), _, cx| {
-                                        if i < this.earlier.len() {
-                                            let picked = this.earlier.remove(i);
-                                            this.new_conversation();
-                                            this.messages = picked;
-                                            cx.notify();
-                                        }
-                                    }),
-                                )
-                                .into_any_element(),
-                        );
-                    }
                 }
                 hints
             }
@@ -562,6 +679,9 @@ impl Render for AiDrawer {
             Mode::Ask => "↵ ask · ⇧↵ new line",
             Mode::Task => "↵ start · ⇧↵ new line",
         };
+        // As big as what it holds, up to half the window's height.
+        let width = ui::zoomed(WIDTH, cx);
+        let most = f32::from(window.viewport_size().height) * 0.55 - ui::zoomed(110., cx);
         ui::controls(div())
             .key_context("AiDrawer")
             .track_focus(&self.focus)
@@ -575,46 +695,50 @@ impl Render for AiDrawer {
                 this.set_mode(Mode::Task, cx);
                 this.focus_input(window, cx);
             }))
-            .size_full()
+            // A click inside stays inside (not through to the code under it).
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .w(gpui::px(width))
             .flex()
             .flex_col()
-            .bg(theme.surface)
-            .border_l_1()
-            .border_color(theme.hairline)
+            .rounded(px(ui::R_MODAL))
+            .border_1()
+            .border_color(theme.line_strong)
+            .bg(theme.raised)
+            .shadow_lg()
             .text_size(px(ui::T_MD))
             .child(header)
             .child(
                 div()
-                    .id("drawer-body")
-                    .flex_1()
-                    .min_h_0()
+                    .id("bubble-body")
+                    .max_h(gpui::px(most.max(120.)))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .p(px(14.))
+                    .px(px(14.))
+                    .py(px(6.))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
                     .children(body),
             )
             .child(
-                // (Its width said outright: left to the layout, it shrank to its field's text.)
                 div()
                     .flex_none()
-                    .w(gpui::px(ui::zoomed(WIDTH, cx) - 1.))
+                    .w(gpui::px(width - 2.))
                     .flex()
                     .flex_col()
-                    .p(px(10.))
-                    .border_t_1()
-                    .border_color(theme.hairline)
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .pt(px(6.))
                     .child(
                         ui::field(&theme)
                             .w_full()
                             .h_auto()
-                            .min_h(px(36.))
+                            .min_h(px(34.))
                             .py(px(6.))
                             .child(div().flex_1().min_w_0().child(self.input.clone())),
                     )
                     .child(div().mt(px(4.)).text_size(px(ui::T_XS)).text_color(theme.faint).child(hint)),
             )
+            .into_any_element()
     }
 }

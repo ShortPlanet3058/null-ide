@@ -1417,8 +1417,6 @@ fn codex(model: Option<String>, effort: Effort, prompt: &Prompt, on_text: &mut d
 
 /// What a task reports while it works.
 pub enum TaskEvent {
-    /// It's at a file (reading or changing it), relative to the project when it can be.
-    File(String),
     /// What it did, in a few words ("Read src/a.rs", "Changed src/a.rs"): a step to show.
     Step(String),
     /// An ACP agent asks whether it may do something: answered through `session`.
@@ -1537,7 +1535,6 @@ fn acp_task(
                 AcpEvent::Step { title, .. } => on_event(TaskEvent::Step(title)),
                 AcpEvent::Wrote(path) => {
                     on_event(TaskEvent::Step(format!("Wrote {}", relative(&path))));
-                    on_event(TaskEvent::File(relative(&path)));
                 }
                 AcpEvent::Permission { request, title, options } => {
                     on_event(TaskEvent::Asks { session: session.clone(), request, title, options })
@@ -1676,9 +1673,6 @@ pub fn run_task(
                             Some(what) => format!("{doing} {what}"),
                             None => doing.to_string(),
                         }));
-                        if let Some(path) = path {
-                            on_event(TaskEvent::File(relative(path)));
-                        }
                     }
                 }
                 Some("result") => summary = event["result"].as_str().unwrap_or_default().to_string(),
@@ -1692,7 +1686,6 @@ pub fn run_task(
                     for change in item["changes"].as_array().into_iter().flatten() {
                         if let Some(path) = change["path"].as_str() {
                             on_event(TaskEvent::Step(format!("Changed {}", relative(path))));
-                            on_event(TaskEvent::File(relative(path)));
                         }
                     }
                 } else if kind.contains("message")
