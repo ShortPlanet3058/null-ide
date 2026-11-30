@@ -686,6 +686,9 @@ const WAKE_DISTANCE: f32 = 6.;
 const SIDEBAR_WIDTH: f32 = crate::file_tree::TREE_WIDTH;
 /// Search results need more room than file names.
 const SEARCH_SIDEBAR_WIDTH: f32 = 340.;
+/// How narrow and wide the sidebar can be dragged.
+const SIDEBAR_MIN: f32 = 170.;
+const SIDEBAR_MAX: f32 = 640.;
 const SIDEBAR_SLIDE: Duration = Duration::from_millis(260);
 const TERMINAL_HEIGHT: f32 = 300.;
 const TERMINAL_SLIDE: Duration = Duration::from_millis(240);
@@ -798,6 +801,9 @@ struct DraggedDivider;
 /// The terminal's top edge, dragged to make it taller or shorter.
 struct DraggedTerminalEdge;
 
+/// The sidebar's right edge, dragged to make it wider or narrower.
+struct DraggedSidebarEdge;
+
 /// A terminal being named: which one, the field, and the watch on the field losing focus.
 struct TerminalRename {
     terminal: gpui::EntityId,
@@ -890,6 +896,8 @@ pub struct Workspace {
     /// The terminal's height, as dragged (`TERMINAL_HEIGHT` until then); and whether it
     /// takes all the room it can, over the code.
     terminal_height: f32,
+    /// The sidebar's width (in points at 100%), as dragged.
+    sidebar_base: f32,
     terminal_maximized: bool,
     /// The two sides one above the other, rather than side by side.
     stacked: bool,
@@ -1252,6 +1260,7 @@ impl Workspace {
             shown: [None, None],
             split_ratio: 0.5,
             terminal_height: TERMINAL_HEIGHT,
+            sidebar_base: SIDEBAR_WIDTH,
             terminal_maximized: false,
             used: Vec::new(),
             switching: None,
@@ -1471,6 +1480,7 @@ impl Workspace {
             shown_right: right.and_then(|p| tabs.iter().position(|t| t.path == p)),
             split_ratio: self.is_split().then_some(self.split_ratio),
             terminal_height: (self.terminal_height != TERMINAL_HEIGHT).then_some(self.terminal_height),
+            sidebar_width: (self.sidebar_base != SIDEBAR_WIDTH).then_some(self.sidebar_base),
             stacked: self.is_split() && self.stacked,
             tabs,
             expanded: self.tree.read(cx).expanded_folders(),
@@ -1545,6 +1555,9 @@ impl Workspace {
         self.keep_pinned_first();
         if let Some(ratio) = session.split_ratio {
             self.split_ratio = ratio.clamp(0.2, 0.8);
+        }
+        if let Some(width) = session.sidebar_width {
+            self.sidebar_base = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         }
         if let Some(height) = session.terminal_height {
             self.terminal_height = height.max(80.);
@@ -11951,7 +11964,8 @@ impl Render for Workspace {
         }
         let opacity = DIMMED + (1. - DIMMED) * chrome;
         // (In real pixels at the zoom: worked out beside the window's width.)
-        let full_width = ui::zoomed(SIDEBAR_WIDTH + (SEARCH_SIDEBAR_WIDTH - SIDEBAR_WIDTH) * searching, cx);
+        let base = self.sidebar_base;
+        let full_width = ui::zoomed(base + (SEARCH_SIDEBAR_WIDTH.max(base) - base) * searching, cx);
         // Focus mode hides the sidebar without changing the setting.
         let sidebar_width = if self.focus_mode { 0. } else { full_width * sidebar };
         let switch = self.render_sidebar_switch(cx);
@@ -12426,7 +12440,29 @@ impl Render for Workspace {
             .bg(theme.surface)
             .when(sidebar_width > 0.5, |panel| panel.border_r_1().border_color(theme.hairline))
             .opacity(opacity)
-            .child(div().w(gpui::px(full_width)).h_full().flex().flex_col().child(switch).child(sidebar_content));
+            .relative()
+            .child(div().w(gpui::px(full_width)).h_full().flex().flex_col().child(switch).child(sidebar_content))
+            // Its right edge: drag it to make it wider or narrower; a double-click, back.
+            .when(sidebar_width > 0.5 && !sliding, |panel| {
+                panel.child(
+                    div()
+                        .id("sidebar-edge")
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(gpui::px(5.))
+                        .h_full()
+                        .cursor_col_resize()
+                        .on_drag(DraggedSidebarEdge, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                            if event.click_count() == 2 {
+                                this.sidebar_base = SIDEBAR_WIDTH;
+                                this.schedule_session_save(cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+            });
 
         let mut items = status_items.into_iter().map(|item| spaced(&item));
         // (Text, with lines to go to: not a picture, not a preview.)
@@ -13211,26 +13247,39 @@ impl Render for Workspace {
             })
             .children(joining)
             .child(
-                div().flex_1().min_h_0().flex().child(sidebar_panel).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .on_drag_move::<DraggedTerminalEdge>(cx.listener(
-                            |this, event: &DragMoveEvent<DraggedTerminalEdge>, _, cx| {
-                                let height = f32::from(event.bounds.bottom() - event.event.position.y);
-                                // (As the drawing has it: some of the code always shows.)
-                                let most = f32::from(event.bounds.size.height) - 100.;
-                                this.terminal_height = height.clamp(80., most.max(80.));
-                                this.terminal_maximized = false;
-                                this.schedule_session_save(cx);
-                                cx.notify();
-                            },
-                        ))
-                        .child(div().flex_1().min_h_0().child(body))
-                        .children(terminal_panel),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_drag_move::<DraggedSidebarEdge>(cx.listener(
+                        |this, event: &DragMoveEvent<DraggedSidebarEdge>, _, cx| {
+                            let width = f32::from(event.event.position.x - event.bounds.left());
+                            this.sidebar_base = (width / ui::zoomed(1., cx)).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                            this.schedule_session_save(cx);
+                            cx.notify();
+                        },
+                    ))
+                    .child(sidebar_panel)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .on_drag_move::<DraggedTerminalEdge>(cx.listener(
+                                |this, event: &DragMoveEvent<DraggedTerminalEdge>, _, cx| {
+                                    let height = f32::from(event.bounds.bottom() - event.event.position.y);
+                                    // (As the drawing has it: some of the code always shows.)
+                                    let most = f32::from(event.bounds.size.height) - 100.;
+                                    this.terminal_height = height.clamp(80., most.max(80.));
+                                    this.terminal_maximized = false;
+                                    this.schedule_session_save(cx);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(div().flex_1().min_h_0().child(body))
+                            .children(terminal_panel),
+                    ),
             )
             .when(!self.focus_mode, |root| root.child(status))
             // Linux drawing the frame: edges to resize by (the root's positioned for them).
