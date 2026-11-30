@@ -173,6 +173,14 @@ actions!(
         ShowOpenTabs,
         /// The current tab's menu, from the keys.
         ShowTabMenu,
+        /// The Tests panel's Run All and Run Failed, from the keys.
+        RunAllTests,
+        RunFailedTests,
+        /// A merge (rebase, …) under way: the banner's Stop and Commit (Continue).
+        StopJoining,
+        FinishJoining,
+        /// The Debug panel closed (the session stopped).
+        CloseDebugPanel,
         /// In an open menu (a tab's, the text's): the arrows, Return, Esc.
         PopupNext,
         PopupPrevious,
@@ -6004,6 +6012,24 @@ impl Workspace {
         if !self.tabs.is_empty() {
             commands.push((View, "Tab Menu…".into(), Box::new(ShowTabMenu)));
         }
+        if self.active_editor().is_some() && self.branch.is_some() {
+            commands.push((Git, "Review the File's Changes Here".into(), Box::new(crate::editor::ReviewChangesHere)));
+        }
+        if self.tests.as_ref().is_some_and(|t| !t.is_empty()) {
+            commands.push((View, "Run All Tests".into(), Box::new(RunAllTests)));
+            commands.push((View, "Run Failed Tests".into(), Box::new(RunFailedTests)));
+        }
+        if let Some(state) = &self.joining {
+            let finish = if state.kind == git::Joining::Rebase { "Continue the Rebase" } else { "Commit the Merge" };
+            commands.push((Git, "Stop the Merge (or Rebase)".into(), Box::new(StopJoining)));
+            commands.push((Git, finish.into(), Box::new(FinishJoining)));
+        }
+        if self.debug_panel_open {
+            commands.push((Go, "Close the Debug Panel".into(), Box::new(CloseDebugPanel)));
+            if self.debugged_test.is_some() {
+                commands.push((Go, "Debug Again".into(), Box::new(DebugAgain)));
+            }
+        }
         if cx.global::<Settings>().ai.ready() && self.branch.is_some() {
             commands.push((Ai, "Draft the Commit Message".into(), Box::new(DraftCommitMessage)));
             commands.push((Ai, "Review the Changes Before Committing".into(), Box::new(ReviewBeforeCommit)));
@@ -7716,6 +7742,33 @@ impl Workspace {
             if self.test_status.get(&test) == Some(&TestStatus::Running) {
                 self.test_status.remove(&test);
             }
+        }
+    }
+
+    /// What Run All (or Run Failed) runs: its command and the tests, when there are any.
+    fn tests_to_run(&self, failed_only: bool) -> Option<(String, Vec<(PathBuf, String)>)> {
+        let files = self.tests.as_ref()?;
+        let all: Vec<(PathBuf, String)> =
+            files.iter().flat_map(|f| f.tests.iter().map(|t| (f.path.clone(), t.id.clone()))).collect();
+        if !failed_only {
+            return crate::test_at::run_everything(files).map(|command| (command, all));
+        }
+        let failed: Vec<(PathBuf, String)> =
+            all.into_iter().filter(|k| self.test_status.get(k) == Some(&TestStatus::Failed)).collect();
+        let commands: Vec<String> = files
+            .iter()
+            .flat_map(|f| {
+                f.tests.iter().filter(|t| failed.contains(&(f.path.clone(), t.id.clone()))).map(|t| t.command.clone())
+            })
+            .collect();
+        (!commands.is_empty()).then(|| (commands.join("; "), failed))
+    }
+
+    fn run_tests_by_keys(&mut self, failed_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tests_to_run(failed_only) {
+            Some((command, which)) => self.run_tests(command, which, window, cx),
+            None if failed_only => self.show_notice("No test failed the last time it ran.".into(), cx),
+            None => self.show_notice("No tests found to run (open Tests in the sidebar to look).".into(), cx),
         }
     }
 
@@ -13642,6 +13695,24 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_later))
             .on_action(cx.listener(Self::show_open_tabs))
             .on_action(cx.listener(Self::show_tab_menu))
+            .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
+            .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))
+            .on_action(cx.listener(|this, _: &StopJoining, window, cx| {
+                if this.joining.is_some() {
+                    this.stop_joining(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FinishJoining, window, cx| {
+                if this.joining.is_some() {
+                    this.finish_joining(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseDebugPanel, window, cx| {
+                this.debugger.update(cx, |d, cx| d.stop(cx));
+                this.debug_panel_open = false;
+                this.focus_main(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &DraftCommitMessage, window, cx| {
                 this.show_git(window, cx);
                 this.git_view.update(cx, |view, cx| view.draft(cx));

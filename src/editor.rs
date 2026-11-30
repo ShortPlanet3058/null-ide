@@ -127,7 +127,7 @@ use std::time::{Duration, Instant};
 
 actions!(markdown_preview, [ToggleMarkdownPreview]);
 // Shift+F10: the text's menu at the caret, as a right-click opens it under the pointer.
-actions!(editor_menu, [ShowTextMenu]);
+actions!(editor_menu, [ShowTextMenu, ReviewChangesHere]);
 
 actions!(
     file_style,
@@ -4496,6 +4496,17 @@ impl Editor {
         cx.notify();
     }
 
+    /// The file's changes since the last commit, to keep (⇥) or take back (Esc), from the
+    /// caret's line: what a click on a change's mark does.
+    fn review_changes_here(&mut self, _: &ReviewChangesHere, _: &mut Window, cx: &mut Context<Self>) {
+        if self.git_base.is_none() {
+            let at = self.selection.head;
+            return self.show_notice(at, "No changes since the last commit here.".into(), cx);
+        }
+        let line = self.buffer.point(self.selection.head).0;
+        self.review_change_at(line, cx);
+    }
+
     /// The text's menu at the caret (Shift+F10), its first item ready for Return.
     fn show_text_menu_at_caret(&mut self, _: &ShowTextMenu, _: &mut Window, cx: &mut Context<Self>) {
         let at = self.selection.head;
@@ -4902,6 +4913,7 @@ impl Render for Editor {
             .on_action(cx.listener(|this, a: &SaveWithEncoding, _, cx| this.set_encoding(a.encoding, cx)))
             .on_action(cx.listener(Self::toggle_markdown_preview))
             .on_action(cx.listener(Self::show_text_menu_at_caret))
+            .on_action(cx.listener(Self::review_changes_here))
             .on_action(cx.listener(Self::keep_hunk))
             .on_action(cx.listener(Self::undo_hunk))
             .on_action(cx.listener(Self::fold))
