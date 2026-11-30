@@ -77,6 +77,8 @@ pub const ALL: &[Feature] = &[
     feature!("Layout", "Go to the files", "arrows, Enter, F2 there; Esc back", w::ShowFiles),
     feature!("Layout", "Sidebar", "show or hide it", w::ToggleSidebar),
     feature!("Layout", "Reopen a closed tab", "the last one closed", w::ReopenClosedTab),
+    feature!("Layout", "All open tabs", "to pick one, last used first", w::ShowOpenTabs),
+    feature!("Layout", "Move a tab", "one place along, left or right", w::MoveTabLater),
     feature!("Layout", "Pin a tab", "it stays, first", w::TogglePinTab),
     feature!("Layout", "Interface size", "bigger or smaller, all of it", w::ZoomIn),
     // Null itself.

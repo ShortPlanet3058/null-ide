@@ -166,6 +166,11 @@ actions!(
         FocusCode,
         /// The other side's file, with the keys (two sides open).
         FocusOtherSide,
+        /// The tab one place left (or right) on its side.
+        MoveTabEarlier,
+        MoveTabLater,
+        /// Every open tab, last used first, to pick one.
+        ShowOpenTabs,
         ShowOutline,
         ShowChanges,
         ImportVsCodeSettings,
@@ -311,6 +316,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-e", ShowFiles, ctx),
         KeyBinding::new("escape", FocusCode, Some("FileTree")),
         KeyBinding::new("secondary-\\", FocusOtherSide, ctx),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-alt-shift-left" } else { "alt-shift-pageup" },
+            MoveTabEarlier,
+            ctx,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-alt-shift-right" } else { "alt-shift-pagedown" },
+            MoveTabLater,
+            ctx,
+        ),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new("ctrl-shift-`", NewTerminal, ctx),
         KeyBinding::new("ctrl-~", NewTerminal, ctx),
@@ -811,6 +826,31 @@ struct DraggedTerminalEdge;
 /// The sidebar's right edge, dragged to make it wider or narrower.
 struct DraggedSidebarEdge;
 
+/// How long the tabs' highlight takes to slide, and a closed tab to shrink away.
+const TAB_SLIDE: Duration = Duration::from_millis(170);
+
+/// What moves in a row of tabs: its highlight going to the tab shown, tabs closing.
+#[derive(Default)]
+struct TabMotion {
+    /// Each tab's place in the row as last drawn (from the row's start): its editor's id,
+    /// left, width.
+    places: Vec<(gpui::EntityId, f32, f32)>,
+    /// What each child of the row was, in order (a tab's editor, or None), for `places`.
+    kinds: Vec<Option<gpui::EntityId>>,
+    /// The tab the highlight is on, or going to.
+    target: Option<gpui::EntityId>,
+    /// Where it slides from, and since when.
+    slide: Option<(f32, f32, Instant)>,
+    /// Where it was drawn last.
+    drawn: Option<(f32, f32)>,
+    /// Tabs closed, shrinking away: the tab before them in the row, their width, name, since.
+    closing: Vec<(Option<gpui::EntityId>, f32, SharedString, Instant)>,
+}
+
+fn ease(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(4)
+}
+
 /// A terminal being named: which one, the field, and the watch on the field losing focus.
 struct TerminalRename {
     terminal: gpui::EntityId,
@@ -937,6 +977,8 @@ pub struct Workspace {
     session_task: Option<Task<()>>,
     /// The tab strip, scrolled so the current tab is always in view.
     tab_scroll: [gpui::ScrollHandle; 2],
+    /// Each row's highlight and closing tabs (filled in as they're drawn).
+    tab_motion: std::rc::Rc<std::cell::RefCell<[TabMotion; 2]>>,
     /// The window's place on screen, for the session.
     window_state: Option<crate::session::WindowState>,
     reindex_task: Option<Task<()>>,
@@ -1300,6 +1342,7 @@ impl Workspace {
             index_task: None,
             session_task: None,
             tab_scroll: [gpui::ScrollHandle::new(), gpui::ScrollHandle::new()],
+            tab_motion: Default::default(),
             window_state: None,
             reindex_task: None,
             reindex_pending: HashSet::new(),
@@ -4211,7 +4254,8 @@ impl Workspace {
             window.focus(&editor.focus_handle(cx));
         }
         self.refresh_title(window, cx);
-        self.tab_scroll[side].scroll_to_item(position);
+        // (The row's first child is its sliding highlight: the tabs come after it.)
+        self.tab_scroll[side].scroll_to_item(position + 1);
         self.share_open_files(cx);
         self.schedule_session_save(cx);
         self.tree.update(cx, |tree, cx| tree.set_active(path, cx));
@@ -4253,6 +4297,18 @@ impl Workspace {
         // Its other copy, if any, talks to the language server now.
         if let Some(twin) = self.twins_of(&tab.editor, cx).first() {
             twin.update(cx, |twin, cx| twin.lead_lsp(cx));
+        }
+        // It shrinks away where it was (with Smooth motion), its neighbours closing up.
+        if cx.global::<Settings>().smooth_motion {
+            let id = tab.editor.entity_id();
+            let side = tab.side.min(1);
+            let mut all = self.tab_motion.borrow_mut();
+            let m = &mut all[side];
+            if let Some(&(_, _, width)) = m.places.iter().find(|(e, ..)| *e == id) {
+                let before = m.places.iter().take_while(|(e, ..)| *e != id).last().map(|(e, ..)| *e);
+                let name: SharedString = tab.editor.read(cx).file_name().into();
+                m.closing.push((before, width, name, Instant::now()));
+            }
         }
         let was_active = self.active == Some(ix);
         if let Some(a) = self.active.filter(|&a| a > ix) {
@@ -5915,6 +5971,11 @@ impl Workspace {
             commands.push((View, label.into(), Box::new(TogglePinTab)));
         }
         commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
+        if !self.tabs.is_empty() {
+            commands.push((Go, "Open Tabs…".into(), Box::new(ShowOpenTabs)));
+            commands.push((View, "Move Tab Left".into(), Box::new(MoveTabEarlier)));
+            commands.push((View, "Move Tab Right".into(), Box::new(MoveTabLater)));
+        }
         if self.is_split() {
             commands.push((View, "Go to the Other Side".into(), Box::new(FocusOtherSide)));
         }
@@ -5987,7 +6048,21 @@ impl Workspace {
                 std::mem::take(&mut self.pending_commands)
             },
             roots: self.roots.clone(),
-            recent_files: self.recent_files.iter().filter(|p| Some(*p) != active_path.as_ref()).cloned().collect(),
+            recent_files: if kind == PaletteKind::Tabs {
+                // The open tabs, last used first.
+                let mut paths: Vec<PathBuf> = Vec::new();
+                let by_use = self.used.iter().filter_map(|id| self.tabs.iter().find(|t| t.editor.entity_id() == *id));
+                for tab in by_use.chain(self.tabs.iter()) {
+                    if let Some(path) = tab.editor.read(cx).path().map(Path::to_path_buf)
+                        && !paths.contains(&path)
+                    {
+                        paths.push(path);
+                    }
+                }
+                paths
+            } else {
+                self.recent_files.iter().filter(|p| Some(*p) != active_path.as_ref()).cloned().collect()
+            },
             recent_commands: self.recent_commands.clone(),
             line_count: self.active_editor().map(|e| e.read(cx).buffer.len_lines()),
             terminal_open: self.terminal_open.on,
@@ -7171,6 +7246,39 @@ impl Workspace {
         }
         window.focus(&self.tree.focus_handle(cx));
         cx.notify();
+    }
+
+    /// The current tab one place along its side (pinned ones stay first).
+    fn move_tab_by(&mut self, later: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.active else { return };
+        let side = self.tabs[ix].side;
+        let row = self.side_tabs(side);
+        let Some(at) = row.iter().position(|&i| i == ix) else { return };
+        let before = if later {
+            match row.get(at + 2) {
+                Some(&i) => Some(i),
+                None if at + 1 < row.len() => None,
+                None => return,
+            }
+        } else if at == 0 {
+            return;
+        } else {
+            Some(row[at - 1])
+        };
+        let editor = self.tabs[ix].editor.clone();
+        self.drop_tab(&editor, before, side, window, cx);
+    }
+
+    fn move_tab_earlier(&mut self, _: &MoveTabEarlier, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_tab_by(false, window, cx);
+    }
+
+    fn move_tab_later(&mut self, _: &MoveTabLater, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_tab_by(true, window, cx);
+    }
+
+    fn show_open_tabs(&mut self, _: &ShowOpenTabs, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteKind::Tabs, window, cx);
     }
 
     fn focus_code(&mut self, _: &FocusCode, window: &mut Window, cx: &mut Context<Self>) {
@@ -10807,12 +10915,304 @@ impl Workspace {
     }
 
     /// One side's tabs. The one it shows stands out; most of all on the side being worked in.
-    fn render_tabs(&self, side: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabs(&self, side: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let labels = self.tab_labels(cx);
         let split = self.is_split();
-        div()
+        let motion_on = cx.global::<Settings>().smooth_motion;
+        // The highlight: on the tab shown, sliding there from where it was.
+        let shown_id = self.shown_editor(side).map(|e| e.entity_id());
+        let highlight = {
+            let mut all = self.tab_motion.borrow_mut();
+            let m = &mut all[side];
+            let target = shown_id.and_then(|id| m.places.iter().find(|(e, ..)| *e == id).map(|(_, l, w)| (*l, *w)));
+            if m.target != shown_id {
+                m.slide = m.drawn.filter(|_| motion_on && target.is_some()).map(|(l, w)| (l, w, Instant::now()));
+                m.target = shown_id;
+            }
+            let rect = target.map(|(l, w)| match m.slide {
+                Some((from_l, from_w, since)) => {
+                    let t = since.elapsed().as_secs_f32() / TAB_SLIDE.as_secs_f32();
+                    if t >= 1. {
+                        m.slide = None;
+                    } else {
+                        window.request_animation_frame();
+                    }
+                    let k = ease(t);
+                    (from_l + (l - from_l) * k, from_w + (w - from_w) * k)
+                }
+                None => (l, w),
+            });
+            m.drawn = rect;
+            // Closed tabs gone by now go.
+            m.closing.retain(|(.., since)| since.elapsed() < TAB_SLIDE);
+            if !m.closing.is_empty() {
+                window.request_animation_frame();
+            }
+            rect
+        };
+        let resting_side = split && self.active.is_some_and(|a| self.tabs.get(a).is_some_and(|t| t.side != side));
+        let closing = self.tab_motion.borrow()[side].closing.clone();
+        let ghost = |width: f32, name: SharedString, since: Instant| {
+            let t = ease(since.elapsed().as_secs_f32() / TAB_SLIDE.as_secs_f32());
+            div()
+                .flex_none()
+                .h(px(28.))
+                .w(gpui::px(width * (1. - t)))
+                .overflow_hidden()
+                .opacity(1. - t)
+                .flex()
+                .items_center()
+                .pl(px(12.))
+                .whitespace_nowrap()
+                .text_size(px(ui::T_MD))
+                .text_color(theme.muted)
+                .child(name)
+                .into_any_element()
+        };
+        let tabs: Vec<(gpui::EntityId, AnyElement)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.side == side)
+            .map(|(ix, tab)| {
+                let element = {
+                    let editor = tab.editor.read(cx);
+                    let shown = self.shown[side].as_ref() == Some(&tab.editor);
+                    // (Its own background only while the sliding highlight has no place for it yet.)
+                    let lit_by_highlight = shown && highlight.is_some();
+                    // With two sides, the one not being worked in shows its tab a little quieter.
+                    let active = shown && (!split || self.active == Some(ix));
+                    let resting = shown && !active;
+                    let dirty = editor.buffer.is_dirty();
+                    let missing = editor.missing;
+                    let read_only = editor.read_only;
+                    let group = format!("tab-{ix}");
+                    let pinned = tab.pinned;
+                    let passing = tab.passing && cx.global::<Settings>().preview_tabs;
+                    let pin_editor = tab.editor.clone();
+                    // Unsaved: a small dot, which turns into the close button under the pointer.
+                    // Pinned: a pin in its place, which unpins.
+                    let close = div()
+                        .id(("close", ix))
+                        .map(|d| {
+                            if pinned {
+                                d.tooltip(ui::tip("Unpin", None))
+                            } else {
+                                d.tooltip(ui::tip("Close", Some(Box::new(CloseTab))))
+                            }
+                        })
+                        .relative()
+                        .size(px(16.))
+                        .flex_none()
+                        .rounded(px(ui::R_KEY))
+                        .hover(|s| s.bg(ui::hover(&theme)))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(!dirty, |d| d.invisible())
+                                .group_hover(group.clone(), |s| s.invisible())
+                                .child(div().size(px(7.)).rounded_full().bg(theme.muted)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(dirty || (!active && !pinned), |d| d.invisible())
+                                .group_hover(group.clone(), |s| s.visible())
+                                .child(
+                                    svg()
+                                        .path(if pinned { "icons/pin.svg" } else { "icons/x.svg" })
+                                        .size(px(if pinned { 11. } else { 10. }))
+                                        .text_color(theme.muted),
+                                ),
+                        )
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            if pinned {
+                                this.set_pinned(&pin_editor, false, cx);
+                            } else {
+                                this.close_tab_at(ix, window, cx);
+                            }
+                        }));
+                    let (name, folder) = labels[ix].clone();
+                    // Its language's logo, as the files have it: quieter than its name.
+                    let logo = editor.path().and_then(crate::file_icons::for_path).map(|logo| {
+                        svg().path(logo).size(px(11.)).flex_none().text_color(if active || resting {
+                            theme.muted
+                        } else {
+                            theme.faint
+                        })
+                    });
+                    let dragged = DraggedTab { editor: tab.editor.clone(), label: name.clone().into() };
+                    // Its whole path under the pointer (two "mod.rs" told apart without opening).
+                    let path_tip = editor.path().map(|p| {
+                        let root = self.roots.root_for(p);
+                        p.strip_prefix(root).unwrap_or(p).display().to_string()
+                    });
+                    let tab_id = tab.editor.entity_id().as_u64();
+                    let motion = cx.global::<Settings>().smooth_motion;
+                    div()
+                        .id(("tab", ix))
+                        .when_some(path_tip, |t, tip| t.tooltip(ui::tip(tip, None)))
+                        .debug_selector(|| format!("tab {name}"))
+                        .group(group)
+                        // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
+                        .when(!cfg!(target_os = "macos"), |t| {
+                            t.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                                // (Its menu, not also the system's for the title bar.)
+                                .on_mouse_up(MouseButton::Right, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                        })
+                        .on_drag(dragged, |tab, _, _, cx| cx.new(|_| TabGhost { label: tab.label.clone() }))
+                        .drag_over::<DraggedTab>({
+                            let line = theme.caret;
+                            move |style, _, _, _| style.border_l_2().border_color(line)
+                        })
+                        .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                            cx.stop_propagation();
+                            this.drop_tab(&dragged.editor, Some(ix), side, window, cx);
+                        }))
+                        .h(px(28.))
+                        .max_w(px(220.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .pl(px(12.))
+                        .pr(px(6.))
+                        .rounded(px(ui::R_CONTROL))
+                        .text_size(px(ui::T_MD))
+                        .text_color(if active || resting { theme.foreground } else { theme.muted })
+                        .when(active && !lit_by_highlight, |tab| tab.bg(theme.hairline))
+                        .when(resting && !lit_by_highlight, |tab| tab.bg(theme.hairline.opacity(0.45)))
+                        .when(!shown, |tab| tab.hover(|s| s.bg(ui::hover(&theme))))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .children(logo)
+                                // Deleted on disk: struck through, until saved back.
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(missing, |d| d.line_through().text_color(theme.muted))
+                                        // Passing: slanted, until kept.
+                                        .when(passing, |d| d.italic())
+                                        .child(name),
+                                )
+                                // Can't be written (its permissions): a lock, faintly.
+                                .when(read_only, |d| {
+                                    d.child(
+                                        svg().path("icons/lock.svg").size(px(11.)).flex_none().text_color(theme.faint),
+                                    )
+                                })
+                                .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
+                        )
+                        .child(close)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.activate(ix, window, cx);
+                            // A double-click keeps a passing tab.
+                            if event.click_count() >= 2
+                                && let Some(editor) = this.tabs.get(ix).map(|t| t.editor.clone())
+                            {
+                                this.keep_tab(&editor, cx);
+                            }
+                        }))
+                        // Right-click: what can be done with the tab.
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                if let Some(tab) = this.tabs.get(ix) {
+                                    this.tab_menu =
+                                        Some(TabMenu { editor: tab.editor.clone(), position: event.position });
+                                    // The keyboard stays with the editor, not the window behind it.
+                                    window.prevent_default();
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        // Middle-click closes, as in browsers.
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_tab_at(ix, window, cx)),
+                        )
+                        // A new tab comes in with a fade (once: keyed by its file's editor).
+                        .with_animation(
+                            SharedString::from(format!("tab-in-{tab_id}")),
+                            gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                            move |tab, t| if motion { tab.opacity(t) } else { tab },
+                        )
+                };
+                (tab.editor.entity_id(), element.into_any_element())
+            })
+            .collect();
+        // The row: the highlight behind, then the tabs, closing ones where they were.
+        let mut kinds: Vec<Option<gpui::EntityId>> = vec![None];
+        let mut children: Vec<AnyElement> = vec![
+            div()
+                .absolute()
+                .top_0()
+                .left(gpui::px(highlight.map_or(0., |h| h.0)))
+                .w(gpui::px(highlight.map_or(0., |h| h.1)))
+                .h(px(28.))
+                .rounded(px(ui::R_CONTROL))
+                .bg(if resting_side { theme.hairline.opacity(0.45) } else { theme.hairline })
+                .when(highlight.is_none(), |d| d.invisible())
+                .into_any_element(),
+        ];
+        let place_ghosts = |after: Option<gpui::EntityId>, kinds: &mut Vec<_>, children: &mut Vec<AnyElement>| {
+            for (_, width, name, since) in closing.iter().filter(|(a, ..)| *a == after) {
+                kinds.push(None);
+                children.push(ghost(*width, name.clone(), *since));
+            }
+        };
+        place_ghosts(None, &mut kinds, &mut children);
+        for (id, element) in tabs {
+            kinds.push(Some(id));
+            children.push(element);
+            place_ghosts(Some(id), &mut kinds, &mut children);
+        }
+        self.tab_motion.borrow_mut()[side].kinds = kinds;
+        let motion = self.tab_motion.clone();
+        let scroll = self.tab_scroll[side].clone();
+        let overflowing = scroll.max_offset().width > gpui::px(1.);
+        let (at_start, at_end) =
+            (scroll.offset().x >= gpui::px(-1.), scroll.offset().x <= -scroll.max_offset().width + gpui::px(1.));
+        let row = div()
+            // Where each tab was drawn, for the highlight to go to (the next frame).
+            .on_children_prepainted(move |bounds, _, _| {
+                let mut all = motion.borrow_mut();
+                let m = &mut all[side];
+                // (The row's start: its first child in the flow, the highlight aside.)
+                let Some(origin) = bounds.get(1).map(|b| b.left()) else {
+                    m.places.clear();
+                    return;
+                };
+                let places = m
+                    .kinds
+                    .iter()
+                    .zip(bounds.iter())
+                    .filter_map(|(kind, b)| kind.map(|id| (id, f32::from(b.left() - origin), f32::from(b.size.width))))
+                    .collect();
+                m.places = places;
+            })
             .id(("tabs", side))
+            .relative()
             .flex()
             .gap(px(2.))
             .min_w_0()
@@ -10834,183 +11234,72 @@ impl Workspace {
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.drop_tab(&dragged.editor, None, side, window, cx)
             }))
-            .children(self.tabs.iter().enumerate().filter(|(_, t)| t.side == side).map(|(ix, tab)| {
-                let editor = tab.editor.read(cx);
-                let shown = self.shown[side].as_ref() == Some(&tab.editor);
-                // With two sides, the one not being worked in shows its tab a little quieter.
-                let active = shown && (!split || self.active == Some(ix));
-                let resting = shown && !active;
-                let dirty = editor.buffer.is_dirty();
-                let missing = editor.missing;
-                let read_only = editor.read_only;
-                let group = format!("tab-{ix}");
-                let pinned = tab.pinned;
-                let passing = tab.passing && cx.global::<Settings>().preview_tabs;
-                let pin_editor = tab.editor.clone();
-                // Unsaved: a small dot, which turns into the close button under the pointer.
-                // Pinned: a pin in its place, which unpins.
-                let close = div()
-                    .id(("close", ix))
-                    .map(|d| {
-                        if pinned {
-                            d.tooltip(ui::tip("Unpin", None))
-                        } else {
-                            d.tooltip(ui::tip("Close", Some(Box::new(CloseTab))))
-                        }
-                    })
-                    .relative()
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded(px(ui::R_KEY))
-                    .hover(|s| s.bg(ui::hover(&theme)))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(!dirty, |d| d.invisible())
-                            .group_hover(group.clone(), |s| s.invisible())
-                            .child(div().size(px(7.)).rounded_full().bg(theme.muted)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(dirty || (!active && !pinned), |d| d.invisible())
-                            .group_hover(group.clone(), |s| s.visible())
-                            .child(
-                                svg()
-                                    .path(if pinned { "icons/pin.svg" } else { "icons/x.svg" })
-                                    .size(px(if pinned { 11. } else { 10. }))
-                                    .text_color(theme.muted),
-                            ),
-                    )
-                    .active(|s| s.opacity(0.7))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        if pinned {
-                            this.set_pinned(&pin_editor, false, cx);
-                        } else {
-                            this.close_tab_at(ix, window, cx);
-                        }
-                    }));
-                let (name, folder) = labels[ix].clone();
-                // Its language's logo, as the files have it: quieter than its name.
-                let logo = editor.path().and_then(crate::file_icons::for_path).map(|logo| {
-                    svg().path(logo).size(px(11.)).flex_none().text_color(if active || resting {
-                        theme.muted
-                    } else {
-                        theme.faint
-                    })
-                });
-                let dragged = DraggedTab { editor: tab.editor.clone(), label: name.clone().into() };
-                // Its whole path under the pointer (two "mod.rs" told apart without opening).
-                let path_tip = editor.path().map(|p| {
-                    let root = self.roots.root_for(p);
-                    p.strip_prefix(root).unwrap_or(p).display().to_string()
-                });
-                let tab_id = tab.editor.entity_id().as_u64();
-                let motion = cx.global::<Settings>().smooth_motion;
+            .children(children);
+        // Too many to show: faded ends say there's more, and a button lists them all.
+        let fade = |left: bool| {
+            let (from, to) = (theme.surface, theme.surface.opacity(0.));
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(px(24.))
+                .when(left, |d| {
+                    d.left_0().bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(to, 1.),
+                    ))
+                })
+                .when(!left, |d| {
+                    d.right_0().bg(gpui::linear_gradient(
+                        270.,
+                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(to, 1.),
+                    ))
+                })
+        };
+        div()
+            .relative()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(
                 div()
-                    .id(("tab", ix))
-                    .when_some(path_tip, |t, tip| t.tooltip(ui::tip(tip, None)))
-                    .debug_selector(|| format!("tab {name}"))
-                    .group(group)
-                    // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
-                    .when(!cfg!(target_os = "macos"), |t| {
-                        t.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                            // (Its menu, not also the system's for the title bar.)
-                            .on_mouse_up(MouseButton::Right, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                    })
-                    .on_drag(dragged, |tab, _, _, cx| cx.new(|_| TabGhost { label: tab.label.clone() }))
-                    .drag_over::<DraggedTab>({
-                        let line = theme.caret;
-                        move |style, _, _, _| style.border_l_2().border_color(line)
-                    })
-                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
-                        cx.stop_propagation();
-                        this.drop_tab(&dragged.editor, Some(ix), side, window, cx);
-                    }))
-                    .h(px(28.))
-                    .max_w(px(220.))
+                    .relative()
                     .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .rounded(px(ui::R_CONTROL))
-                    .text_size(px(ui::T_MD))
-                    .text_color(if active || resting { theme.foreground } else { theme.muted })
-                    .when(active, |tab| tab.bg(theme.hairline))
-                    .when(resting, |tab| tab.bg(theme.hairline.opacity(0.45)))
-                    .when(!shown, |tab| tab.hover(|s| s.bg(ui::hover(&theme))))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .children(logo)
-                            // Deleted on disk: struck through, until saved back.
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(missing, |d| d.line_through().text_color(theme.muted))
-                                    // Passing: slanted, until kept.
-                                    .when(passing, |d| d.italic())
-                                    .child(name),
-                            )
-                            // Can't be written (its permissions): a lock, faintly.
-                            .when(read_only, |d| {
-                                d.child(svg().path("icons/lock.svg").size(px(11.)).flex_none().text_color(theme.faint))
-                            })
-                            .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
-                    )
-                    .child(close)
-                    .active(|s| s.opacity(0.7))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.activate(ix, window, cx);
-                        // A double-click keeps a passing tab.
-                        if event.click_count() >= 2
-                            && let Some(editor) = this.tabs.get(ix).map(|t| t.editor.clone())
-                        {
-                            this.keep_tab(&editor, cx);
-                        }
-                    }))
-                    // Right-click: what can be done with the tab.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            if let Some(tab) = this.tabs.get(ix) {
-                                this.tab_menu = Some(TabMenu { editor: tab.editor.clone(), position: event.position });
-                                // The keyboard stays with the editor, not the window behind it.
-                                window.prevent_default();
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    // Middle-click closes, as in browsers.
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| this.close_tab_at(ix, window, cx)),
-                    )
-                    // A new tab comes in with a fade (once: keyed by its file's editor).
-                    .with_animation(
-                        SharedString::from(format!("tab-in-{tab_id}")),
-                        gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
-                        move |tab, t| if motion { tab.opacity(t) } else { tab },
-                    )
-            }))
+                    .min_w_0()
+                    .child(row)
+                    .when(overflowing && !at_start, |d| d.child(fade(true)))
+                    .when(overflowing && !at_end, |d| d.child(fade(false))),
+            )
+            .when(overflowing, |d| {
+                d.child(
+                    div()
+                        .id(("all-tabs", side))
+                        .flex_none()
+                        .ml(px(2.))
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(ui::R_KEY))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ui::hover(&theme)))
+                        .tooltip(ui::tip("All open tabs", Some(Box::new(ShowOpenTabs))))
+                        .child(
+                            svg()
+                                .path("icons/chevron-right.svg")
+                                .size(px(11.))
+                                .text_color(theme.muted)
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                    std::f32::consts::FRAC_PI_2,
+                                ))),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_open_tabs(&ShowOpenTabs, window, cx)
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -12180,10 +12469,10 @@ impl Render for Workspace {
         });
         let split = self.is_split();
         let stacked = split && self.stacked;
-        let tabs_left = self.render_tabs(0, cx);
+        let tabs_left = self.render_tabs(0, window, cx);
         // The second side's tabs: in the title bar beside the first's, or over it when below.
-        let tabs_right = (split && !stacked).then(|| self.render_tabs(1, cx));
-        let tabs_below = stacked.then(|| self.render_tabs(1, cx));
+        let tabs_right = (split && !stacked).then(|| self.render_tabs(1, window, cx));
+        let tabs_below = stacked.then(|| self.render_tabs(1, window, cx));
         // While debugging (and after, until closed), the Debug panel takes the terminal's place.
         let debug_panel = (!self.focus_mode).then(|| self.render_debug_panel(cx)).flatten();
         let terminal_panel = match debug_panel {
@@ -13211,6 +13500,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_folder))
             .on_action(cx.listener(Self::show_all_commands))
             .on_action(cx.listener(Self::focus_code))
+            .on_action(cx.listener(Self::move_tab_earlier))
+            .on_action(cx.listener(Self::move_tab_later))
+            .on_action(cx.listener(Self::show_open_tabs))
             .on_action(cx.listener(Self::focus_other_side))
             .on_action(cx.listener(Self::previous_terminal))
             .on_action(cx.listener(Self::close_terminal))

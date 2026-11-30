@@ -76,6 +76,8 @@ pub enum PaletteKind {
     Commands,
     /// Everything Null can do, grouped by what it's for (see `features`).
     Features,
+    /// The open tabs, last used first (their paths in `recent_files`).
+    Tabs,
     /// A path typed, for when the system has no file dialog to show (Linux without a
     /// desktop portal): what's in the folder typed so far, listed.
     Path(PathFor),
@@ -203,6 +205,7 @@ impl PaletteKind {
             PaletteKind::Ex => ":",
             PaletteKind::Commands => "Commands",
             PaletteKind::Features => "Everything Null can do: type to find",
+            PaletteKind::Tabs => "Open tabs",
             PaletteKind::Path(f) if f.files_too() => "A file's path: ~/code/app/main.rs",
             PaletteKind::Path(_) => "A folder's path: ~/code/app",
             PaletteKind::Server => "A server, as for ssh: me@example.com",
@@ -574,7 +577,7 @@ impl Palette {
             .recent_files
             .into_iter()
             .filter(|p| crate::remote::is_remote(p) || p.is_file())
-            .take(MAX_RECENT)
+            .take(if kind == PaletteKind::Tabs { usize::MAX } else { MAX_RECENT })
             .map(|p| FileEntry::new(p, &options.roots))
             .collect();
         let mut palette = Self {
@@ -648,6 +651,15 @@ impl Palette {
             }
             PaletteKind::Commands => self.quick_rows(&query),
             PaletteKind::Features => self.feature_rows(&query),
+            PaletteKind::Tabs => {
+                for i in 0..self.recent_files.len() {
+                    match fuzzy::score(&self.recent_files[i].relative, &query) {
+                        _ if query.is_empty() => self.push(Item::RecentFile(i), Vec::new(), false),
+                        Some((_, highlights)) => self.push(Item::RecentFile(i), highlights, false),
+                        None => {}
+                    }
+                }
+            }
             PaletteKind::Line | PaletteKind::Task | PaletteKind::Ex => {}
             PaletteKind::Locations => self.location_rows(&query),
             PaletteKind::Branch => self.branch_rows(&query),
@@ -1112,6 +1124,7 @@ impl Palette {
             | PaletteKind::Quick
             | PaletteKind::Commands
             | PaletteKind::Features
+            | PaletteKind::Tabs
             | PaletteKind::Locations
             | PaletteKind::Branch
             | PaletteKind::Run
@@ -1615,6 +1628,7 @@ impl Palette {
             PaletteKind::Files if self.title.is_some() => "↵ compare",
             PaletteKind::Files if split_place(&self.query).1.is_some() => "↵ open there",
             PaletteKind::Files => "↵ open",
+            PaletteKind::Tabs => "↵ show",
             // (Notices are copied, not gone to.)
             PaletteKind::Locations if self.locations.first().is_some_and(|l| l.kind == LocationKind::Notice) => {
                 "↵ copy"
