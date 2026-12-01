@@ -159,6 +159,26 @@ body.player { display: grid; place-items: center; height: 100vh; }
 .palette .item.on { background: var(--sel-row); }
 .palette .m { color: var(--caret); }
 .palette .w { margin-left: auto; color: var(--muted); font-size: 16px; }
+.bubble { position: absolute; right: 24px; bottom: 50px; width: 520px; border-radius: 16px; background: var(--raised); border: 1px solid var(--line-2); box-shadow: 0 24px 70px rgba(0,0,0,.6); padding: 14px 18px 16px; font: 400 16px/1.45 var(--ui); transform-origin: 100% 100%; }
+.bubble .b-head { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 15px; }
+.bubble .b-head .star { color: var(--caret); }
+.bubble .b-head .on { background: rgba(255,255,255,.07); color: var(--fg); padding: 4px 10px; border-radius: 7px; }
+.bubble .b-head .grow { flex: 1; }
+.bubble .b-head .faint { color: var(--faint); }
+.bubble .b-about { margin-top: 12px; color: var(--muted); }
+.bubble .b-title { margin-top: 12px; font-weight: 600; color: var(--fg); }
+.bubble .b-step { margin-top: 8px; display: flex; align-items: center; gap: 12px; color: var(--muted); }
+.bubble .b-ok { color: #86d6a2; width: 14px; }
+.bubble .b-dot { color: var(--caret); width: 14px; }
+.bubble .b-cmd { font: 400 15px/1 var(--mono); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
+.bubble .b-cmd b { color: var(--caret); font-weight: 400; margin-right: 6px; }
+.bubble .b-note { color: var(--faint); font-size: 14px; }
+.bubble .b-done { margin-top: 12px; color: var(--fg); }
+.bubble .b-file { margin-top: 6px; display: flex; gap: 12px; color: var(--muted); }
+.bubble .b-file .add { color: #86d6a2; }
+.bubble .b-input { margin-top: 14px; height: 46px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); display: flex; align-items: center; padding: 0 12px; color: var(--fg); }
+.bubble .b-input .ph { color: var(--faint); }
+.bubble .b-keys { margin-top: 6px; color: var(--faint); font-size: 13px; }
 .notice { position: absolute; right: 24px; bottom: 54px; padding: 12px 18px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line-2); font-size: 16px; box-shadow: 0 16px 40px rgba(0,0,0,.5); }
 
 /* ---------- pictures of the app ---------- */
@@ -296,12 +316,16 @@ const CLIPS = {
   run: [B(9), B(10), 0.55, [1.2, 760, 440, 1.28, 760, 470]],
   commit: [B(10), B(11), 0.55, [1.25, 680, 420, 1.33, 660, 420]],
   write: [B(11), B(12) - 0.3, 0.55],
-  ai: [B(14), B(18), 0.85, [1.22, 760, 420, 1.3, 760, 430]],
+  // ⌘I, then a task in the bubble (the task is only here: it isn't in the trailer, after its end).
+  ai: { parts: [[B(14), B(18), 0.85, [1.22, 760, 420, 1.3, 760, 430]], [300, 311.5, 1, [1.08, 800, 440, 1.12, 820, 450]]] },
   themes: [B(18), B(18) + 6 * BEAT, 0.45, [1.17, 760, 420, 1.2, 760, 420]],
 };
-const CLIP = CLIPS[QUERY.get("clip")] || null;
+// A clip is one stretch, or several played one after the other ({ parts: [...] }).
+const CLIP_PARTS = (c => (c ? c.parts || [c] : null))(CLIPS[QUERY.get("clip")]);
+const partLength = p => (p[1] - p[0]) / p[2];
+let CLIP = CLIP_PARTS ? CLIP_PARTS[0] : null;
 const BARE = !!CLIP;
-if (CLIP) window.DURATION = (CLIP[1] - CLIP[0]) / CLIP[2];
+if (CLIP) window.DURATION = CLIP_PARTS.reduce((sum, p) => sum + partLength(p), 0);
 
 // ---------- helpers ----------
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -516,7 +540,7 @@ function windowHTML(s) {
     ? `<div class="light" style="left:22px;background:#fe5f57"></div><div class="light" style="left:46px;background:#febc2e"></div><div class="light" style="left:70px;background:#28c840"></div>`
     : `<div class="menu">≡</div><div class="ctl"><span>${SVG.min}</span><span>${SVG.max}</span><span>${SVG.close}</span></div>`;
   h += `<div class="tabs" style="left:${mac ? 104 : 56}px;opacity:${0.35 + 0.65 * s.bars}">${s.tabs.map(([n, on]) => `<div class="ftab ${on ? "on" : ""}"><span>${n}</span>${on ? '<span class="x">✕</span>' : ""}</div>`).join("")}</div></div>`;
-  h += `<div class="sidebar" style="opacity:${s.bars}"><div class="segments">${["Files", "Tests", "Git"].map(n => `<span class="${(s.sidebar === "git") === (n === "Git") ? "on" : ""}">${n}</span>`).join("")}</div>`;
+  h += `<div class="sidebar" style="opacity:${s.bars}"><div class="segments">${["Files", "Tests", "Git"].map(n => `<span class="${n === (s.sidebar === "git" ? "Git" : "Files") ? "on" : ""}">${n}</span>`).join("")}</div>`;
   if (s.sidebar === "git") {
     const g = s.git;
     h += `<div class="git"><div class="sub"><span class="on">Changes</span><span>History</span><span>Branches</span></div>
@@ -684,6 +708,63 @@ function aiState(t) {
   return s;
 }
 
+// ---------- a task in the bubble: the website's "task" clip only (after the trailer's end) ----------
+const TASK0 = 300, TASK_LEN = 11.5;
+const TASK_TEXT = "Add a test for free shipping";
+const TASK_TYPED = typing(TASK_TEXT, TASK0 + 0.8, 0.055, 11, 0);
+const TEST_FILE = ["use shop::{Cart, Cents, Item, FREE_SHIPPING};", "", "#[test]", "fn shipping_is_free_above_the_threshold() {", "    let mut cart = Cart::default();", "    cart.add(Item::new(\"book\", FREE_SHIPPING));", "    assert_eq!(cart.shipping(), Cents(0));", "}"];
+// [shown at, done at, what, a command?] in seconds into the scene.
+const TASK_STEPS = [[3.0, 3.6, "Looked through the files"], [3.6, 4.3, "Read src/cart.rs"], [4.3, 5.2, "Wrote tests/cart.rs"], [5.2, 6.7, "cargo test", true]];
+
+function bubbleHTML(t) {
+  const u = t - TASK0, o = out3(prog(u, 0.1, 0.5)), started = u >= 2.7;
+  let body;
+  if (!started) {
+    body = `<div class="b-about">A job for AI: it changes the project's files, runs what it needs in its sandbox, and asks before anything more.</div>`;
+  } else {
+    body = `<div class="b-title">${TASK_TEXT}</div>`;
+    for (const [at, done, text, cmd] of TASK_STEPS) {
+      if (u < at) break;
+      const ok = u >= done;
+      const icon = ok ? '<span class="b-ok">✓</span>' : `<span class="b-dot" style="opacity:${(0.4 + 0.6 * Math.abs(Math.sin(u * 5))).toFixed(2)}">●</span>`;
+      body += cmd
+        ? `<div class="b-step">${icon}<span class="b-cmd"><b>$</b>${text}</span>${ok ? '<span class="b-note">3 passed</span>' : ""}</div>`
+        : `<div class="b-step">${icon}<span>${text}</span></div>`;
+    }
+    if (u >= 6.9) body += `<div class="b-done">Done: 1 file changed.</div><div class="b-file"><span>tests/cart.rs</span><span class="add">+8</span></div>`;
+  }
+  const typed = TASK_TYPED.shown(t);
+  const input = started
+    ? '<span class="ph">Describe a job for AI</span>'
+    : typed
+      ? esc(typed) + `<span style="display:inline-block;width:2px;height:20px;background:var(--caret);margin-left:2px;opacity:${blink(t, TASK_TYPED.last(t), 0.4)}"></span>`
+      : '<span class="ph">Describe a job for AI</span>';
+  const head = '<div class="b-head"><span class="star">✦</span><span>Ask</span><span class="on">Task</span><span class="grow"></span><span class="faint">Claude Code</span><span class="faint">esc</span></div>';
+  return `<div class="bubble" style="opacity:${o.toFixed(3)};transform:translateY(${((1 - o) * 18).toFixed(1)}px) scale(${(0.96 + 0.04 * o).toFixed(3)})">${head}${body}<div class="b-input">${input}</div><div class="b-keys">↵ start · ⇧↵ new line</div></div>`;
+}
+
+function taskState(t) {
+  const u = t - TASK0;
+  let s;
+  if (u < 7.6) {
+    s = stillState();
+    s.caretOn = false;
+  } else {
+    // Its change, in the file: line by line, to keep (⇥) or undo.
+    s = baseState();
+    const open = out3(prog(u, 7.6, 8.1)), kept = inOut(prog(u, 10.0, 10.4));
+    s.tabs = [["cart.rs", false], ["cart.rs", true]];
+    s.active = "test";
+    s.status = { crumbs: "tests/cart.rs" };
+    s.rows = TEST_FILE.map((text, i) => ({ text, n: i + 1, cls: kept > 0.5 ? "" : "add", fadeBg: 1 - kept, h: open, caret: i === 3 }));
+    s.rows.push({ hint: true, h: open * (1 - kept) * 1.3 });
+    s.caretCol = 3;
+    s.caretBlink = blink(t, TASK0 + 10.4, 0.6);
+  }
+  s.overlay = bubbleHTML(t);
+  return s;
+}
+
 /** The finished code, still: for themes, other systems, the tiles. */
 function stillState(extra = {}) {
   const s = baseState();
@@ -725,12 +806,13 @@ function camera(t) {
 function bump(t, at) { const p = prog(t, at, at + 0.28); return p <= 0 || p >= 1 ? 1 : 1.035 - 0.035 * out3(p); }
 
 function renderStory(t) {
-  const inStory = (t >= B(6) - 0.05 && t < B(11)) || (t >= B(14) && t < B(19.5));
+  const inStory = (t >= B(6) - 0.05 && t < B(11)) || (t >= B(14) && t < B(19.5)) || t >= TASK0;
   const enter = out3(prog(t, B(6) - 0.05, B(6) + 0.35));
   if (!show("story", inStory ? (t < B(7) ? enter : 1) : 0)) return;
   const w = $("window");
   let state, theme = "Null";
-  if (t < B(11)) state = storyState(t);
+  if (t >= TASK0) state = taskState(t);
+  else if (t < B(11)) state = storyState(t);
   else if (t < B(18)) state = aiState(t);
   else {
     // The themes, one a beat.
@@ -957,7 +1039,7 @@ function renderWords(t) {
   show("keys", ko * (t >= B(14) && t < B(18) ? 0 : 1), `scale(${ks})`);
   // AI's providers, under its title.
   if (show("chips", chipsShown(t))) {
-    const list = [["Claude Code", "your plan"], ["Codex", "your plan"], ["Claude API"], ["OpenAI"], ["Gemini"], ["Mistral"], ["Groq"], ["OpenRouter"], ["NVIDIA"], ["Ollama", "on your computer"]];
+    const list = [["Claude Code", "your plan"], ["Codex", "your plan"], ["Antigravity", "your plan"], ["Claude API"], ["OpenAI"], ["Gemini"], ["Mistral"], ["Groq"], ["OpenRouter"], ["NVIDIA"], ["Ollama", "on your computer"]];
     setHTML("chips", list.map(([n, w2], i) => `<span style="opacity:${out3(prog(t, B(15) + i * 0.12, B(15) + 0.25 + i * 0.12)).toFixed(2)}">${n}${w2 ? `<i>${w2}</i>` : ""}</span>`).join(""));
   }
 }
@@ -966,6 +1048,16 @@ const chipsShown = t => fade(t, B(15), B(15) + 0.2, B(18) - 0.15, B(18));
 
 let measured = false;
 window.render = function (clipTime) {
+  if (CLIP_PARTS) {
+    // Which part this moment is in, and how far into it.
+    let rest = clipTime;
+    CLIP = CLIP_PARTS[CLIP_PARTS.length - 1];
+    for (const p of CLIP_PARTS) {
+      if (rest < partLength(p)) { CLIP = p; break; }
+      rest -= partLength(p);
+    }
+    clipTime = Math.min(rest, partLength(CLIP));
+  }
   const t = CLIP ? CLIP[0] + clipTime * CLIP[2] : CUT ? cutTime(clipTime) : clipTime;
   if (!measured) {
     const c = document.createElement("canvas").getContext("2d");
