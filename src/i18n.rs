@@ -28,10 +28,28 @@ pub fn t(text: impl Into<SharedString>) -> SharedString {
 
 /// `template` translated, then each `{name}` in it replaced by its part.
 pub fn t_with(template: &str, parts: &[(&str, &str)]) -> String {
-    let mut text = t(template.to_string()).to_string();
-    for (name, part) in parts {
-        text = text.replace(&format!("{{{name}}}"), part);
+    let template = t(template.to_string());
+    // One pass over the template: a part holding `{x}` itself is left as it is.
+    let mut text = String::with_capacity(template.len());
+    let mut rest = template.as_ref();
+    while let Some(open) = rest.find('{') {
+        text.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after
+            .find('}')
+            .and_then(|close| parts.iter().find(|(name, _)| *name == &after[..close]).map(|(_, part)| (close, part)))
+        {
+            Some((close, part)) => {
+                text.push_str(part);
+                rest = &after[close + 1..];
+            }
+            None => {
+                text.push('{');
+                rest = after;
+            }
+        }
     }
+    text.push_str(rest);
     text
 }
 
@@ -109,6 +127,9 @@ mod tests {
         assert_eq!(t("Zorb").as_ref(), "Zorbe");
         assert_eq!(t("Not there").as_ref(), "Not there");
         assert_eq!(t_with("Got {n} zorbs.", &[("n", "3")]), "3 zorbs reçus.");
+        // A part with braces in it stays as it is; braces naming nothing too.
+        assert_eq!(t_with("Saved {0} as {1}", &[("0", "{1}.txt"), ("1", "UTF-8")]), "Saved {1}.txt as UTF-8");
+        assert_eq!(t_with("Set {x} {0}", &[("0", "a")]), "Set {x} a");
         use_table_for_test(None);
         assert_eq!(t("Zorb").as_ref(), "Zorb");
     }

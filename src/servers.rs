@@ -501,31 +501,44 @@ fn is_rustup_stub(server: &Server, path: &Path) -> bool {
 
 /// Whether Null can install the server here, or what the person needs to do instead.
 pub fn can_install(server: &Server) -> Result<(), String> {
-    let no_build = || format!("There's no build of {} for this computer.", server.name);
+    let no_build = || crate::i18n::t_with("There's no build of {0} for this computer.", &[("0", server.name)]);
     match server.install {
         Install::Npm(_) if crate::tools::find("npm").is_none() && !crate::node_runtime::available() => {
-            Err(format!("{} needs Node.js to install. Get it from nodejs.org, then try again.", server.name))
+            Err(crate::i18n::t_with(
+                "{0} needs Node.js to install. Get it from nodejs.org, then try again.",
+                &[("0", server.name)],
+            ))
         }
-        Install::Go(_) if crate::tools::find("go").is_none() => {
-            Err(format!("{} needs Go to install. Get it from go.dev, then try again.", server.name))
-        }
+        Install::Go(_) if crate::tools::find("go").is_none() => Err(crate::i18n::t_with(
+            "{0} needs Go to install. Get it from go.dev, then try again.",
+            &[("0", server.name)],
+        )),
         Install::RustupElse(_, download) | Install::Download(download)
             if crate::tools::find("rustup").is_none() && crate::download::for_here(download.assets).is_none() =>
         {
             Err(no_build())
         }
-        Install::Xcode | Install::XcodeElse(_) if cfg!(target_os = "macos") => {
-            Err(format!("{} comes with Xcode's command line tools: run “xcode-select --install”.", server.name))
+        Install::Xcode | Install::XcodeElse(_) if cfg!(target_os = "macos") => Err(crate::i18n::t_with(
+            "{0} comes with Xcode's command line tools: run “xcode-select --install”.",
+            &[("0", server.name)],
+        )),
+        Install::Xcode => {
+            Err(crate::i18n::t_with("Install {0} with your system's package manager.", &[("0", server.name)]))
         }
-        Install::Xcode => Err(format!("Install {} with your system's package manager.", server.name)),
         Install::XcodeElse(download) if crate::download::for_here(download.assets).is_none() => {
-            Err(format!("Install {} with your system's package manager.", server.name))
+            Err(crate::i18n::t_with("Install {0} with your system's package manager.", &[("0", server.name)]))
         }
-        Install::Dotnet(_) if crate::tools::find("dotnet").is_none() => {
-            Err(format!("{} needs the .NET SDK to install. Get it from dot.net, then try again.", server.name))
+        Install::Dotnet(_) if crate::tools::find("dotnet").is_none() => Err(crate::i18n::t_with(
+            "{0} needs the .NET SDK to install. Get it from dot.net, then try again.",
+            &[("0", server.name)],
+        )),
+        Install::Sdk { name, from } => Err(crate::i18n::t_with(
+            "{0} comes with {name}: install it from {from}.",
+            &[("0", server.label), ("name", name), ("from", from)],
+        )),
+        Install::Yours(how) => {
+            Err(crate::i18n::t_with("{0} is yours to install: {how}", &[("0", server.name), ("how", how)]))
         }
-        Install::Sdk { name, from } => Err(format!("{} comes with {name}: install it from {from}.", server.label)),
-        Install::Yours(how) => Err(format!("{} is yours to install: {how}", server.name)),
         _ => Ok(()),
     }
 }
@@ -550,25 +563,37 @@ pub fn install(server: &Server) -> Result<(), String> {
     }
     can_install(server)?;
     let dir = crate::tools::data_dir().ok_or("There's no folder to install into.")?.join("servers");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        crate::i18n::t_with("Couldn't create {0}: {e}", &[("0", &(dir.display()).to_string()), ("e", &e.to_string())])
+    })?;
     let run = |program: &Path, args: &[&str], env: &[(&str, &Path)]| -> Result<(), String> {
         let mut command = crate::tools::command(program);
         command.args(args).current_dir(&dir).env("PATH", crate::tools::search_path());
         for (key, value) in env {
             command.env(key, value);
         }
-        let output = command.output().map_err(|e| format!("Couldn't run {}: {e}", program.display()))?;
+        let output = command.output().map_err(|e| {
+            crate::i18n::t_with(
+                "Couldn't run {0}: {e}",
+                &[("0", &(program.display()).to_string()), ("e", &e.to_string())],
+            )
+        })?;
         if output.status.success() {
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).rev().take(3).collect();
-        Err(format!("Installing {} failed: {}", server.name, detail.into_iter().rev().collect::<Vec<_>>().join(" ")))
+        Err(crate::i18n::t_with(
+            "Installing {0} failed: {1}",
+            &[("0", server.name), ("1", &(detail.into_iter().rev().collect::<Vec<_>>().join(" ")).to_string())],
+        ))
     };
-    let tool = |name: &str| crate::tools::find(name).ok_or_else(|| format!("“{name}” isn't installed."));
+    let tool = |name: &str| {
+        crate::tools::find(name).ok_or_else(|| crate::i18n::t_with("“{name}” isn't installed.", &[("name", name)]))
+    };
     let fetch = |download: &Download| -> Result<(), String> {
         let asset = crate::download::for_here(download.assets)
-            .ok_or_else(|| format!("There's no build of {} for this computer.", server.name))?;
+            .ok_or_else(|| crate::i18n::t_with("There's no build of {0} for this computer.", &[("0", server.name)]))?;
         let program = downloaded(server, download).ok_or("There's no folder to install into.")?;
         let folder = dir.join(server.name).join(download.version);
         let name = crate::download::exe(download.program.rsplit('/').next().unwrap_or(download.program));
@@ -579,7 +604,10 @@ pub fn install(server: &Server) -> Result<(), String> {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
-        program.is_file().then_some(()).ok_or_else(|| format!("{} was downloaded but can't be found.", server.name))
+        program
+            .is_file()
+            .then_some(())
+            .ok_or_else(|| crate::i18n::t_with("{0} was downloaded but can't be found.", &[("0", server.name)]))
     };
     match server.install {
         Install::Npm(packages) => {
@@ -607,7 +635,9 @@ pub fn install(server: &Server) -> Result<(), String> {
             Err(can_install(server).err().unwrap_or_default())
         }
     }?;
-    find(server).map(|_| ()).ok_or_else(|| format!("{} was installed but can't be found.", server.name))
+    find(server)
+        .map(|_| ())
+        .ok_or_else(|| crate::i18n::t_with("{0} was installed but can't be found.", &[("0", server.name)]))
 }
 
 /// A Linux system a folder is on, reached through a program: a WSL distribution, or a
@@ -658,14 +688,21 @@ pub fn can_install_for(server: &Server, root: &Path) -> Result<(), String> {
         Linux::Server(_) => "on the server",
     };
     match server.install {
-        Install::Xcode | Install::XcodeElse(_) => {
-            Err(format!("Install {} {place} with its packages: sudo apt install {}", server.name, server.program))
+        Install::Xcode | Install::XcodeElse(_) => Err(crate::i18n::t_with(
+            "Install {0} {place} with its packages: sudo apt install {1}",
+            &[("0", server.name), ("place", place), ("1", server.program)],
+        )),
+        Install::Sdk { name, from } => Err(crate::i18n::t_with(
+            "{0} comes with {name}: install it {place}, from {from}.",
+            &[("0", server.label), ("name", name), ("place", place), ("from", from)],
+        )),
+        Install::Yours(how) => Err(crate::i18n::t_with(
+            "{0} is yours to install {place}: {how}",
+            &[("0", server.name), ("place", place), ("how", how)],
+        )),
+        Install::Download(d) if linux_asset(d).is_none() => {
+            Err(crate::i18n::t_with("There's no Linux build of {0}.", &[("0", server.name)]))
         }
-        Install::Sdk { name, from } => {
-            Err(format!("{} comes with {name}: install it {place}, from {from}.", server.label))
-        }
-        Install::Yours(how) => Err(format!("{} is yours to install {place}: {how}", server.name)),
-        Install::Download(d) if linux_asset(d).is_none() => Err(format!("There's no Linux build of {}.", server.name)),
         _ => Ok(()),
     }
 }
@@ -683,27 +720,28 @@ pub fn install_for(server: &Server, root: &Path) -> Result<(), String> {
         && matches!(server.install, Install::Npm(_))
         && crate::wsl::is_wsl1(distro)
     {
-        return Err(format!(
-            "{} runs on Node.js, which doesn't run on WSL 1. Move {distro} to WSL 2: wsl --set-version {distro} 2",
-            server.name
+        return Err(crate::i18n::t_with(
+            "{0} runs on Node.js, which doesn't run on WSL 1. Move {distro} to WSL 2: wsl --set-version {distro} 2",
+            &[("0", server.name), ("distro", &distro.to_string())],
         ));
     }
     let script = install_script(server)?;
-    let output =
-        linux.command("sh", &["-c", &script]).output().map_err(|e| format!("Couldn't reach {}: {e}", linux.name()))?;
+    let output = linux
+        .command("sh", &["-c", &script])
+        .output()
+        .map_err(|e| crate::i18n::t_with("Couldn't reach {0}: {e}", &[("0", (linux.name())), ("e", &e.to_string())]))?;
     forget_found(&linux, server.program);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).rev().take(3).collect();
-        return Err(format!(
-            "Installing {} failed: {}",
-            server.name,
-            detail.into_iter().rev().collect::<Vec<_>>().join(" ")
+        return Err(crate::i18n::t_with(
+            "Installing {0} failed: {1}",
+            &[("0", server.name), ("1", &(detail.into_iter().rev().collect::<Vec<_>>().join(" ")).to_string())],
         ));
     }
     find_in_linux(&linux, server)
         .map(|_| ())
-        .ok_or_else(|| format!("{} was installed but can't be found.", server.name))
+        .ok_or_else(|| crate::i18n::t_with("{0} was installed but can't be found.", &[("0", server.name)]))
 }
 
 /// The Linux build of a download, for WSL (as Windows is: Arm or x64) or a server (taken as
@@ -750,14 +788,17 @@ fn install_script(server: &Server) -> Result<String, String> {
             )
         }
         Install::Download(download) | Install::RustupElse(_, download) => {
-            let asset = linux_asset(download).ok_or_else(|| format!("There's no Linux build of {}.", server.name))?;
+            let asset = linux_asset(download)
+                .ok_or_else(|| crate::i18n::t_with("There's no Linux build of {0}.", &[("0", server.name)]))?;
             let folder = format!("\"$N/servers/{}/{}\"", server.name, download.version);
             let program = download.program.rsplit('/').next().unwrap_or(download.program);
             let unpack = match asset.packed {
                 Packed::Plain => format!("cp \"$t\" {folder}/{program}; chmod +x {folder}/{program}"),
                 Packed::Gz => format!("gunzip -c \"$t\" > {folder}/{program}; chmod +x {folder}/{program}"),
                 Packed::TarGz => format!("untar \"$t\" {folder} 0"),
-                Packed::Zip => return Err(format!("There's no Linux build of {}.", server.name)),
+                Packed::Zip => {
+                    return Err(crate::i18n::t_with("There's no Linux build of {0}.", &[("0", server.name)]));
+                }
             };
             let rustup = match server.install {
                 Install::RustupElse(component, _) => {
@@ -775,7 +816,10 @@ fn install_script(server: &Server) -> Result<String, String> {
             format!("set -e; {home}dotnet tool install {package} --tool-path \"$N/servers/dotnet\"")
         }
         Install::Xcode | Install::XcodeElse(_) | Install::Sdk { .. } | Install::Yours(_) => {
-            return Err(format!("{} is installed inside WSL with its own packages.", server.name));
+            return Err(crate::i18n::t_with(
+                "{0} is installed inside WSL with its own packages.",
+                &[("0", server.name)],
+            ));
         }
     })
 }

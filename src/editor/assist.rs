@@ -373,7 +373,10 @@ impl Editor {
     fn say_hidden_left_out(&mut self, cx: &mut Context<Self>) {
         let hidden = super::invisible::without_hidden(&self.buffer.to_string()).1;
         if hidden > 0 {
-            let message = format!("Hidden text in this file ({hidden} characters) is left out of what the AI reads.");
+            let message = crate::i18n::t_with(
+                "Hidden text in this file ({hidden} characters) is left out of what the AI reads.",
+                &[("hidden", &hidden.to_string())],
+            );
             self.show_notice(self.selection.head, message, cx);
         }
     }
@@ -1105,7 +1108,10 @@ impl Editor {
                                 .child(mode_chip("ai-change", "Change", !asking, cx))
                                 .child(mode_chip("ai-ask", "Ask", asking, cx)),
                         )
-                        .child(ui::key_words(&format!("{switch_keys} switch")))
+                        .child(ui::key_words(&crate::i18n::t_with(
+                            "{switch_keys} switch",
+                            &[("switch_keys", &switch_keys.to_string())],
+                        )))
                         .children(sends.map(|sends| div().min_w_0().truncate().child(sends)))
                         .child(div().flex_1())
                         .child(
@@ -1234,7 +1240,7 @@ impl Editor {
                                 d.child(if *more == 1 {
                                     "1 more change".to_string()
                                 } else {
-                                    format!("{more} more changes")
+                                    crate::i18n::t_with("{more} more changes", &[("more", &more.to_string())])
                                 })
                             })
                             .into_any_element(),

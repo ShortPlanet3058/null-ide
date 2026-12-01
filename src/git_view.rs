@@ -648,7 +648,10 @@ impl GitView {
         if let Some(file) = self.files.iter().find(|f| f.status == FileStatus::Conflicted) {
             let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             cx.emit(GitViewEvent::Committed(
-                Err(format!("{name} still has conflicts: resolve them first.")),
+                Err(crate::i18n::t_with(
+                    "{name} still has conflicts: resolve them first.",
+                    &[("name", &name.to_string())],
+                )),
                 Vec::new(),
             ));
             return;
@@ -678,14 +681,19 @@ impl GitView {
                     let mut texts = Vec::new();
                     for (path, chosen) in partly {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let (current, encoding) =
-                            crate::encoding::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+                        let (current, encoding) = crate::encoding::read(&path).map_err(|e| {
+                            crate::i18n::t_with(
+                                "Couldn't read {name}: {e}",
+                                &[("name", &name.to_string()), ("e", &e.to_string())],
+                            )
+                        })?;
                         let base = git::committed_text(&path, encoding).unwrap_or_default();
                         let hunks: Vec<Range<usize>> =
                             git::diff(&base, &current).into_iter().map(|h| h.lines).collect();
                         if hunks.len() != chosen.len() || hunks.iter().zip(&chosen).any(|(h, (lines, _))| h != lines) {
-                            return Err(format!(
-                                "{name} changed since its changes were listed: look at them again, then commit."
+                            return Err(crate::i18n::t_with(
+                                "{name} changed since its changes were listed: look at them again, then commit.",
+                                &[("name", &name.to_string())],
                             ));
                         }
                         let keep: Vec<bool> = chosen.iter().map(|(_, kept)| *kept).collect();
@@ -1198,9 +1206,12 @@ impl GitView {
         let commit_label = if self.committing {
             "Committing…".to_string()
         } else if kept == 1 {
-            format!("Commit 1 file {}", ui::keys(&CommitChanges, "⌘↵", cx))
+            crate::i18n::t_with("Commit 1 file {0}", &[("0", &(ui::keys(&CommitChanges, "⌘↵", cx)).to_string())])
         } else {
-            format!("Commit {kept} files {}", ui::keys(&CommitChanges, "⌘↵", cx))
+            crate::i18n::t_with(
+                "Commit {kept} files {0}",
+                &[("kept", &kept.to_string()), ("0", &(ui::keys(&CommitChanges, "⌘↵", cx)).to_string())],
+            )
         };
         ui::card(&theme)
             .key_context("GitMessage")
@@ -1340,11 +1351,14 @@ impl GitView {
         let parts = (many && unfolded).then(|| {
             div().flex().flex_col().pl(px(34.)).children(file.parts.iter().enumerate().map(|(p, part)| {
                 let lines = if part.lines.is_empty() {
-                    format!("At line {}", part.lines.start + 1)
+                    crate::i18n::t_with("At line {0}", &[("0", &(part.lines.start + 1).to_string())])
                 } else if part.lines.len() == 1 {
-                    format!("Line {}", part.lines.start + 1)
+                    crate::i18n::t_with("Line {0}", &[("0", &(part.lines.start + 1).to_string())])
                 } else {
-                    format!("Lines {}–{}", part.lines.start + 1, part.lines.end)
+                    crate::i18n::t_with(
+                        "Lines {0}–{1}",
+                        &[("0", &(part.lines.start + 1).to_string()), ("1", &part.lines.end.to_string())],
+                    )
                 };
                 div()
                     .id(gpui::SharedString::from(format!("git-part-{ix}-{p}")))

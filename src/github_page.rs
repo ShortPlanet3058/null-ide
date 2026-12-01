@@ -262,7 +262,9 @@ impl GitHubPage {
             .unwrap_or_default();
         self.replying = Some(id);
         self.focus_next = Some(true);
-        self.composer.update(cx, |input, _| input.set_placeholder(format!("Reply to {who}…")));
+        self.composer.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::t_with("Reply to {who}…", &[("who", &who.to_string())]))
+        });
         cx.notify();
     }
 
@@ -296,7 +298,10 @@ impl GitHubPage {
                         }
                         this.load(cx);
                     }
-                    Err(error) => cx.emit(GitHubPageEvent::Said(format!("Couldn't send it: {error}"))),
+                    Err(error) => cx.emit(GitHubPageEvent::Said(crate::i18n::t_with(
+                        "Couldn't send it: {error}",
+                        &[("error", &error.to_string())],
+                    ))),
                 }
                 cx.notify();
             })
@@ -352,7 +357,10 @@ impl GitHubPage {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Info,
-            &format!("Merge #{number} ({head} into {base})?"),
+            &crate::i18n::t_with(
+                "Merge #{number} ({head} into {base})?",
+                &[("number", &number.to_string()), ("head", &head.to_string()), ("base", &base.to_string())],
+            ),
             Some("On GitHub: as a merge commit, its commits squashed into one, or its commits rebased onto the base."),
             &["Merge Commit", "Squash", "Rebase", "Cancel"],
             cx,
@@ -365,7 +373,11 @@ impl GitHubPage {
                 _ => return,
             };
             this.update(cx, |this, cx| {
-                this.act(format!("Merged #{number}."), move |root, n| github::merge(root, n, how), cx)
+                this.act(
+                    crate::i18n::t_with("Merged #{number}.", &[("number", &number.to_string())]),
+                    move |root, n| github::merge(root, n, how),
+                    cx,
+                )
             })
             .ok();
         })
@@ -465,7 +477,9 @@ impl Render for GitHubPage {
             ui::icon_button_for("close-github", "icons/x.svg", "Close", Some(Box::new(CloseGitHubPage)), &theme)
                 .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitHubPageEvent::Close)));
         let Some(detail) = &self.detail else {
-            let said = self.error.clone().unwrap_or_else(|| format!("Reading #{} from GitHub…", self.number));
+            let said = self.error.clone().unwrap_or_else(|| {
+                crate::i18n::t_with("Reading #{0} from GitHub…", &[("0", &self.number.to_string())])
+            });
             return page.child(
                 div()
                     .flex()
@@ -486,9 +500,13 @@ impl Render for GitHubPage {
             Detail::Pull(p) => {
                 meta.push(div().code_font(cx).child(format!("{} → {}", p.pull.head, p.pull.base)).into_any_element());
                 let (checks, colour) = match p.pull.checks {
-                    Checks::Passed(n) => (format!("{n} checks passed"), theme.git_added),
+                    Checks::Passed(n) => {
+                        (crate::i18n::t_with("{n} checks passed", &[("n", &n.to_string())]), theme.git_added)
+                    }
                     Checks::Running => ("Checks running".to_string(), theme.muted),
-                    Checks::Failed(n) => (format!("{n} checks failed"), theme.git_deleted),
+                    Checks::Failed(n) => {
+                        (crate::i18n::t_with("{n} checks failed", &[("n", &n.to_string())]), theme.git_deleted)
+                    }
                     Checks::None => (String::new(), theme.muted),
                 };
                 if !checks.is_empty() {
@@ -652,7 +670,11 @@ impl Render for GitHubPage {
                             &theme,
                             cx.listener(|this, _: &(), _, cx| {
                                 let n = this.number;
-                                this.act(format!("Approved #{n}."), github::approve, cx)
+                                this.act(
+                                    crate::i18n::t_with("Approved #{n}.", &[("n", &n.to_string())]),
+                                    github::approve,
+                                    cx,
+                                )
                             }),
                         ))
                     })
@@ -661,7 +683,11 @@ impl Render for GitHubPage {
                             &theme,
                             cx.listener(|this, _: &(), _, cx| {
                                 let n = this.number;
-                                this.act(format!("Checked out #{n}'s branch."), github::check_out, cx)
+                                this.act(
+                                    crate::i18n::t_with("Checked out #{n}'s branch.", &[("n", &n.to_string())]),
+                                    github::check_out,
+                                    cx,
+                                )
                             }),
                         ))
                     })
@@ -696,7 +722,7 @@ impl Render for GitHubPage {
                         if this.sending {
                             "Sending…".to_string()
                         } else {
-                            format!("Send {}", ui::keys(&SendComment, "⌘↵", cx))
+                            crate::i18n::t_with("Send {0}", &[("0", &(ui::keys(&SendComment, "⌘↵", cx)).to_string())])
                         },
                         ready,
                         &theme,

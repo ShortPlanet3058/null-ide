@@ -45,7 +45,12 @@ impl GitView {
             this.update(cx, |this, cx| {
                 this.repository = Some(branch.is_some());
                 if let Some(branch) = &branch {
-                    this.branch_name.update(cx, |input, _| input.set_placeholder(format!("New branch from {branch}…")));
+                    this.branch_name.update(cx, |input, _| {
+                        input.set_placeholder(crate::i18n::t_with(
+                            "New branch from {branch}…",
+                            &[("branch", &branch.to_string())],
+                        ))
+                    });
                 }
                 this.branch = branch;
                 this.branches = read;
@@ -93,7 +98,10 @@ impl GitView {
             let result = result.await;
             let renamed = result.is_ok();
             let said = match result {
-                Ok(()) => format!("Renamed {old} to {new}."),
+                Ok(()) => crate::i18n::t_with(
+                    "Renamed {old} to {new}.",
+                    &[("old", &old.to_string()), ("new", &new.to_string())],
+                ),
                 Err(error) => error,
             };
             this.update(cx, |this, cx| {
@@ -120,7 +128,7 @@ impl GitView {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Delete the branch {name}?"),
+            &crate::i18n::t_with("Delete the branch {name}?", &[("name", &name.to_string())]),
             Some("Only on this computer: a remote's copy stays."),
             &["Delete", "Cancel"],
             cx,
@@ -137,7 +145,7 @@ impl GitView {
                     crate::modal::ask(
                         window,
                         PromptLevel::Warning,
-                        &format!("{name} has commits merged nowhere else."),
+                        &crate::i18n::t_with("{name} has commits merged nowhere else.", &[("name", &name.to_string())]),
                         Some("If you delete it, those commits are hard to get back."),
                         &["Delete Anyway", "Cancel"],
                         cx,
@@ -153,7 +161,7 @@ impl GitView {
             }
             this.update(cx, |this, cx| {
                 let said = match result {
-                    Ok(()) => format!("Deleted {name}."),
+                    Ok(()) => crate::i18n::t_with("Deleted {name}.", &[("name", &name.to_string())]),
                     Err(error) => error,
                 };
                 this.picked = None;
@@ -170,7 +178,7 @@ impl GitView {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Discard “{}”?", set.message),
+            &crate::i18n::t_with("Discard “{0}”?", &[("0", &set.message.to_string())]),
             Some("These changes can't be brought back afterwards."),
             &["Discard", "Cancel"],
             cx,

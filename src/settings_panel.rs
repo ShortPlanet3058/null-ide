@@ -324,10 +324,14 @@ impl SettingsPanel {
         let saved = ai.providers.get(provider.key()).cloned().unwrap_or_default();
         let model = saved.model.unwrap_or_default();
         let address = saved.base_url.unwrap_or_default();
-        let model_hint = provider.default_model().map_or("Model".to_string(), |m| format!("Model (default: {m})"));
+        let model_hint = provider
+            .default_model()
+            .map_or("Model".to_string(), |m| crate::i18n::t_with("Model (default: {m})", &[("m", m)]));
         let address_hint = match provider {
             ProviderId::AcpAgent => "The agent's command: my-agent --acp".to_string(),
-            _ => provider.default_base_url().map_or("Address".to_string(), |u| format!("Address ({u})")),
+            _ => provider
+                .default_base_url()
+                .map_or("Address".to_string(), |u| crate::i18n::t_with("Address ({u})", &[("u", u)])),
         };
         // Filling the fields saves them straight back, unchanged: `fields_for` is already this provider.
         self.model.update(cx, |input, cx| {
@@ -345,7 +349,9 @@ impl SettingsPanel {
         self.suggestions_for = source;
         let saved = ai.providers.get(source.key()).cloned().unwrap_or_default();
         let completion_hint = match ai.completion_model(source) {
-            Some(default) if saved.completion_model.is_none() => format!("Default: {default}"),
+            Some(default) if saved.completion_model.is_none() => {
+                crate::i18n::t_with("Default: {default}", &[("default", &default.to_string())])
+            }
             _ => "Same as the model above".to_string(),
         };
         let completion_model = saved.completion_model.clone().unwrap_or_default();
@@ -697,10 +703,7 @@ impl SettingsPanel {
             ),
             Self::row(
                 "Interface size",
-                Some(&format!(
-                    "Menus, tabs and panels, not the code{}",
-                    keys_line("; also", &[&crate::workspace::ZoomIn, &crate::workspace::ZoomOut], cx)
-                )),
+                Some(&crate::i18n::t_with("Menus, tabs and panels, not the code{0}", &[("0", &(keys_line("; also", &[&crate::workspace::ZoomIn, &crate::workspace::ZoomOut], cx)).to_string())])),
                 interface_size,
                 &theme,
             ),
@@ -916,9 +919,9 @@ impl SettingsPanel {
             Self::heading("Text", &theme),
             Self::row(
                 "Wrap long lines",
-                Some(&format!(
-                    "Fit lines to the window instead of scrolling sideways{}",
-                    keys_line(";", &[&crate::menus::ToggleWordWrap], cx)
+                Some(&crate::i18n::t_with(
+                    "Fit lines to the window instead of scrolling sideways{0}",
+                    &[("0", &(keys_line(";", &[&crate::menus::ToggleWordWrap], cx)).to_string())],
                 )),
                 Self::toggle("wrap", s.word_wrap, &theme, cx, |s| s.word_wrap = !s.word_wrap),
                 &theme,
@@ -1045,9 +1048,9 @@ impl SettingsPanel {
             rows.extend([
                 Self::row(
                     "Spelling",
-                    Some(&format!(
-                        "Marks misspelled words in Markdown and text; {} on one offers corrections",
-                        ui::keys(&crate::editor::QuickFix, "⌘.", cx)
+                    Some(&crate::i18n::t_with(
+                        "Marks misspelled words in Markdown and text; {0} on one offers corrections",
+                        &[("0", &(ui::keys(&crate::editor::QuickFix, "⌘.", cx)).to_string())],
                     )),
                     Self::toggle("spell-check", s.spell_check, &theme, cx, |s| s.spell_check = !s.spell_check),
                     &theme,
@@ -1129,9 +1132,9 @@ impl SettingsPanel {
             ),
             Self::row(
                 "Suggestions while typing",
-                Some(&format!(
-                    "From the language server; {} asks for them either way",
-                    key(&crate::editor::ShowCompletions, cx)
+                Some(&crate::i18n::t_with(
+                    "From the language server; {0} asks for them either way",
+                    &[("0", &(key(&crate::editor::ShowCompletions, cx)).to_string())],
                 )),
                 Self::toggle("autocomplete", s.autocomplete, &theme, cx, |s| s.autocomplete = !s.autocomplete),
                 &theme,
@@ -1139,9 +1142,9 @@ impl SettingsPanel {
             Self::heading("Saving", &theme),
             Self::row(
                 "Save automatically",
-                Some(&format!(
-                    "Files with a name save by themselves; {} still formats first when that's on",
-                    ui::keys(&crate::editor::Save, "⌘S", cx)
+                Some(&crate::i18n::t_with(
+                    "Files with a name save by themselves; {0} still formats first when that's on",
+                    &[("0", &(ui::keys(&crate::editor::Save, "⌘S", cx)).to_string())],
                 )),
                 {
                     use crate::settings::AutoSave;
@@ -1162,9 +1165,9 @@ impl SettingsPanel {
             ),
             Self::row(
                 "Format on save",
-                Some(&format!(
-                    "Tidies the file with its language server when saving; {} formats any time",
-                    key(&crate::editor::FormatDocument, cx)
+                Some(&crate::i18n::t_with(
+                    "Tidies the file with its language server when saving; {0} formats any time",
+                    &[("0", &(key(&crate::editor::FormatDocument, cx)).to_string())],
                 )),
                 Self::toggle("format-on-save", s.format_on_save, &theme, cx, |s| s.format_on_save = !s.format_on_save),
                 &theme,
@@ -1620,8 +1623,13 @@ impl SettingsPanel {
         }
         for (title, ids) in groups {
             rows.push(Self::heading(title, &theme));
-            let names =
-                format!("AI provider {title} {}", ids.iter().map(|id| id.label()).collect::<Vec<_>>().join(" "));
+            let names = crate::i18n::t_with(
+                "AI provider {title} {0}",
+                &[
+                    ("title", title),
+                    ("0", &(ids.iter().map(|id| id.label()).collect::<Vec<_>>().join(" ")).to_string()),
+                ],
+            );
             rows.push(shown_row(title, Some(&names), || {
                 // Two columns, so the chosen provider's options stay close.
                 div()
@@ -1680,7 +1688,7 @@ impl SettingsPanel {
         if current == ProviderId::Off {
             return rows;
         }
-        rows.push(Self::heading(&format!("{} options", current.label()), &theme));
+        rows.push(Self::heading(&crate::i18n::t_with("{0} options", &[("0", (current.label()))]), &theme));
         // Google's terms, said where Antigravity is chosen (see the FAQ it links).
         if current == ProviderId::Antigravity {
             rows.push(Self::row(
@@ -1701,7 +1709,7 @@ impl SettingsPanel {
                 None => ("Not installed".to_string(), ai::install_hint(current).unwrap_or_default().to_string()),
             };
             rows.push(Self::row(
-                &format!("The {program} command"),
+                &crate::i18n::t_with("The {program} command", &[("program", &program.to_string())]),
                 Some(&detail),
                 div().text_size(px(ui::T_MD)).text_color(theme.muted).child(status),
                 &theme,
@@ -1722,7 +1730,7 @@ impl SettingsPanel {
                 None => ("Not installed".to_string(), ai::install_hint(current).unwrap_or_default().to_string()),
             };
             rows.push(Self::row(
-                &format!("The {program} command"),
+                &crate::i18n::t_with("The {program} command", &[("program", program)]),
                 Some(&detail),
                 div().text_size(px(ui::T_MD)).text_color(theme.muted).child(status),
                 &theme,
@@ -1731,10 +1739,22 @@ impl SettingsPanel {
         if current.uses_api_key() {
             let get = current.key_url().map(|u| format!(" · get one at {u}")).unwrap_or_default();
             let (status, label) = match self.has_key {
-                Some(true) => (format!("Kept in {}{get}", crate::ai::KEY_STORE), "Change…"),
-                Some(false) => (format!("Not set yet{get}"), "Set API Key…"),
+                Some(true) => (
+                    crate::i18n::t_with(
+                        "Kept in {0}{get}",
+                        &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
+                    ),
+                    "Change…",
+                ),
+                Some(false) => (crate::i18n::t_with("Not set yet{get}", &[("get", &get.to_string())]), "Set API Key…"),
                 // Not read yet this session (reading it can ask for permission).
-                None => (format!("Kept in {}{get}", crate::ai::KEY_STORE), "Set API Key…"),
+                None => (
+                    crate::i18n::t_with(
+                        "Kept in {0}{get}",
+                        &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
+                    ),
+                    "Set API Key…",
+                ),
             };
             rows.push(Self::row(
                 "API key",
@@ -1834,13 +1854,7 @@ impl SettingsPanel {
         rows.push(Self::heading("AI suggestions", &theme));
         rows.push(Self::row(
             "Suggest code as you type",
-            Some(&format!(
-                "Names from the file at once, then the AI's guess when you pause; {} takes it, {} a word, {} a line, {} another",
-                key(&crate::editor::AcceptGhost, cx),
-                key(&crate::editor::AcceptGhostWord, cx),
-                key(&crate::editor::AcceptGhostLine, cx),
-                key(&crate::editor::NextGhost, cx),
-            )),
+            Some(&crate::i18n::t_with("Names from the file at once, then the AI's guess when you pause; {0} takes it, {1} a word, {2} a line, {3} another", &[("0", &(key(&crate::editor::AcceptGhost, cx)).to_string()), ("1", &(key(&crate::editor::AcceptGhostWord, cx)).to_string()), ("2", &(key(&crate::editor::AcceptGhostLine, cx)).to_string()), ("3", &(key(&crate::editor::NextGhost, cx)).to_string())])),
             Self::toggle("ai-completions", s.ai.completions, &theme, cx, |s| s.ai.completions = !s.ai.completions),
             &theme,
         ));
@@ -1882,11 +1896,17 @@ impl SettingsPanel {
                 if source.uses_api_key() {
                     let get = source.key_url().map(|u| format!(" · get one at {u}")).unwrap_or_default();
                     let (status, label) = match self.suggestions_key {
-                        Some(true) => (format!("Kept in {}{get}", crate::ai::KEY_STORE), "Change…"),
-                        _ => (format!("Not set yet{get}"), "Set API Key…"),
+                        Some(true) => (
+                            crate::i18n::t_with(
+                                "Kept in {0}{get}",
+                                &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
+                            ),
+                            "Change…",
+                        ),
+                        _ => (crate::i18n::t_with("Not set yet{get}", &[("get", &get.to_string())]), "Set API Key…"),
                     };
                     rows.push(Self::row(
-                        &format!("{} key for suggestions", source.label()),
+                        &crate::i18n::t_with("{0} key for suggestions", &[("0", (source.label()))]),
                         Some(&status),
                         Self::button("suggestions-key", label, &theme).active(|s| s.opacity(0.7)).on_click(
                             cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -1923,10 +1943,12 @@ impl SettingsPanel {
         }
         rows.push(Self::row(
             "Ask and edit",
-            Some(&format!(
-                "{} edits or answers at the cursor; “Ask About This File” is in {}",
-                key(&crate::editor::InlineAssist, cx),
-                key(&crate::workspace::ShowCommands, cx),
+            Some(&crate::i18n::t_with(
+                "{0} edits or answers at the cursor; “Ask About This File” is in {1}",
+                &[
+                    ("0", &(key(&crate::editor::InlineAssist, cx)).to_string()),
+                    ("1", &(key(&crate::workspace::ShowCommands, cx)).to_string()),
+                ],
             )),
             div(),
             &theme,
@@ -1937,11 +1959,13 @@ impl SettingsPanel {
         let used = if month.requests == 0 {
             "Nothing yet this month".to_string()
         } else {
-            format!(
-                "{} tokens in {} requests, {} of them read from the provider's cache (cheaper, sooner)",
-                crate::ai_usage::short(month.usage.total()),
-                month.requests,
-                crate::ai_usage::short(month.usage.cached)
+            crate::i18n::t_with(
+                "{0} tokens in {1} requests, {2} of them read from the provider's cache (cheaper, sooner)",
+                &[
+                    ("0", &(crate::ai_usage::short(month.usage.total())).to_string()),
+                    ("1", &month.requests.to_string()),
+                    ("2", &(crate::ai_usage::short(month.usage.cached)).to_string()),
+                ],
             )
         };
         rows.push(Self::row("This month", Some(&used), div(), &theme));
@@ -2041,12 +2065,13 @@ impl SettingsPanel {
         let f_key = pressed.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=20).contains(&n)));
         // (On a Mac ⌥ with a letter types too: ⌥Z an Â.)
         if crate::user_keys::types_something(&typed) {
-            self.key_note = Some((ix, format!("That key types: {}", crate::user_keys::ADD_TO_TYPING)));
+            self.key_note =
+                Some((ix, crate::i18n::t_with("That key types: {0}", &[("0", (crate::user_keys::ADD_TO_TYPING))])));
             return;
         }
         if !(m.platform || m.control || m.alt || f_key) {
             let add = if cfg!(target_os = "macos") { "add ⌘, ⌃ or ⌥" } else { "add Ctrl or Alt" };
-            self.key_note = Some((ix, format!("That key has a use: {add}")));
+            self.key_note = Some((ix, crate::i18n::t_with("That key has a use: {add}", &[("add", add)])));
             return;
         }
         let shown = gpui::KeyBinding::new(&typed, gpui::NoAction, None);
@@ -2063,8 +2088,11 @@ impl SettingsPanel {
         self.key_note = Some((
             ix,
             match before {
-                Some(other) => format!("{shown} now, no longer {other}"),
-                None => format!("{shown} now"),
+                Some(other) => crate::i18n::t_with(
+                    "{shown} now, no longer {other}",
+                    &[("shown", &shown.to_string()), ("other", other.as_ref())],
+                ),
+                None => crate::i18n::t_with("{shown} now", &[("shown", &shown.to_string())]),
             },
         ));
         settings::update(cx, |s| s.keys = keys);
@@ -2280,7 +2308,7 @@ impl Render for SettingsPanel {
                 let label = match set_here {
                     0 => crate::i18n::t("For this project…").to_string(),
                     1 => "1 project setting…".to_string(),
-                    n => format!("{n} project settings…"),
+                    n => crate::i18n::t_with("{n} project settings…", &[("n", &n.to_string())]),
                 };
                 div()
                     .id("project-json")

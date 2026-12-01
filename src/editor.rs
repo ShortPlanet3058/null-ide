@@ -3273,7 +3273,11 @@ impl Editor {
             return;
         };
         if let Err(error) = crate::project_fs::write(&target, &image.bytes) {
-            return self.show_notice(at, format!("Couldn't save the image: {error}"), cx);
+            return self.show_notice(
+                at,
+                crate::i18n::t_with("Couldn't save the image: {error}", &[("error", &error.to_string())]),
+                cx,
+            );
         }
         let link = crate::markdown_view::link_to(&dir, &target);
         self.single_cursor();
@@ -3431,7 +3435,10 @@ impl Editor {
             return;
         }
         if let Err(c) = crate::encoding::encode(&self.buffer.to_string(), encoding) {
-            let message = format!("{} can't hold “{c}”: the file stays {}.", encoding.label(), self.encoding.label());
+            let message = crate::i18n::t_with(
+                "{0} can't hold “{c}”: the file stays {1}.",
+                &[("0", (encoding.label())), ("c", &c.to_string()), ("1", (self.encoding.label()))],
+            );
             return self.show_notice(self.selection.head, message, cx);
         }
         self.encoding = encoding;
@@ -3464,7 +3471,7 @@ impl Editor {
         }
         let bytes = crate::project_fs::read(&path).map_err(|_| "The file couldn't be read.".to_string())?;
         let text = crate::encoding::decode_exactly(&bytes, encoding)
-            .ok_or_else(|| format!("This file isn't {} text.", encoding.label()))?;
+            .ok_or_else(|| crate::i18n::t_with("This file isn't {0} text.", &[("0", (encoding.label()))]))?;
         // Text after all: shown, and written, as text is (its line endings, its indentation).
         if self.preview.take().is_some() {
             self.binary = None;
@@ -3613,8 +3620,9 @@ impl Editor {
             Err(c) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let encoding = self.encoding.label();
-                cx.emit(EditorEvent::SaveFailed(format!(
-                    "Couldn't save {name}: {encoding} has no “{c}”. Click {encoding} below to save it as UTF-8."
+                cx.emit(EditorEvent::SaveFailed(crate::i18n::t_with(
+                    "Couldn't save {name}: {encoding} has no “{c}”. Click {encoding} below to save it as UTF-8.",
+                    &[("name", &name.to_string()), ("encoding", encoding), ("c", &c.to_string())],
                 )));
                 return false;
             }
@@ -3637,7 +3645,10 @@ impl Editor {
             }
             Err(err) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                cx.emit(EditorEvent::SaveFailed(format!("Couldn't save {name}: {err}")));
+                cx.emit(EditorEvent::SaveFailed(crate::i18n::t_with(
+                    "Couldn't save {name}: {err}",
+                    &[("name", &name.to_string()), ("err", &err.to_string())],
+                )));
                 false
             }
         }
@@ -3805,7 +3816,11 @@ impl Editor {
                             .max_w(px(320.))
                             .max_h(px(220.))
                             .object_fit(gpui::ObjectFit::ScaleDown)
-                            .with_fallback(move || div().child(format!("Couldn't show {name}")).into_any_element()),
+                            .with_fallback(move || {
+                                div()
+                                    .child(crate::i18n::t_with("Couldn't show {name}", &[("name", &name.to_string())]))
+                                    .into_any_element()
+                            }),
                     )
                     .child(div().text_size(px(ui::T_SM)).text_color(theme.faint).child(about))
             }));
@@ -4828,7 +4843,10 @@ impl Render for Editor {
                 .items_center()
                 .justify_center()
                 .text_color(theme.muted)
-                .child(format!("Opening {name}{size}…"))
+                .child(crate::i18n::t_with(
+                    "Opening {name}{size}…",
+                    &[("name", &name.to_string()), ("size", &size.to_string())],
+                ))
                 .into_any_element();
         }
         if self.reading && self.is_svg() {
@@ -5635,9 +5653,7 @@ impl Editor {
                     .pb(px(10.))
                     .text_size(px(crate::ui::T_SM))
                     .text_color(theme.faint)
-                    .child(format!(
-                        "{name} isn't text: its bytes, {total}{cut}. Text in another encoding? {commands}, “Encoding: Reopen as…”"
-                    )),
+                    .child(crate::i18n::t_with("{name} isn't text: its bytes, {total}{cut}. Text in another encoding? {commands}, “Encoding: Reopen as…”", &[("name", &name.to_string()), ("total", &total.to_string()), ("cut", &cut.to_string()), ("commands", &commands.to_string())])),
             )
             .child(list)
             .into_any_element()
@@ -5670,24 +5686,29 @@ impl Editor {
                 img(self.server_image.clone().unwrap_or_else(|| path.clone().into()))
                     .size_full()
                     .object_fit(ObjectFit::ScaleDown)
-                    .with_fallback(move || note(format!("Couldn't show {name}")).into_any_element())
+                    .with_fallback(move || {
+                        note(crate::i18n::t_with("Couldn't show {name}", &[("name", &name.to_string())]))
+                            .into_any_element()
+                    })
                     .into_any_element()
             }
-            (crate::preview::Preview::Unreadable { .. }, _) => {
-                note(format!("Couldn't read {}", name.unwrap_or_else(|| "this file".into())))
-                    .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
-                    .into_any_element()
-            }
+            (crate::preview::Preview::Unreadable { .. }, _) => note(crate::i18n::t_with(
+                "Couldn't read {0}",
+                &[("0", &(name.unwrap_or_else(|| "this file".into())).to_string())],
+            ))
+            .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
+            .into_any_element(),
             // Text in another encoding, maybe (UTF-16 without its mark): ⌘K says how.
-            _ => note(format!("{} isn't text", name.unwrap_or_else(|| "This file".into())))
-                .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
-                .child(
-                    div()
-                        .text_size(px(crate::ui::T_SM))
-                        .text_color(faint)
-                        .child(format!("If it's text in another encoding: {commands}, “Encoding: Reopen as…”")),
-                )
-                .into_any_element(),
+            _ => note(crate::i18n::t_with(
+                "{0} isn't text",
+                &[("0", &(name.unwrap_or_else(|| "This file".into())).to_string())],
+            ))
+            .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
+            .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(crate::i18n::t_with(
+                "If it's text in another encoding: {commands}, “Encoding: Reopen as…”",
+                &[("commands", &commands.to_string())],
+            )))
+            .into_any_element(),
         };
         div()
             .key_context("Preview")

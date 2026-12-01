@@ -331,23 +331,28 @@ impl Editor {
         let label = LspStore::language_label(self.path.as_ref()?).unwrap_or("Code");
         match self.readiness(cx)? {
             Readiness::Ready { .. } => None,
-            Readiness::Starting => Some(format!("Starting {label} support…")),
+            Readiness::Starting => Some(crate::i18n::t_with("Starting {label} support…", &[("label", label)])),
             Readiness::Indexing { percent } => {
                 let percent = percent.map(|p| format!(" ({p}%)")).unwrap_or_default();
-                Some(format!(
-                    "{label} support is still reading this project{percent}. Info shows up here once it's done."
+                Some(crate::i18n::t_with(
+                    "{label} support is still reading this project{percent}. Info shows up here once it's done.",
+                    &[("label", label), ("percent", &percent.to_string())],
                 ))
             }
-            Readiness::Missing { server } => {
-                Some(format!("{label} needs {}: install it from the status bar to get info here.", server.name))
-            }
-            Readiness::Installing { server } => Some(format!("Installing {}…", server.name)),
+            Readiness::Missing { server } => Some(crate::i18n::t_with(
+                "{label} needs {0}: install it from the status bar to get info here.",
+                &[("label", label), ("0", server.name)],
+            )),
+            Readiness::Installing { server } => Some(crate::i18n::t_with("Installing {0}…", &[("0", server.name)])),
             Readiness::InstallFailed { server } => {
-                Some(format!("Installing {} failed: see the status bar.", server.name))
+                Some(crate::i18n::t_with("Installing {0} failed: see the status bar.", &[("0", server.name)]))
             }
-            Readiness::Unavailable { program } => Some(format!("{program} didn't start.")),
-            Readiness::Untrusted => Some(format!(
-                "Safe mode: {label} support runs this folder's own code. Trust the folder from the status bar to turn it on."
+            Readiness::Unavailable { program } => {
+                Some(crate::i18n::t_with("{program} didn't start.", &[("program", program)]))
+            }
+            Readiness::Untrusted => Some(crate::i18n::t_with(
+                "Safe mode: {label} support runs this folder's own code. Trust the folder from the status bar to turn it on.",
+                &[("label", label)],
             )),
         }
     }
@@ -609,7 +614,13 @@ impl Editor {
                     Target::CargoToml => ("No Cargo.toml found for this file.", "Cargo.toml files"),
                     _ => ("No type definition found here.", "types"),
                 };
-                this.go_or_list(found, offset, none, &format!("{many} of {word}"), cx);
+                this.go_or_list(
+                    found,
+                    offset,
+                    none,
+                    &crate::i18n::t_with("{many} of {word}", &[("many", many), ("word", &word.to_string())]),
+                    cx,
+                );
             })
             .ok();
         }));

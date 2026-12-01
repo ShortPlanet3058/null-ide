@@ -939,9 +939,21 @@ mod tests {
         }
         let mut code = String::new();
         sources(&root.join("src"), &mut code);
-        let mut gone: Vec<&String> = table.keys().filter(|english| !code.contains(&format!("\"{english}\""))).collect();
+        let mut gone: Vec<&String> =
+            table.keys().filter(|english| !code.contains(&format!("\"{}\"", english.replace('\t', "\\t")))).collect();
         gone.sort();
         assert!(gone.is_empty(), "no longer in the code: {gone:#?}");
+        // A template's parts, all there in the translation, as written.
+        let parts = |text: &str| {
+            let mut found: Vec<String> =
+                regex::Regex::new(r"\{[a-z_0-9]*\}").unwrap().find_iter(text).map(|m| m.as_str().to_string()).collect();
+            found.sort();
+            found
+        };
+        let mut wrong: Vec<(&String, &gpui::SharedString)> =
+            table.iter().filter(|(english, french)| parts(english) != parts(french)).collect();
+        wrong.sort();
+        assert!(wrong.is_empty(), "parts missing or added: {wrong:#?}");
     }
 
     #[test]

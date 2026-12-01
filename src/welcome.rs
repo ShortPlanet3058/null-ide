@@ -387,7 +387,7 @@ impl Welcome {
             .text_size(px(ui::T_LG))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .child(label.to_string())
+            .child(crate::i18n::t(label.to_string()))
             .child(div().text_size(px(ui::T_SM)).opacity(0.7).child(if cfg!(target_os = "macos") {
                 "↵"
             } else {
@@ -415,8 +415,8 @@ impl Welcome {
             .cursor_pointer()
             .when(active, |d| d.border_color(theme.caret).bg(theme.accent_soft))
             .when(!active, |d| d.border_color(theme.line_strong).hover(|d| d.bg(ui::hover(theme))))
-            .child(div().text_size(px(ui::T_LG)).text_color(theme.foreground).child(title.to_string()))
-            .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(line.to_string()))
+            .child(div().text_size(px(ui::T_LG)).text_color(theme.foreground).child(crate::i18n::t(title.to_string())))
+            .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(crate::i18n::t(line.to_string())))
     }
 
     /// A few lines of code in the chosen typeface and size, coloured by the theme.
@@ -537,7 +537,7 @@ impl Welcome {
                             .text_color(theme.muted)
                             .cursor_pointer()
                             .hover(|d| d.text_color(theme.foreground))
-                            .child(format!("Start with my {editor} settings"))
+                            .child(crate::i18n::t_with("Start with my {editor} settings", &[("editor", editor)]))
                             .active(|s| s.opacity(0.7))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 if let Ok(written) = crate::settings::read_project(&path) {
@@ -596,7 +596,10 @@ impl Welcome {
                     })
                     .child(Self::wordmark(theme))
                     .children(step.map(|n| {
-                        div().text_size(px(ui::T_SM)).text_color(theme.faint).child(format!("{} of {}", n.0 + 1, n.1))
+                        div().text_size(px(ui::T_SM)).text_color(theme.faint).child(crate::i18n::t_with(
+                            "{0} of {1}",
+                            &[("0", &(n.0 + 1).to_string()), ("1", &n.1.to_string())],
+                        ))
                     })),
             )
             .children(controls)
@@ -613,8 +616,10 @@ impl Welcome {
             window.request_animation_frame();
         }
         let eased = 1. - (1. - t).powi(3);
-        let look_sub =
-            format!("Switch any time from {} or Settings.", ui::keys(&crate::workspace::ShowCommands, "⌘K", cx));
+        let look_sub = crate::i18n::t_with(
+            "Switch any time from {0} or Settings.",
+            &[("0", &(ui::keys(&crate::workspace::ShowCommands, "⌘K", cx)).to_string())],
+        );
         let (title, sub, body): (&str, &str, AnyElement) = match steps[n] {
             StepKind::Look => {
                 (
@@ -738,10 +743,14 @@ impl Welcome {
                                         .text_size(px(30.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .child(title),
+                                        .child(crate::i18n::t(title)),
                                 )
                                 .child(
-                                    div().pb(px(10.)).text_size(px(15.)).text_color(theme.muted).child(sub.to_string()),
+                                    div()
+                                        .pb(px(10.))
+                                        .text_size(px(15.))
+                                        .text_color(theme.muted)
+                                        .child(crate::i18n::t(sub.to_string())),
                                 )
                                 .child(body),
                         ),
@@ -937,7 +946,7 @@ impl Welcome {
         // What the provider picked needs: its key, or its command installed.
         let needs: Option<AnyElement> = if current.uses_api_key() {
             let found = ai::known_key(current) == Some(true);
-            let get = current.key_url().map(|u| format!("Get one at {u}")).unwrap_or_default();
+            let get = current.key_url().map(|u| crate::i18n::t_with("Get one at {u}", &[("u", u)])).unwrap_or_default();
             Some(
                 div()
                     .flex()
@@ -957,7 +966,10 @@ impl Welcome {
                             .child(div().w_full().overflow_hidden().child(self.key.clone())),
                     )
                     .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(if found {
-                        format!("A key is already set. {get}. Kept in {}, never in a file.", crate::ai::KEY_STORE)
+                        crate::i18n::t_with(
+                            "A key is already set. {get}. Kept in {0}, never in a file.",
+                            &[("get", &get.to_string()), ("0", (crate::ai::KEY_STORE))],
+                        )
                     } else {
                         format!("{get}. Kept in {}, never in a file.", crate::ai::KEY_STORE)
                     }))
@@ -966,7 +978,10 @@ impl Welcome {
         } else if current.is_acp() {
             let program = current.acp_agent(&settings.ai).map(|a| a.program).unwrap_or_default();
             let mut text = match ai::find_cli(&program) {
-                Some(_) => format!("The {program} command is installed: you're set."),
+                Some(_) => crate::i18n::t_with(
+                    "The {program} command is installed: you're set.",
+                    &[("program", &program.to_string())],
+                ),
                 None => ai::install_hint(current).unwrap_or_default().to_string(),
             };
             if current == ProviderId::Antigravity {
@@ -976,7 +991,9 @@ impl Welcome {
         } else if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
             let program = if current == ProviderId::ClaudeCode { "claude" } else { "codex" };
             let text = match ai::find_cli(program) {
-                Some(_) => format!("The {program} command is installed: you're set."),
+                Some(_) => {
+                    crate::i18n::t_with("The {program} command is installed: you're set.", &[("program", program)])
+                }
                 None => ai::install_hint(current).unwrap_or_default().to_string(),
             };
             Some(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(text).into_any_element())

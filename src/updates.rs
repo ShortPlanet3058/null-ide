@@ -202,13 +202,13 @@ fn call(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Bod
 /// A small file's bytes; None when it isn't there.
 fn fetch(agent: &ureq::Agent, url: &str) -> Result<Option<Vec<u8>>, String> {
     match call(agent, url) {
-        Ok(response) => response
-            .into_body()
-            .read_to_vec()
-            .map(Some)
-            .map_err(|e| format!("The update's details couldn't be read: {e}")),
+        Ok(response) => {
+            response.into_body().read_to_vec().map(Some).map_err(|e| {
+                crate::i18n::t_with("The update's details couldn't be read: {e}", &[("e", &e.to_string())])
+            })
+        }
         Err(ureq::Error::StatusCode(404)) => Ok(None),
-        Err(e) => Err(format!("Couldn't reach GitHub: {e}")),
+        Err(e) => Err(crate::i18n::t_with("Couldn't reach GitHub: {e}", &[("e", &e.to_string())])),
     }
 }
 
@@ -217,7 +217,8 @@ fn verified(json: &[u8], signature: &[u8], key: &[u8]) -> Result<Manifest, Strin
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
         .verify(json, signature)
         .map_err(|_| "The update isn't signed with Null's key: it's left alone.".to_string())?;
-    serde_json::from_slice(json).map_err(|e| format!("The update's details couldn't be read: {e}"))
+    serde_json::from_slice(json)
+        .map_err(|e| crate::i18n::t_with("The update's details couldn't be read: {e}", &[("e", &e.to_string())]))
 }
 
 /// The latest release, signed. None when it has no `update.json`.
@@ -323,14 +324,16 @@ pub fn get(progress: impl Fn(u8)) -> Result<String, String> {
     let manifest = latest(&agent)?.ok_or("No update is published.")?;
     let version = manifest.version.clone();
     if !newer(current(), &version) {
-        return Err(format!("Null {} is the latest version.", current()));
+        return Err(crate::i18n::t_with("Null {0} is the latest version.", &[("0", (current()))]));
     }
     let name = how.package();
     let digest = manifest.files.get(name).ok_or("The new version has no package for this system.")?.to_lowercase();
     let dir = crate::tools::data_dir().ok_or("Null's folder isn't known.")?.join("updates");
     // (An earlier download goes: one at a time.)
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        crate::i18n::t_with("Couldn't make {0}: {e}", &[("0", &(dir.display()).to_string()), ("e", &e.to_string())])
+    })?;
     let url = match served_from() {
         Some(base) => format!("{base}/{name}"),
         None => format!("{RELEASES}/v{version}/{name}"),
@@ -340,23 +343,28 @@ pub fn get(progress: impl Fn(u8)) -> Result<String, String> {
         set_state(State::Out(version.clone()));
         message
     };
-    let response = call(&agent, &url).map_err(|e| failed(format!("Couldn't download the update: {e}")))?;
+    let response = call(&agent, &url)
+        .map_err(|e| failed(crate::i18n::t_with("Couldn't download the update: {e}", &[("e", &e.to_string())])))?;
     let size = response.body().content_length();
     // (Bigger than any package of Null's: not the release's, and not filling the disk.)
     let mut reader = response.into_body().into_with_config().limit(1 << 30).reader();
     let path = dir.join(name);
     let part = dir.join(format!("{name}.part"));
-    let mut out = std::fs::File::create(&part).map_err(|e| failed(format!("Couldn't save the update: {e}")))?;
+    let mut out = std::fs::File::create(&part)
+        .map_err(|e| failed(crate::i18n::t_with("Couldn't save the update: {e}", &[("e", &e.to_string())])))?;
     let mut hasher = sha2::Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let (mut read, mut shown) = (0u64, 0u8);
     loop {
-        let n = reader.read(&mut buffer).map_err(|e| failed(format!("The download stopped: {e}")))?;
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|e| failed(crate::i18n::t_with("The download stopped: {e}", &[("e", &e.to_string())])))?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
-        out.write_all(&buffer[..n]).map_err(|e| failed(format!("Couldn't save the update: {e}")))?;
+        out.write_all(&buffer[..n])
+            .map_err(|e| failed(crate::i18n::t_with("Couldn't save the update: {e}", &[("e", &e.to_string())])))?;
         read += n as u64;
         if let Some(size) = size.filter(|s| *s > 0) {
             let percent = (read * 100 / size).min(100) as u8;
@@ -372,7 +380,8 @@ pub fn get(progress: impl Fn(u8)) -> Result<String, String> {
         let _ = std::fs::remove_file(&part);
         return Err(failed("The download isn't the release's package (its SHA-256 differs): it's left alone.".into()));
     }
-    std::fs::rename(&part, &path).map_err(|e| failed(format!("Couldn't save the update: {e}")))?;
+    std::fs::rename(&part, &path)
+        .map_err(|e| failed(crate::i18n::t_with("Couldn't save the update: {e}", &[("e", &e.to_string())])))?;
     if let Ok(mut ready) = READY.lock() {
         *ready = Some((how, path, digest));
     }

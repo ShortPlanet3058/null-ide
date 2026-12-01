@@ -212,14 +212,25 @@ impl AiDrawer {
         }
         if self.task.is_some() && self.task_done.is_none() {
             let at = self.steps.last().map(|s| format!(" · {}", s.title)).unwrap_or_default();
-            return Some(format!("Working{at}"));
+            return Some(crate::i18n::t_with("Working{at}", &[("at", &at.to_string())]));
         }
         let left: usize = self.review.iter().map(ReviewRow::left).sum();
         if left > 0 {
             let files = self.review.iter().filter(|r| r.left() > 0).count();
-            let files = if files == 1 { "1 file".into() } else { format!("{files} files") };
-            let changes = if left == 1 { "1 change".into() } else { format!("{left} changes") };
-            return Some(format!("{changes} to review in {files}"));
+            let files = if files == 1 {
+                "1 file".into()
+            } else {
+                crate::i18n::t_with("{files} files", &[("files", &files.to_string())])
+            };
+            let changes = if left == 1 {
+                "1 change".into()
+            } else {
+                crate::i18n::t_with("{left} changes", &[("left", &left.to_string())])
+            };
+            return Some(crate::i18n::t_with(
+                "{changes} to review in {files}",
+                &[("changes", &changes.to_string()), ("files", &files.to_string())],
+            ));
         }
         if self.answering.is_some() {
             return Some("Answering…".into());
@@ -491,7 +502,7 @@ impl AiDrawer {
                                 .child(if n == 1 {
                                     "Looked at 1 thing".to_string()
                                 } else {
-                                    format!("Looked at {n} things")
+                                    crate::i18n::t_with("Looked at {n} things", &[("n", &n.to_string())])
                                 })
                                 .into_any_element(),
                         );
@@ -514,9 +525,7 @@ impl AiDrawer {
                                 .flex_col()
                                 .gap(px(8.))
                                 .text_size(px(ui::T_SM))
-                                .child(div().text_color(theme.muted).child(format!(
-                                    "It wanted to {wanted}. A question changes nothing: as a task, it can, and you review each change."
-                                )))
+                                .child(div().text_color(theme.muted).child(crate::i18n::t_with("It wanted to {wanted}. A question changes nothing: as a task, it can, and you review each change.", &[("wanted", &wanted.to_string())])))
                                 .child(div().flex().child(ui::button(("as-task", i), "Do It as a Task", &theme).on_press(
                                     &theme,
                                     cx.listener(move |this, _: &(), _, cx| this.start_as_task(task.clone(), cx)),
@@ -599,7 +608,7 @@ impl AiDrawer {
         let question = match (&asking.detail.command, asking.detail.diffs.is_empty()) {
             (Some(_), _) => "It asks to run this command:".to_string(),
             (None, false) => "It asks to make this change:".to_string(),
-            (None, true) => format!("It asks: {}", asking.title),
+            (None, true) => crate::i18n::t_with("It asks: {0}", &[("0", &asking.title.to_string())]),
         };
         let mut card = ui::card(theme)
             .p(px(10.))
@@ -649,7 +658,7 @@ impl AiDrawer {
             div().text_size(px(ui::T_SM)).text_color(theme.faint).child(if left == 1 {
                 "1 change to review: keep it or undo it".to_string()
             } else {
-                format!("{left} changes to review: keep or undo each")
+                crate::i18n::t_with("{left} changes to review: keep or undo each", &[("left", &left.to_string())])
             }),
         );
         for (f, row) in self.review.iter().enumerate().filter(|(_, r)| r.left() > 0) {
@@ -706,15 +715,17 @@ impl AiDrawer {
                     _ => String::new(),
                 };
                 let n = row.left();
-                let changes = if n == 1 { "Its change is".to_string() } else { format!("Its {n} changes are") };
-                list = list.child(
-                    file.child(
-                        div()
-                            .text_size(px(ui::T_SM))
-                            .text_color(theme.muted)
-                            .child(format!("{changes} shown in the code{keys}.")),
+                let changes = if n == 1 {
+                    "Its change is".to_string()
+                } else {
+                    crate::i18n::t_with("Its {n} changes are", &[("n", &n.to_string())])
+                };
+                list = list.child(file.child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(
+                    crate::i18n::t_with(
+                        "{changes} shown in the code{keys}.",
+                        &[("changes", &changes.to_string()), ("keys", &keys.to_string())],
                     ),
-                );
+                )));
                 continue;
             }
             for (h, hunk) in row.hunks.iter().enumerate() {
@@ -1005,7 +1016,7 @@ impl Render for AiDrawer {
                             .text_color(theme.faint)
                             .cursor_pointer()
                             .hover(|s| s.text_color(theme.foreground))
-                            .child(format!("Earlier: {title}"))
+                            .child(crate::i18n::t_with("Earlier: {title}", &[("title", &title.to_string())]))
                             .on_press(
                                 &theme,
                                 cx.listener(move |this, _: &(), _, cx| {

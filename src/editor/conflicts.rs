@@ -215,8 +215,10 @@ impl Editor {
     /// ⌘. inside a conflict: its choices, in the quick-fix list, without asking a server.
     pub(super) fn conflict_choices(&mut self, conflict: Conflict, cx: &mut Context<Self>) {
         let side = |line: usize, plain: &str| match label(&self.buffer.line_text(line)) {
-            Some(label) => format!("Keep {plain} ({label})"),
-            None => format!("Keep {plain}"),
+            Some(label) => {
+                crate::i18n::t_with("Keep {plain} ({label})", &[("plain", plain), ("label", &label.to_string())])
+            }
+            None => crate::i18n::t_with("Keep {plain}", &[("plain", plain)]),
         };
         let mut titles = vec![side(conflict.start, "current"), side(conflict.end, "incoming"), "Keep both".to_string()];
         if cx.global::<crate::settings::Settings>().ai.ready() {
