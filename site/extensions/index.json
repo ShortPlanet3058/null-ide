@@ -1,5 +1,18 @@
 [
   {
+    "id": "french",
+    "name": "Français",
+    "description": "L'interface de Null en français",
+    "version": "0.1.0",
+    "author": "Null",
+    "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/extensions/french",
+    "download": "https://null-ide.com/extensions/french-0.1.0.zip",
+    "sha256": "8194d34f776613a6faaeef93f1837416b17cb245067980ceefbda3e07fecf349",
+    "brings": [
+      "interface language"
+    ]
+  },
+  {
     "id": "zig",
     "name": "Zig",
     "description": "Zig's colours, snippets and its language server (zls)",
