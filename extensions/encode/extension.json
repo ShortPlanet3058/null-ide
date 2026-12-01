@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "Base64 and URL encoding of the selection",
   "author": "Null",
-  "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/docs/extensions/encode",
+  "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/extensions/encode",
   "code": "encode.wasm",
   "commands": [
     { "id": "base64-encode", "title": "Base64 Encode" },

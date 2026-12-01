@@ -1,5 +1,8 @@
 # Making an extension for Null
 
+New to it? [Your first extension](extension-guide.md) makes one step by step, in about
+fifteen minutes. This page is the reference: everything an extension can bring.
+
 An extension adds themes, languages, language servers, snippets, shortcuts, commands or
 the interface in another language to Null without Null being rebuilt. Most of it is data. Commands are code, as WebAssembly,
 run inside Null with nothing of the computer in reach: a command is given the selection
@@ -22,8 +25,8 @@ zig/
   snippets/zig.code-snippets
 ```
 
-[`docs/extensions/zig`](extensions/zig) is a complete example, and
-[`docs/extensions/encode`](extensions/encode) one with commands. To try your own while you
+[`extensions/zig`](../extensions/zig) is a complete example, and
+[`extensions/encode`](../extensions/encode) one with commands. To try your own while you
 make it, use **From a Folder…** in Settings → Extensions, and choose the folder again
 after each change.
 
@@ -205,7 +208,7 @@ The answer has any of these:
 
 #### In Rust
 
-[`docs/extensions/encode`](extensions/encode) is a whole extension in Rust. Its
+[`extensions/encode`](../extensions/encode) is a whole extension in Rust. Its
 `src/lib.rs` ends with the part every extension needs, to copy as it is. Build it with:
 
 ```sh

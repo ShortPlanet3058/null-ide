@@ -880,10 +880,10 @@ mod tests {
         std::fs::remove_dir_all(&source).ok();
     }
 
-    /// The example the guide points at (docs/extensions/zig) reads whole.
+    /// Null's Zig extension (extensions/zig), the guide's example of data only, reads whole.
     #[test]
     fn the_example_in_the_docs_is_one() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/zig");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/zig");
         let extension = read(&dir).unwrap();
         assert!(extension.problems.is_empty(), "{:?}", extension.problems);
         assert_eq!(extension.brings(), "a theme, a language, a language server, a snippet file");
@@ -891,10 +891,10 @@ mod tests {
         assert_eq!(snippets.len(), 2);
     }
 
-    /// The example with code (docs/extensions/encode): its commands run, sandboxed.
+    /// Null's Encode extension (extensions/encode), the example with code: its commands run, sandboxed.
     #[test]
     fn the_example_with_code_runs() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/encode");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/encode");
         let extension = read(&dir).unwrap();
         assert!(extension.problems.is_empty(), "{:?}", extension.problems);
         assert_eq!(extension.brings(), "4 commands");
@@ -954,6 +954,33 @@ mod tests {
             table.iter().filter(|(english, french)| parts(english) != parts(french)).collect();
         wrong.sort();
         assert!(wrong.is_empty(), "parts missing or added: {wrong:#?}");
+    }
+
+    /// The guide's extension (docs/extension-guide.md, docs/extensions/my-first): its theme
+    /// reads, and its command makes a list and takes it back.
+    #[test]
+    fn the_guide_s_extension_works() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/my-first");
+        let extension = read(&dir).unwrap();
+        assert!(extension.problems.is_empty(), "{:?}", extension.problems);
+        assert_eq!(extension.brings(), "a theme, a command");
+        assert!(extension.commands[0].for_file("notes.md") && !extension.commands[0].for_file("main.rs"));
+        let run = |text: &str| {
+            let request = crate::extension_code::Request {
+                command: "bullets",
+                text,
+                selection: true,
+                file: Some("notes.md"),
+                language: "Markdown",
+            };
+            extension.code.as_ref().unwrap().run(&request).unwrap().text.unwrap()
+        };
+        assert_eq!(run("milk\neggs\n"), "- milk\n- eggs\n");
+        assert_eq!(run("- milk\n- eggs\n"), "milk\neggs\n");
+        // The guide shows the same code as the example's.
+        let guide = std::fs::read_to_string(dir.join("../../extension-guide.md")).unwrap();
+        let code = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert!(guide.contains(code.trim()), "docs/extension-guide.md shows other code than my-first/src/lib.rs");
     }
 
     #[test]
