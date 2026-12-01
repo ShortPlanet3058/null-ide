@@ -94,7 +94,8 @@ body.player { display: grid; place-items: center; height: 100vh; }
 .ctl span { width: 54px; height: 50px; display: grid; place-items: center; color: var(--muted); }
 .sidebar { position: absolute; left: 0; top: 50px; bottom: 36px; width: 350px; border-right: 1px solid var(--line); background: var(--bg); }
 .segments { position: absolute; left: 16px; right: 16px; top: 14px; height: 40px; border: 1px solid var(--line); border-radius: 10px; display: flex; align-items: center; padding: 3px; font-size: 15px; color: var(--muted); }
-.segments span { padding: 7px 11px; border-radius: 7px; white-space: nowrap; }
+.segments span { flex: 1; text-align: center; padding: 7px 11px; border-radius: 7px; white-space: nowrap; }
+.sfield { position: absolute; left: 16px; right: 16px; top: 66px; height: 38px; border: 1px solid var(--line); border-radius: 9px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 15px; color: var(--faint); }
 .segments span.on { background: var(--raised); color: var(--fg); }
 .project { position: absolute; left: 20px; font: 600 14px/1 var(--ui); letter-spacing: .04em; color: var(--muted); }
 .tree { position: absolute; left: 8px; right: 8px; font-size: 16px; }
@@ -137,6 +138,10 @@ body.player { display: grid; place-items: center; height: 100vh; }
 .prompt .grow { flex: 1; color: var(--fg); }
 .prompt .ph { color: var(--faint); }
 .prompt .hintr { color: var(--muted); font-size: 15px; }
+.prompt-sub { position: absolute; left: 140px; width: 740px; height: 30px; display: flex; align-items: center; gap: 14px; font: 400 15px/1 var(--ui); color: var(--muted); }
+.prompt-sub .chip { padding: 5px 10px; border-radius: 6px; }
+.prompt-sub .chip.on { background: var(--raised); color: var(--fg); }
+.prompt-sub .model { margin-left: auto; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--faint); }
 .k-kw { color: var(--kw); } .k-ty { color: var(--ty); } .k-fn { color: var(--fn); } .k-st { color: var(--st); }
 .k-nu { color: var(--nu); } .k-co { color: var(--co); } .k-pu { color: var(--pu); } .k-at { color: var(--at); } .k-ma { color: var(--fn); }
 .codecaret { position: absolute; width: 2px; height: 25px; background: var(--caret); }
@@ -511,7 +516,7 @@ function windowHTML(s) {
     ? `<div class="light" style="left:22px;background:#fe5f57"></div><div class="light" style="left:46px;background:#febc2e"></div><div class="light" style="left:70px;background:#28c840"></div>`
     : `<div class="menu">≡</div><div class="ctl"><span>${SVG.min}</span><span>${SVG.max}</span><span>${SVG.close}</span></div>`;
   h += `<div class="tabs" style="left:${mac ? 104 : 56}px;opacity:${0.35 + 0.65 * s.bars}">${s.tabs.map(([n, on]) => `<div class="ftab ${on ? "on" : ""}"><span>${n}</span>${on ? '<span class="x">✕</span>' : ""}</div>`).join("")}</div></div>`;
-  h += `<div class="sidebar" style="opacity:${s.bars}"><div class="segments">${["Files", "Outline", "Tests", "Search", "Git 1"].map(n => `<span class="${(s.sidebar === "git") === (n === "Git 1") ? "on" : ""}">${n}</span>`).join("")}</div>`;
+  h += `<div class="sidebar" style="opacity:${s.bars}"><div class="segments">${["Files", "Tests", "Git"].map(n => `<span class="${(s.sidebar === "git") === (n === "Git") ? "on" : ""}">${n}</span>`).join("")}</div>`;
   if (s.sidebar === "git") {
     const g = s.git;
     h += `<div class="git"><div class="sub"><span class="on">Changes</span><span>History</span><span>Branches</span></div>
@@ -520,7 +525,7 @@ function windowHTML(s) {
       <div class="acts"><span style="color:${g.drafting ? "var(--caret)" : "var(--muted)"}">✦ Draft</span><span class="commit ${g.go ? "go" : ""}">Commit 1 file ⌘↵</span></div></div>
       <div class="incommit" style="top:340px;opacity:${g.files}"><div class="h">IN THIS COMMIT</div><div class="file"><span class="cb">✓</span><span>cart.rs</span><span style="color:var(--muted)">src</span><span style="margin-left:auto;color:#86d6a2">+9</span><span style="color:#e88d8d">−1</span></div></div></div>`;
   } else {
-    h += `<div class="project" style="top:76px">SHOP</div><div class="tree" style="top:102px">${treeHTML(TREE.map(([n, d, k]) => [n, d, s.active === "test" ? k === "test" : n === "cart.rs" && !k]))}</div>`;
+    h += `<div class="sfield"><span>Search in files</span><span>⇧⌘F</span></div><div class="project" style="top:124px">SHOP</div><div class="tree" style="top:150px">${treeHTML(TREE.map(([n, d, k]) => [n, d, s.active === "test" ? k === "test" : n === "cart.rs" && !k]))}</div>`;
   }
   h += `</div><div class="code" style="bottom:${codeBottom}px">`;
   let y = 10 - s.scroll * lh, caretY = null, caretN = 1;
@@ -533,7 +538,12 @@ function windowHTML(s) {
     y += rh;
     if (r.caret) caretN = r.n;
     if (top > 900 || top + rh < -40) return;
-    if (r.prompt) { h += `<div class="prompt" style="top:${top + 6}px;opacity:${r.o}">${r.prompt}</div>`; return; }
+    if (r.prompt) {
+      // ⌘I: what to do, and under it Change or Ask, what goes with it, the model.
+      h += `<div class="prompt" style="top:${top + 6}px;opacity:${r.o}">${r.prompt}</div>`;
+      h += `<div class="prompt-sub" style="top:${top + 56}px;opacity:${r.o}"><span class="chip on">Change</span><span class="chip">Ask</span><span>⇧⇥ switch</span><span>with the file</span><span class="model">Claude Code</span></div>`;
+      return;
+    }
     if (r.hint) { h += `<div class="hint" style="top:${top + 8}px;opacity:${clamp(rh / lh)}"><span class="k">⇥</span>keep<span class="k">Esc</span>undo<span class="k">⌘I</span>adjust</div>`; return; }
     const text = r.cls === "del" ? r.text.match(/^\s*/)[0] + `<span class="struck">${colour(r.text.trim())}</span>` : colour(r.text);
     const bg = r.fadeBg !== undefined ? `background:rgba(104,201,140,${0.12 * r.fadeBg});` : "";
@@ -661,7 +671,7 @@ function aiState(t) {
       const inner = thinking
         ? `<span class="star" style="opacity:${0.45 + 0.55 * Math.abs(Math.sin(t * 5))}">✦</span><span class="grow" style="color:var(--muted)">Thinking…</span>`
         : `<span class="star">✦</span><span class="grow">${ask ? esc(ask) + `<span style="display:inline-block;width:2px;height:20px;background:var(--caret);vertical-align:-4px;margin-left:2px;opacity:${blink(t, T.ask.last(t), 0.4)}"></span>` : '<span class="ph">Describe a change, or ask a question</span>'}</span><span class="hintr">${ask ? "↵ change" : ""}</span>`;
-      s.rows.push({ prompt: inner, h: promptO * 1.6, o: promptO });
+      s.rows.push({ prompt: inner, h: promptO * 2.7, o: promptO });
     }
   });
   s.scroll = SHIP_LINE - 7;
