@@ -722,7 +722,7 @@ impl Palette {
         if query.is_empty() {
             let mut last = "";
             for (i, f) in features.iter().enumerate() {
-                let heading = (f.group != last).then(|| SharedString::from(f.group));
+                let heading = (f.group != last).then(|| crate::i18n::t(f.group));
                 last = f.group;
                 self.push_under(Item::Feature(i), heading, false);
             }
@@ -732,11 +732,15 @@ impl Palette {
             .iter()
             .enumerate()
             .filter_map(|(i, f)| {
-                if let Some((score, highlights)) = fuzzy::score(f.label, query) {
+                // (In the interface's language; its English name finds it too.)
+                if let Some((score, highlights)) = fuzzy::score(&crate::i18n::t(f.label), query) {
                     return Some((score + 10, i, highlights));
                 }
+                if let Some((score, _)) = fuzzy::score(f.label, query) {
+                    return Some((score + 5, i, Vec::new()));
+                }
                 // Its words or its group find it too ("browser", "git").
-                let words = format!("{} {}", f.group, f.hint);
+                let words = format!("{} {} {} {}", f.group, f.hint, crate::i18n::t(f.group), crate::i18n::t(f.hint));
                 fuzzy::score(&words, query).map(|(score, _)| (score - 10, i, Vec::new()))
             })
             .collect();
@@ -1338,21 +1342,22 @@ impl Palette {
             }
             Item::Feature(i) => {
                 let feature = &crate::features::ALL[i];
-                let marked = highlights_in(feature.label, 0);
+                let label = crate::i18n::t(feature.label);
+                let marked = highlights_in(&label, 0);
                 let keys = shortcut((feature.action)().as_ref(), cx);
                 let right = div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
                     .child(div().truncate().text_color(dim).child(if row.show_category {
-                        format!("{} · {}", feature.group, feature.hint)
+                        format!("{} · {}", crate::i18n::t(feature.group), crate::i18n::t(feature.hint))
                     } else {
-                        feature.hint.to_string()
+                        crate::i18n::t(feature.hint).to_string()
                     }))
                     .children(keys.map(|k| ui::key_cap(k, theme)));
                 (
                     div().text_size(px(ui::T_MD)).text_color(accent).child("›").into_any_element(),
-                    StyledText::new(feature.label).with_highlights(marked).into_any_element(),
+                    StyledText::new(label).with_highlights(marked).into_any_element(),
                     Some(right.into_any_element()),
                 )
             }

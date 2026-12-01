@@ -387,7 +387,7 @@ impl Welcome {
             .text_size(px(ui::T_LG))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .child(label.to_string())
+            .child(crate::i18n::t(label.to_string()))
             .child(div().text_size(px(ui::T_SM)).opacity(0.7).child(if cfg!(target_os = "macos") {
                 "↵"
             } else {
@@ -415,8 +415,8 @@ impl Welcome {
             .cursor_pointer()
             .when(active, |d| d.border_color(theme.caret).bg(theme.accent_soft))
             .when(!active, |d| d.border_color(theme.line_strong).hover(|d| d.bg(ui::hover(theme))))
-            .child(div().text_size(px(ui::T_LG)).text_color(theme.foreground).child(title.to_string()))
-            .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(line.to_string()))
+            .child(div().text_size(px(ui::T_LG)).text_color(theme.foreground).child(crate::i18n::t(title.to_string())))
+            .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(crate::i18n::t(line.to_string())))
     }
 
     /// A few lines of code in the chosen typeface and size, coloured by the theme.
@@ -746,10 +746,14 @@ impl Welcome {
                                         .text_size(px(30.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .child(title),
+                                        .child(crate::i18n::t(title)),
                                 )
                                 .child(
-                                    div().pb(px(10.)).text_size(px(15.)).text_color(theme.muted).child(sub.to_string()),
+                                    div()
+                                        .pb(px(10.))
+                                        .text_size(px(15.))
+                                        .text_color(theme.muted)
+                                        .child(crate::i18n::t(sub.to_string())),
                                 )
                                 .child(body),
                         ),
