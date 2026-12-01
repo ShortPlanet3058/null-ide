@@ -28,7 +28,9 @@
 - The sidebar can be made wider or narrower by its edge.
 - Everything by keys: the files (⌘⇧E, Esc back), the other side (⌘\), the Git panel,
   the tab's and the text's menus (Shift+F10), Settings and the welcome, the Tests and
-  Debug panels, branches, commits and pull requests, and more in ⌘K.
+  Debug panels, branches, commits and pull requests, and more in ⌘K. The Tests list
+  goes by arrows (Return to a test, Space runs it), and the Markdown preview's links
+  by Tab (Return follows one).
 - AI: models that are gone or busy give way to another of the provider's that answers,
   and say so; the suggested models are ones that answer today.
 - AI, redone around how it's used:

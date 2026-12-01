@@ -446,6 +446,9 @@ impl AiDrawer {
             }),
             tick: None,
             tasks: Default::default(),
+            links: Default::default(),
+            block: Default::default(),
+            lit_link: None,
             code_actions: Some(code_actions),
         };
         let blocks = crate::markdown_view::parse_located(text);
