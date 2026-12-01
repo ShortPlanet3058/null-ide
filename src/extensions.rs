@@ -956,6 +956,33 @@ mod tests {
         assert!(wrong.is_empty(), "parts missing or added: {wrong:#?}");
     }
 
+    /// The guide's extension (docs/extension-guide.md, docs/extensions/my-first): its theme
+    /// reads, and its command makes a list and takes it back.
+    #[test]
+    fn the_guide_s_extension_works() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/my-first");
+        let extension = read(&dir).unwrap();
+        assert!(extension.problems.is_empty(), "{:?}", extension.problems);
+        assert_eq!(extension.brings(), "a theme, a command");
+        assert!(extension.commands[0].for_file("notes.md") && !extension.commands[0].for_file("main.rs"));
+        let run = |text: &str| {
+            let request = crate::extension_code::Request {
+                command: "bullets",
+                text,
+                selection: true,
+                file: Some("notes.md"),
+                language: "Markdown",
+            };
+            extension.code.as_ref().unwrap().run(&request).unwrap().text.unwrap()
+        };
+        assert_eq!(run("milk\neggs\n"), "- milk\n- eggs\n");
+        assert_eq!(run("- milk\n- eggs\n"), "milk\neggs\n");
+        // The guide shows the same code as the example's.
+        let guide = std::fs::read_to_string(dir.join("../../extension-guide.md")).unwrap();
+        let code = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        assert!(guide.contains(code.trim()), "docs/extension-guide.md shows other code than my-first/src/lib.rs");
+    }
+
     #[test]
     fn commands_without_code_and_code_outside_are_said() {
         let dir = std::env::temp_dir().join(format!("null-ext-code-{}", std::process::id()));

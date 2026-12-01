@@ -1,5 +1,8 @@
 # Making an extension for Null
 
+New to it? [Your first extension](extension-guide.md) makes one step by step, in about
+fifteen minutes. This page is the reference: everything an extension can bring.
+
 An extension adds themes, languages, language servers, snippets, shortcuts, commands or
 the interface in another language to Null without Null being rebuilt. Most of it is data. Commands are code, as WebAssembly,
 run inside Null with nothing of the computer in reach: a command is given the selection

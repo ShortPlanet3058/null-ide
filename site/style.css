@@ -302,3 +302,15 @@ h2 { font-size: clamp(38px, 5.6vw, 72px); }
 .ext-meta a { color: var(--soft); }
 .page .ext-empty { color: var(--muted); }
 .page .ext-empty::marker { content: none; }
+
+/* ---------- the extension guide ---------- */
+.page .back { margin: 0 0 18px; font-size: 14px; }
+.page .back a { color: var(--muted); text-decoration: none; }
+.page .back a:hover { color: var(--text); }
+.page ol { padding-left: 22px; }
+.page ol li::marker { color: var(--amber); font-family: var(--mono); font-size: .9em; }
+.page code { color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; }
+.page pre.code { margin: 16px 0 20px; padding: 16px 18px; overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; font: 13.5px/1.65 var(--mono); color: var(--soft); }
+.page pre.code code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; }
+.page .guide-link { display: inline-block; margin-top: 6px; padding: 12px 20px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); text-decoration: none; font-weight: 500; transition: border-color .25s, color .25s; }
+.page .guide-link:hover { border-color: var(--amber); color: var(--amber); }

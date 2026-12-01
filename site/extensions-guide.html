@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your first extension · Null</title>
+  <meta name="description" content="Make an extension for Null in fifteen minutes: a theme, then a command.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Made from docs/extension-guide.md by scripts/guide-page.py: change the guide there. -->
+  <header class="nav solid">
+    <a class="mark" href="./">Null<span class="caret"></span></a>
+    <nav><a class="hide-s" href="./#features">Features</a><a href="extensions.html">Extensions</a><a class="hide-s" href="https://github.com/ShortPlanet3058/null-ide">GitHub</a><a class="nav-cta" href="./#download">Download</a></nav>
+  </header>
+  <main class="page guide">
+    <p class="back"><a href="extensions.html">← Extensions</a></p>
+    <h1>Your first extension</h1>
+    <p>An extension is a folder with an <code>extension.json</code> file in it. This page makes one in two steps: a theme, then a command. It takes about fifteen minutes. Everything an extension can bring is in <a href="https://github.com/ShortPlanet3058/null-ide/blob/dev/docs/extensions.md">the full reference</a>.</p>
+    <p>The finished extension is in <a href="https://github.com/ShortPlanet3058/null-ide/tree/dev/docs/extensions/my-first"><code>docs/extensions/my-first</code></a>.</p>
+    <h2>1. A theme</h2>
+    <p>Make a folder called <code>my-first</code> with two files in it.</p>
+    <p><code>extension.json</code> says what the extension brings:</p>
+    <pre class="code"><code>{
+  "id": "my-first",
+  "name": "My First",
+  "version": "0.1.0",
+  "themes": { "Ocean": "ocean.json" }
+}</code></pre>
+    <p><code>ocean.json</code> is the theme: one of Null's, with the colours you change.</p>
+    <pre class="code"><code>{
+  "based_on": "null",
+  "colors": {
+    "background": "#0b1622",
+    "caret": "#5fd7ff",
+    "keyword": "#5fd7ff",
+    "string": "#9ece6a"
+  }
+}</code></pre>
+    <p>Then, in Null:</p>
+    <ol><li>Open <strong>Settings → Extensions</strong>, click <strong>From a Folder…</strong> and choose <code>my-first</code>.</li><li>Press ⌘K and run <strong>Ocean Theme</strong>.</li></ol>
+    <p>Change a colour, then choose the folder again with <strong>From a Folder…</strong> to see it. To get every colour there is, run <strong>New Theme of Your Own…</strong> from ⌘K: it writes a file with all of them.</p>
+    <h2>2. A command</h2>
+    <p>A command is code that Null runs on the selection: it gets the selected text and gives text back. This one turns lines into a Markdown list, and back.</p>
+    <p>Commands are WebAssembly. This one is written in Rust, so you need <a href="https://rustup.rs">Rust</a> and its WebAssembly target:</p>
+    <pre class="code"><code>rustup target add wasm32-unknown-unknown</code></pre>
+    <p>In <code>my-first</code>, add a <code>Cargo.toml</code>:</p>
+    <pre class="code"><code>[package]
+name = "bullets"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"</code></pre>
+    <p>And <code>src/lib.rs</code>. The top is the command. The part at the bottom is how Null talks to it: copy it as it is into every extension.</p>
+    <pre class="code"><code>use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// What Null sends: the command's id and the selected text.
+#[derive(Deserialize)]
+struct Request {
+    command: String,
+    text: String,
+}
+
+/// What the extension does with it.
+fn run(request: Request) -&gt; Value {
+    match request.command.as_str() {
+        "bullets" =&gt; json!({ "text": bullets(&amp;request.text) }),
+        other =&gt; json!({ "error": format!("no command called {other}") }),
+    }
+}
+
+/// Each line made a "- " item, or back to plain lines if they all are already.
+fn bullets(text: &amp;str) -&gt; String {
+    let lines: Vec&lt;&amp;str&gt; = text.split('\n').collect();
+    let all_bullets = lines.iter().filter(|l| !l.trim().is_empty()).all(|l| l.starts_with("- "));
+    lines
+        .iter()
+        .map(|line| match (line.trim().is_empty(), all_bullets) {
+            (true, _) =&gt; line.to_string(),
+            (false, true) =&gt; line[2..].to_string(),
+            (false, false) =&gt; format!("- {line}"),
+        })
+        .collect::&lt;Vec&lt;_&gt;&gt;()
+        .join("\n")
+}
+
+// ---------- Null's side of it: copy as it is ----------
+
+#[unsafe(no_mangle)]
+pub extern "C" fn null_alloc(len: i32) -&gt; i32 {
+    let mut room = Vec::&lt;u8&gt;::with_capacity(len as usize);
+    let at = room.as_mut_ptr();
+    std::mem::forget(room);
+    at as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn null_run(at: i32, len: i32) -&gt; i64 {
+    let bytes = unsafe { Vec::from_raw_parts(at as *mut u8, len as usize, len as usize) };
+    let answer = match serde_json::from_slice(&amp;bytes) {
+        Ok(request) =&gt; run(request),
+        Err(e) =&gt; json!({ "error": e.to_string() }),
+    };
+    let answer: &amp;'static [u8] = serde_json::to_vec(&amp;answer).unwrap_or_default().leak();
+    (answer.as_ptr() as i64) &lt;&lt; 32 | answer.len() as i64
+}</code></pre>
+    <p>Build it, and put the result next to <code>extension.json</code>:</p>
+    <pre class="code"><code>cargo build --release --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/bullets.wasm .</code></pre>
+    <p>Tell <code>extension.json</code> about the code and its command:</p>
+    <pre class="code"><code>{
+  "id": "my-first",
+  "name": "My First",
+  "version": "0.1.0",
+  "themes": { "Ocean": "ocean.json" },
+  "code": "bullets.wasm",
+  "commands": [
+    { "id": "bullets", "title": "Bullet List", "files": ["md"] }
+  ]
+}</code></pre>
+    <p>Choose the folder again with <strong>From a Folder…</strong>. Then open a Markdown file, select a few lines, press ⌘K and run <strong>My First: Bullet List</strong>. Run it again to turn the list back into lines. ⌘Z undoes it.</p>
+    <p>The command only sees the text it's given. It can't read files, reach the network or run programs, and Null stops it if it runs for more than about a second.</p>
+    <h2>3. Share it</h2>
+    <p>Put the folder on GitHub, with the built <code>.wasm</code> in it. People install it by pasting the repository's link into <strong>Settings → Extensions</strong>. If the repository has releases, Null installs the latest one.</p>
+    <p>To have it listed in the catalog in Settings and on <a href="https://null-ide.com/extensions.html">null-ide.com/extensions</a>, open an <a href="https://github.com/ShortPlanet3058/null-ide/issues">issue</a> with its link.</p>
+    <h2>Going further</h2>
+    <p><a href="https://github.com/ShortPlanet3058/null-ide/blob/dev/docs/extensions.md">The full reference</a> covers everything else an extension can bring: languages Null doesn't know, language servers, snippets, shortcuts, the interface in another language, and what a command can answer. Three complete extensions are worth a look: <a href="https://github.com/ShortPlanet3058/null-ide/tree/dev/docs/extensions/zig">Zig</a>, <a href="https://github.com/ShortPlanet3058/null-ide/tree/dev/docs/extensions/encode">Encode</a> and <a href="https://github.com/ShortPlanet3058/null-ide/tree/dev/extensions/french">Français</a>.</p>
+  </main>
+  <footer class="foot">
+    <div class="foot-row">
+      <a class="mark" href="./">Null<span class="caret"></span></a>
+      <span class="foot-links"><a href="./">Home</a><a href="https://github.com/ShortPlanet3058/null-ide">GitHub</a><a href="extensions.html">Extensions</a><a href="privacy.html">Privacy</a><a href="code-signing.html">Code signing</a></span>
+    </div>
+    <p class="foot-legal">Null is free to use; its code is public, all rights reserved (<a href="https://github.com/ShortPlanet3058/null-ide/blob/main/LICENSE">license</a>).</p>
+  </footer>
+</body>
+</html>

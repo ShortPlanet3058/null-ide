@@ -10,6 +10,8 @@ out="${1:-$repo/target/site}"
 case "$out" in site|_site|*/site|*/_site) ;; *) echo "build-site: OUT should end in /site or /_site" >&2; exit 1 ;; esac
 rm -rf "$out"
 mkdir -p "$out/images" "$out/fonts"
+# The extension guide's page, made from docs/extension-guide.md (written once, there).
+python3 "$repo/scripts/guide-page.py" > /dev/null
 cp -R "$repo/site/." "$out/"
 cp "$repo"/docs/images/*.png "$out/images/"
 cp "$repo/packaging/null.svg" "$out/icon.svg"
