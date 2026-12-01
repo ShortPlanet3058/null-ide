@@ -584,7 +584,12 @@ pub struct Listed {
 
 /// The catalog, read from the web. Blocking: off the window's thread.
 pub fn catalog() -> Result<Vec<Listed>, String> {
-    let bytes = crate::download::fetch(CATALOG).map_err(|_| "The catalog can't be reached right now.".to_string())?;
+    let bytes = match crate::download::fetch(CATALOG) {
+        Ok(bytes) => bytes,
+        // (Not there yet: nothing listed, rather than a fault.)
+        Err(e) if e.contains("404") => return Ok(Vec::new()),
+        Err(_) => return Err("The catalog can't be reached right now.".into()),
+    };
     let list: Value = serde_json::from_slice(&bytes).map_err(|_| "The catalog can't be read.".to_string())?;
     let entries = list["extensions"].as_array().cloned().unwrap_or_default();
     Ok(entries
