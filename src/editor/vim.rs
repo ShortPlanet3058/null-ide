@@ -1707,7 +1707,8 @@ impl Editor {
         };
         let pattern = vim_pattern(&pattern);
         let pattern = if flags.contains('i') { format!("(?i){pattern}") } else { pattern };
-        let regex = Regex::new(&pattern).map_err(|_| format!("Can't search for {pattern}"))?;
+        let regex = Regex::new(&pattern)
+            .map_err(|_| crate::i18n::t_with("Can't search for {pattern}", &[("pattern", &pattern.to_string())]))?;
         let replacement = vim_replacement(&replacement);
         let all = flags.contains('g');
         let lines = if every_line {
@@ -1733,7 +1734,10 @@ impl Editor {
             edits.push((self.line_start(line)..self.line_end(line), new.into_owned()));
         }
         if count == 0 {
-            return Err(format!("Not found: {}", parts.first().cloned().unwrap_or_default()));
+            return Err(crate::i18n::t_with(
+                "Not found: {0}",
+                &[("0", &(parts.first().cloned().unwrap_or_default()).to_string())],
+            ));
         }
         let first = edits[0].0.start;
         self.apply_char_edits(edits, cx);

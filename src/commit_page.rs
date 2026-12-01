@@ -143,8 +143,15 @@ impl CommitPage {
                 }
                 Ok(conflicts) => {
                     let n = conflicts.len();
-                    let files = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
-                    cx.emit(CommitPageEvent::Said(format!("Conflicts in {files}: {}.", ui::resolve_each(cx))));
+                    let files = if n == 1 {
+                        "1 file".to_string()
+                    } else {
+                        crate::i18n::t_with("{n} files", &[("n", &n.to_string())])
+                    };
+                    cx.emit(CommitPageEvent::Said(crate::i18n::t_with(
+                        "Conflicts in {files}: {0}.",
+                        &[("files", &files.to_string()), ("0", &(ui::resolve_each(cx)).to_string())],
+                    )));
                     cx.emit(CommitPageEvent::Changed);
                     cx.emit(CommitPageEvent::Conflicts(conflicts));
                 }
@@ -178,7 +185,7 @@ impl CommitPage {
         let short = self.commit.short.clone();
         self.ask_then(
             (
-                format!("Check out {short}?"),
+                crate::i18n::t_with("Check out {short}?", &[("short", &short.to_string())]),
                 "The files go back to that commit, on no branch. Switch to a branch to come back.",
                 "Check Out",
             ),
@@ -193,7 +200,7 @@ impl CommitPage {
         let short = self.commit.short.clone();
         self.ask_then(
             (
-                format!("Revert {short}?"),
+                crate::i18n::t_with("Revert {short}?", &[("short", &short.to_string())]),
                 "A new commit takes its changes back (Undo Last Commit takes that back in turn).",
                 "Revert",
             ),
@@ -208,7 +215,7 @@ impl CommitPage {
         let short = self.commit.short.clone();
         self.ask_then(
             (
-                format!("Cherry-pick {short} onto this branch?"),
+                crate::i18n::t_with("Cherry-pick {short} onto this branch?", &[("short", &short.to_string())]),
                 "Its changes are applied here as a new commit.",
                 "Cherry-Pick",
             ),
@@ -230,7 +237,7 @@ impl Render for CommitPage {
         let (added, removed) = self.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         let files = match self.files.len() {
             1 => "1 file".to_string(),
-            n => format!("{n} files"),
+            n => crate::i18n::t_with("{n} files", &[("n", &n.to_string())]),
         };
         let body: String = self.message.split_once('\n').map(|(_, b)| b.trim().to_string()).unwrap_or_default();
         let button = |id: &'static str, label: &'static str| ui::button(id, label, &theme);
@@ -302,7 +309,10 @@ impl Render for CommitPage {
                         &theme,
                         cx.listener(|this, _: &(), _, cx| {
                             crate::system_clipboard::write(cx, ClipboardItem::new_string(this.commit.id.clone()));
-                            cx.emit(CommitPageEvent::Said(format!("Copied {}.", this.commit.id)));
+                            cx.emit(CommitPageEvent::Said(crate::i18n::t_with(
+                                "Copied {0}.",
+                                &[("0", &this.commit.id.to_string())],
+                            )));
                         }),
                     )),
             );

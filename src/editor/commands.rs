@@ -80,7 +80,11 @@ impl Editor {
         let at = self.selection.head;
         let Some((_, block)) = self.comment_marks() else { return };
         let Some((open, close)) = block else {
-            return self.show_notice(at, format!("{} has no block comments.", self.language_name()), cx);
+            return self.show_notice(
+                at,
+                crate::i18n::t_with("{0} has no block comments.", &[("0", &(self.language_name()).to_string())]),
+                cx,
+            );
         };
         let range = self.selection.range();
         let (first, _) = self.buffer.point(range.start);

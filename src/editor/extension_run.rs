@@ -53,12 +53,24 @@ impl Editor {
             this.update(cx, |this, cx| {
                 let at = this.selection.head;
                 if this.buffer.version() != version {
-                    let message = format!("The file changed while {title} ran: nothing done.");
+                    let message = crate::i18n::t_with(
+                        "The file changed while {title} ran: nothing done.",
+                        &[("title", &title.to_string())],
+                    );
                     return this.show_notice(at, message, cx);
                 }
                 let answer = match answer {
                     Ok(answer) => answer,
-                    Err(e) => return this.show_notice(at, format!("{title} didn't work: {e}."), cx),
+                    Err(e) => {
+                        return this.show_notice(
+                            at,
+                            crate::i18n::t_with(
+                                "{title} didn't work: {e}.",
+                                &[("title", &title.to_string()), ("e", &e.to_string())],
+                            ),
+                            cx,
+                        );
+                    }
                 };
                 if let Some(error) = answer.error {
                     return this.show_notice(at, format!("{title}: {error}"), cx);

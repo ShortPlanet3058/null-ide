@@ -763,8 +763,15 @@ impl TerminalView {
             TermEvent::ClipboardStore(_, text) => {
                 let count = text.chars().count();
                 crate::system_clipboard::write(cx, ClipboardItem::new_string(text));
-                let what = if count == 1 { "1 character".to_string() } else { format!("{count} characters") };
-                cx.emit(TerminalEvent::Notice(format!("A program in the terminal copied {what} to the clipboard")));
+                let what = if count == 1 {
+                    "1 character".to_string()
+                } else {
+                    crate::i18n::t_with("{count} characters", &[("count", &count.to_string())])
+                };
+                cx.emit(TerminalEvent::Notice(crate::i18n::t_with(
+                    "A program in the terminal copied {what} to the clipboard",
+                    &[("what", &what.to_string())],
+                )));
             }
             TermEvent::ClipboardLoad(_, format) => {
                 let text = crate::system_clipboard::read(cx).and_then(|item| item.text()).unwrap_or_default();
@@ -1172,7 +1179,10 @@ impl TerminalView {
             this.update(cx, |this, cx| {
                 this.ai = None;
                 match (failed, crate::terminal_ai::command_in(&answer)) {
-                    (Some(error), _) => cx.emit(TerminalEvent::Notice(format!("Couldn't write the command: {error}"))),
+                    (Some(error), _) => cx.emit(TerminalEvent::Notice(crate::i18n::t_with(
+                        "Couldn't write the command: {error}",
+                        &[("error", &error.to_string())],
+                    ))),
                     (None, None) => cx.emit(TerminalEvent::Notice("AI gave no command for that.".into())),
                     // The line changed meanwhile (a paste, a drop): what's erased would be
                     // something else.
@@ -1225,7 +1235,7 @@ impl TerminalView {
                         crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                         crate::ai::AiEvent::Done => *done = true,
                         crate::ai::AiEvent::Failed(error) => {
-                            *answer = format!("Couldn't ask: {error}");
+                            *answer = crate::i18n::t_with("Couldn't ask: {error}", &[("error", &error.to_string())]);
                             *done = true;
                         }
                     }
@@ -1742,7 +1752,7 @@ impl TerminalView {
         let count = match (find.current, find.matches.len()) {
             _ if empty => String::new(),
             (_, 0) => "No matches".into(),
-            (Some(i), n) => format!("{} of {n}", i + 1),
+            (Some(i), n) => crate::i18n::t_with("{0} of {n}", &[("0", &(i + 1).to_string()), ("n", &n.to_string())]),
             (None, n) => n.to_string(),
         };
         Some(
@@ -1836,14 +1846,12 @@ impl TerminalView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.muted)
-                                        .child(format!("Why {command} went wrong")),
-                                )
+                                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(
+                                    crate::i18n::t_with(
+                                        "Why {command} went wrong",
+                                        &[("command", &command.to_string())],
+                                    ),
+                                ))
                                 .child(
                                     crate::ui::icon_button("ai-explain-close", "icons/x.svg", "Close", &theme)
                                         .on_click(cx.listener(|this, _, window, cx| {

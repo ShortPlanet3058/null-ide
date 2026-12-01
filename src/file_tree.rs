@@ -1379,12 +1379,12 @@ impl FileTree {
         }
         let what = match paths.as_slice() {
             [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            many => format!("{} items", many.len()),
+            many => crate::i18n::t_with("{0} items", &[("0", &(many.len()).to_string())]),
         };
         let note = if cut {
             format!("{what}: {} in a folder moves it there.", crate::ui::keys(&PasteFiles, "⌘V", cx))
         } else {
-            format!("Copied {what}.")
+            crate::i18n::t_with("Copied {what}.", &[("what", &what.to_string())])
         };
         cx.set_global(FileClipboard { paths, cut });
         cx.emit(FileTreeEvent::Notice(note));
@@ -1419,7 +1419,10 @@ impl FileTree {
         // Two with one name (`a/index.ts`, `b/index.ts`) can't both go there: none go.
         let mut names = HashSet::new();
         if let Some(twice) = paths.iter().filter_map(|p| p.file_name()).find(|name| !names.insert(*name)) {
-            let message = format!("Two of these are called {}: they can't share a folder", twice.to_string_lossy());
+            let message = crate::i18n::t_with(
+                "Two of these are called {0}: they can't share a folder",
+                &[("0", &(twice.to_string_lossy()).to_string())],
+            );
             return cx.emit(FileTreeEvent::Notice(message));
         }
         // Each of what's dragged: those already there stay.
@@ -1533,17 +1536,28 @@ impl FileTree {
         let (question, detail) = match picked.as_slice() {
             [] => return,
             [entry] => (
-                format!(
-                    "Move the {} “{}” to the {}?",
-                    if entry.is_dir { "folder" } else { "file" },
-                    entry.name,
-                    fs_ops::TRASH
+                crate::i18n::t_with(
+                    if entry.is_dir {
+                        "Move the folder “{1}” to the {2}?"
+                    } else {
+                        "Move the file “{1}” to the {2}?"
+                    },
+                    &[("1", &entry.name.to_string()), ("2", &crate::i18n::t(fs_ops::TRASH).to_string())],
                 ),
-                format!("You can restore it from the {}.", fs_ops::TRASH),
+                crate::i18n::t_with(
+                    "You can restore it from the {0}.",
+                    &[("0", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                ),
             ),
             several => (
-                format!("Move these {} items to the {}?", several.len(), fs_ops::TRASH),
-                format!("You can restore them from the {}.", fs_ops::TRASH),
+                crate::i18n::t_with(
+                    "Move these {0} items to the {1}?",
+                    &[("0", &(several.len()).to_string()), ("1", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                ),
+                crate::i18n::t_with(
+                    "You can restore them from the {0}.",
+                    &[("0", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                ),
             ),
         };
         self.to_trash = picked;
@@ -1586,8 +1600,11 @@ impl FileTree {
         // One line says it all (a second would replace the first).
         let mut notice = match moved {
             0 => String::new(),
-            1 => format!("Moved 1 item to the {}", fs_ops::TRASH),
-            n => format!("Moved {n} items to the {}", fs_ops::TRASH),
+            1 => crate::i18n::t_with("Moved 1 item to the {0}", &[("0", &crate::i18n::t(fs_ops::TRASH).to_string())]),
+            n => crate::i18n::t_with(
+                "Moved {n} items to the {0}",
+                &[("n", &n.to_string()), ("0", &crate::i18n::t(fs_ops::TRASH).to_string())],
+            ),
         };
         if !problems.is_empty() {
             if !notice.is_empty() {
@@ -1615,7 +1632,10 @@ impl FileTree {
                 self.selected = self.entry_at(next).map(|e| e.path.clone());
                 window.focus(&self.focus_handle);
                 cx.emit(FileTreeEvent::Trashed(entry.path.clone()));
-                cx.emit(FileTreeEvent::Notice(format!("Moved {} to the {}.", entry.name, fs_ops::TRASH)));
+                cx.emit(FileTreeEvent::Notice(crate::i18n::t_with(
+                    "Moved {0} to the {1}.",
+                    &[("0", &entry.name.to_string()), ("1", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                )));
                 cx.notify();
             }
             Err(message) => cx.emit(FileTreeEvent::Notice(message)),
@@ -2050,8 +2070,11 @@ impl FileTree {
                     }
                     _ => (entry.path.clone(), Vec::new()),
                 };
-                let name: SharedString =
-                    if along.is_empty() { entry.name.clone() } else { format!("{} items", along.len() + 1).into() };
+                let name: SharedString = if along.is_empty() {
+                    entry.name.clone()
+                } else {
+                    crate::i18n::t_with("{0} items", &[("0", &(along.len() + 1).to_string())]).into()
+                };
                 let dragged = DraggedEntry { path: held, name, also: along };
                 let tint = theme.accent_soft;
                 let row_el = base

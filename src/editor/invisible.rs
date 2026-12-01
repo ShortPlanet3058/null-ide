@@ -260,7 +260,7 @@ impl Editor {
         let message = match count {
             0 => "No invisible characters here".to_string(),
             1 => "1 invisible character taken out".to_string(),
-            n => format!("{n} invisible characters taken out"),
+            n => crate::i18n::t_with("{n} invisible characters taken out", &[("n", &n.to_string())]),
         };
         if count > 0 {
             self.apply_char_edits(edits, cx);

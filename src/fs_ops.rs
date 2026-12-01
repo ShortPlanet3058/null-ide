@@ -22,10 +22,11 @@ pub fn create_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name, true)?;
     let path = dir.join(name.trim());
     if crate::project_fs::exists(&path) {
-        return Err(format!("{} already exists", name.trim()));
+        return Err(crate::i18n::t_with("{0} already exists", &[("0", &(name.trim()).to_string())]));
     }
     if let Some(parent) = path.parent() {
-        crate::project_fs::create_dir_all(parent).map_err(|e| format!("Couldn't create the folder: {e}"))?;
+        crate::project_fs::create_dir_all(parent)
+            .map_err(|e| crate::i18n::t_with("Couldn't create the folder: {e}", &[("e", &e.to_string())]))?;
     }
     if let Some(at) = crate::remote::of(&path) {
         return match crate::remote::create_new(&at) {
@@ -33,15 +34,17 @@ pub fn create_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
                 crate::project_fs::forget(&path);
                 Ok(path)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("{} already exists", name.trim())),
-            Err(e) => Err(format!("Couldn't create the file: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(crate::i18n::t_with("{0} already exists", &[("0", &(name.trim()).to_string())]))
+            }
+            Err(e) => Err(crate::i18n::t_with("Couldn't create the file: {e}", &[("e", &e.to_string())])),
         };
     }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| format!("Couldn't create the file: {e}"))?;
+        .map_err(|e| crate::i18n::t_with("Couldn't create the file: {e}", &[("e", &e.to_string())]))?;
     Ok(path)
 }
 
@@ -49,9 +52,10 @@ pub fn create_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name, true)?;
     let path = dir.join(name.trim());
     if crate::project_fs::exists(&path) {
-        return Err(format!("{} already exists", name.trim()));
+        return Err(crate::i18n::t_with("{0} already exists", &[("0", &(name.trim()).to_string())]));
     }
-    crate::project_fs::create_dir_all(&path).map_err(|e| format!("Couldn't create the folder: {e}"))?;
+    crate::project_fs::create_dir_all(&path)
+        .map_err(|e| crate::i18n::t_with("Couldn't create the folder: {e}", &[("e", &e.to_string())]))?;
     Ok(path)
 }
 
@@ -60,7 +64,8 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if target == path {
         return Ok(target);
     }
-    crate::project_fs::rename(path, &target).map_err(|e| format!("Couldn't rename: {e}"))?;
+    crate::project_fs::rename(path, &target)
+        .map_err(|e| crate::i18n::t_with("Couldn't rename: {e}", &[("e", &e.to_string())]))?;
     Ok(target)
 }
 
@@ -73,7 +78,10 @@ pub fn move_target(path: &Path, dir: &Path) -> Result<PathBuf, String> {
         return Err("A folder can't go inside itself".into());
     }
     if target != path && crate::project_fs::exists(&target) {
-        return Err(format!("{} already has a {}", folder_name(dir), name.to_string_lossy()));
+        return Err(crate::i18n::t_with(
+            "{0} already has a {1}",
+            &[("0", &(folder_name(dir)).to_string()), ("1", &(name.to_string_lossy()).to_string())],
+        ));
     }
     Ok(target)
 }
@@ -93,7 +101,8 @@ pub fn move_path(path: &Path, target: &Path) -> Result<PathBuf, String> {
     }
     let dir = target.parent().ok_or("Nowhere to move it")?;
     let checked = move_target(path, dir)?;
-    crate::project_fs::rename(path, &checked).map_err(|e| format!("Couldn't move: {e}"))?;
+    crate::project_fs::rename(path, &checked)
+        .map_err(|e| crate::i18n::t_with("Couldn't move: {e}", &[("e", &e.to_string())]))?;
     Ok(checked)
 }
 
@@ -104,7 +113,7 @@ pub fn rename_target(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     // On case-insensitive disks "readme" and "README" are the same file: changing case is
     // fine. On case-sensitive ones they can be two files, and the other one must stay.
     if target != path && crate::project_fs::exists(&target) && !same_file(path, &target) {
-        return Err(format!("{} already exists", new_name.trim()));
+        return Err(crate::i18n::t_with("{0} already exists", &[("0", &(new_name.trim()).to_string())]));
     }
     Ok(target)
 }
@@ -113,7 +122,8 @@ pub fn rename_target(path: &Path, new_name: &str) -> Result<PathBuf, String> {
 pub fn duplicate(path: &Path) -> Result<PathBuf, String> {
     let dir = path.parent().ok_or("Nowhere to copy it")?;
     let target = copy_name(path, dir)?;
-    copy_recursively(path, &target).map_err(|e| format!("Couldn't duplicate: {e}"))?;
+    copy_recursively(path, &target)
+        .map_err(|e| crate::i18n::t_with("Couldn't duplicate: {e}", &[("e", &e.to_string())]))?;
     Ok(target)
 }
 
@@ -126,7 +136,12 @@ pub fn copy_into(path: &Path, dir: &Path) -> Result<PathBuf, String> {
     let name = path.file_name().ok_or("Nothing to copy")?;
     let target = dir.join(name);
     let target = if crate::project_fs::exists(&target) { copy_name(path, dir)? } else { target };
-    copy_recursively(path, &target).map_err(|e| format!("Couldn't copy {}: {e}", name.to_string_lossy()))?;
+    copy_recursively(path, &target).map_err(|e| {
+        crate::i18n::t_with(
+            "Couldn't copy {0}: {e}",
+            &[("0", &(name.to_string_lossy()).to_string()), ("e", &e.to_string())],
+        )
+    })?;
     Ok(target)
 }
 
@@ -142,7 +157,11 @@ fn copy_name(path: &Path, dir: &Path) -> Result<PathBuf, String> {
     };
     let ext = if is_dir { None } else { path.extension().map(|e| e.to_string_lossy().into_owned()) };
     let name = |n: usize| {
-        let copy = if n == 1 { format!("{stem} copy") } else { format!("{stem} copy {n}") };
+        let copy = if n == 1 {
+            crate::i18n::t_with("{stem} copy", &[("stem", &stem.to_string())])
+        } else {
+            crate::i18n::t_with("{stem} copy {n}", &[("stem", &stem.to_string()), ("n", &n.to_string())])
+        };
         match &ext {
             Some(ext) => format!("{copy}.{ext}"),
             None => copy,
@@ -313,7 +332,8 @@ pub const MOVE_TO_TRASH: &str = if cfg!(windows) { "Move to Recycle Bin" } else 
 pub fn move_to_trash(path: &Path) -> Result<(), String> {
     if let Some(at) = crate::remote::of(path) {
         crate::project_fs::forget(path);
-        return crate::remote::trash(&at).map_err(|e| format!("Couldn't move to the server's Trash: {e}"));
+        return crate::remote::trash(&at)
+            .map_err(|e| crate::i18n::t_with("Couldn't move to the server's Trash: {e}", &[("e", &e.to_string())]));
     }
     #[allow(unused_mut)]
     let mut context = trash::TrashContext::default();

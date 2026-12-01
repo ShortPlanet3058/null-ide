@@ -160,8 +160,18 @@ impl Editor {
         let repeat = self.repeat_offered()?;
         let key = if cfg!(target_os = "macos") { "⇥" } else { "Tab" };
         let count = repeat.places.len();
-        let places = if count == 1 { "1 more place".to_string() } else { format!("{count} more places") };
-        Some((self.buffer.point(repeat.at.start).0, format!("{key} same change in {places}")))
+        let places = if count == 1 {
+            "1 more place".to_string()
+        } else {
+            crate::i18n::t_with("{count} more places", &[("count", &count.to_string())])
+        };
+        Some((
+            self.buffer.point(repeat.at.start).0,
+            crate::i18n::t_with(
+                "{key} same change in {places}",
+                &[("key", &key.to_string()), ("places", &places.to_string())],
+            ),
+        ))
     }
 
     /// ⇥: the change made at the next place after the caret (round to the first).

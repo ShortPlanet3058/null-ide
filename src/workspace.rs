@@ -1250,9 +1250,12 @@ impl Workspace {
                     let pattern = format!("/{}{}", names.join("/"), if *folder { "/" } else { "" });
                     match crate::settings::hide_in_project(&root, &pattern, cx) {
                         Ok(()) => this.show_notice(
-                            format!(
-                                "{pattern} hidden from the files, {} and search (this project's settings)",
-                                ui::keys(&TogglePalette, "⌘P", cx)
+                            crate::i18n::t_with(
+                                "{pattern} hidden from the files, {0} and search (this project's settings)",
+                                &[
+                                    ("pattern", &pattern.to_string()),
+                                    ("0", &(ui::keys(&TogglePalette, "⌘P", cx)).to_string()),
+                                ],
                             ),
                             cx,
                         ),
@@ -1270,7 +1273,7 @@ impl Workspace {
             cx.subscribe(&lsp, |this, _, event, cx| match event {
                 crate::lsp_store::LspEvent::Installed(result) => {
                     let message = match result {
-                        Ok(name) => format!("{name} is installed"),
+                        Ok(name) => crate::i18n::t_with("{name} is installed", &[("name", &name.to_string())]),
                         Err(reason) => reason.clone(),
                     };
                     this.show_notice(message, cx);
@@ -2199,8 +2202,11 @@ impl Workspace {
         if status == git::FileStatus::Deleted {
             let root = self.roots.root_for(path).to_path_buf();
             let message = match git::revert(&root, path, status) {
-                Ok(()) => format!("Restored {}.", path.file_name().unwrap_or_default().to_string_lossy()),
-                Err(error) => format!("Couldn't restore it: {error}"),
+                Ok(()) => crate::i18n::t_with(
+                    "Restored {0}.",
+                    &[("0", &(path.file_name().unwrap_or_default().to_string_lossy()).to_string())],
+                ),
+                Err(error) => crate::i18n::t_with("Couldn't restore it: {error}", &[("error", &error.to_string())]),
             };
             self.show_notice(message, cx);
             self.refresh_git_status(cx);
@@ -2243,7 +2249,10 @@ impl Workspace {
                         let subject = message.lines().next().unwrap_or_default().to_string();
                         this.git_view.update(cx, |view, cx| view.set_message(&message, cx));
                         this.show_notice(
-                            format!("Undid “{subject}”: its changes are back, ready for the next commit."),
+                            crate::i18n::t_with(
+                                "Undid “{subject}”: its changes are back, ready for the next commit.",
+                                &[("subject", &subject.to_string())],
+                            ),
                             cx,
                         );
                     }
@@ -2266,13 +2275,16 @@ impl Workspace {
         let root = self.git_root.clone();
         let files = match self.repo_changes().len() {
             1 => "1 file's changes".to_string(),
-            n => format!("{n} files' changes"),
+            n => crate::i18n::t_with("{n} files' changes", &[("n", &n.to_string())]),
         };
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { git::set_aside(&root) }).await;
             this.update(cx, |this, cx| {
                 let notice = match result {
-                    Ok(()) => format!("Set {files} aside: Bring Back Changes returns them."),
+                    Ok(()) => crate::i18n::t_with(
+                        "Set {files} aside: Bring Back Changes returns them.",
+                        &[("files", &files.to_string())],
+                    ),
                     Err(error) => error,
                 };
                 this.show_notice(notice, cx);
@@ -2303,9 +2315,16 @@ impl Workspace {
                     Ok(conflicts) if conflicts.is_empty() => this.show_notice("Brought the changes back.".into(), cx),
                     Ok(conflicts) => {
                         let n = conflicts.len();
-                        let files = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                        let files = if n == 1 {
+                            "1 file".to_string()
+                        } else {
+                            crate::i18n::t_with("{n} files", &[("n", &n.to_string())])
+                        };
                         this.show_notice(
-                            format!("Brought back, with conflicts in {files}: {}.", ui::resolve_each(cx)),
+                            crate::i18n::t_with(
+                                "Brought back, with conflicts in {files}: {0}.",
+                                &[("files", &files.to_string()), ("0", &(ui::resolve_each(cx)).to_string())],
+                            ),
                             cx,
                         );
                         this.open_first_conflict(conflicts, window, cx);
@@ -2470,7 +2489,7 @@ impl Workspace {
             }
             this.update(cx, |this, cx| {
                 let notice = match result {
-                    Ok(branch) => format!("On {branch}"),
+                    Ok(branch) => crate::i18n::t_with("On {branch}", &[("branch", &branch.to_string())]),
                     Err(error) => error,
                 };
                 this.show_notice(notice, cx);
@@ -2493,7 +2512,7 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Info,
-            &format!("Bring your changes along to {}?", branch.name),
+            &crate::i18n::t_with("Bring your changes along to {0}?", &[("0", &branch.name.to_string())]),
             Some("Switching as they are would overwrite them. Null sets them aside, switches, and puts them back."),
             &["Bring Them Along", "Cancel"],
             cx,
@@ -2507,14 +2526,23 @@ impl Workspace {
                 cx.background_executor().spawn(async move { git::switch_carrying_changes(&root, &branch) }).await;
             this.update_in(cx, |this, window, cx| {
                 let notice = match &result {
-                    Ok(conflicts) if conflicts.is_empty() => format!("On {name}, with your changes."),
+                    Ok(conflicts) if conflicts.is_empty() => {
+                        crate::i18n::t_with("On {name}, with your changes.", &[("name", &name.to_string())])
+                    }
                     Ok(conflicts) => {
                         let files = if conflicts.len() == 1 {
                             "1 file".to_string()
                         } else {
-                            format!("{} files", conflicts.len())
+                            crate::i18n::t_with("{0} files", &[("0", &(conflicts.len()).to_string())])
                         };
-                        format!("On {name}; your changes conflict in {files}: {}.", ui::resolve_each(cx))
+                        crate::i18n::t_with(
+                            "On {name}; your changes conflict in {files}: {0}.",
+                            &[
+                                ("name", &name.to_string()),
+                                ("files", &files.to_string()),
+                                ("0", &(ui::resolve_each(cx)).to_string()),
+                            ],
+                        )
                     }
                     Err(error) => error.clone(),
                 };
@@ -2591,7 +2619,10 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if past.is_empty() {
-                    return this.show_notice(format!("{name} has no history yet."), cx);
+                    return this.show_notice(
+                        crate::i18n::t_with("{name} has no history yet.", &[("name", &name.to_string())]),
+                        cx,
+                    );
                 }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -2607,12 +2638,19 @@ impl Workspace {
                             Past::Commit(c) => {
                                 format!("{}\t{} · {} · {}", c.subject, c.author, git::ago(c.time, now), c.short)
                             }
-                            Past::Saved(_) => format!("Saved\t{}", git::ago(p.time(), now)),
+                            Past::Saved(_) => {
+                                crate::i18n::t_with("Saved\t{0}", &[("0", &(git::ago(p.time(), now)).to_string())])
+                            }
                         },
                         kind: crate::palette::LocationKind::Commit,
                     })
                     .collect();
-                this.open_locations(format!("History of {name}"), locations, window, cx);
+                this.open_locations(
+                    crate::i18n::t_with("History of {name}", &[("name", &name.to_string())]),
+                    locations,
+                    window,
+                    cx,
+                );
                 this.history = Some((path, past));
             })
             .ok();
@@ -2706,7 +2744,7 @@ impl Workspace {
                         this.update(cx, |this, cx| {
                             // (The message keeps what was in it.)
                             finished(cx);
-                            this.show_notice(format!("Couldn't write the message: {error}"), cx);
+                            this.show_notice(crate::i18n::t_with("Couldn't write the message: {error}", &[("error", &error.to_string())]), cx);
                         })
                         .ok();
                         return;
@@ -2757,7 +2795,7 @@ impl Workspace {
         crate::system_clipboard::write(cx, gpui::ClipboardItem::new_string(block));
         let what =
             if first == last { format!("line {}", first + 1) } else { format!("lines {}–{}", first + 1, last + 1) };
-        self.show_notice(format!("Copied {what} as a code block."), cx);
+        self.show_notice(crate::i18n::t_with("Copied {what} as a code block.", &[("what", &what.to_string())]), cx);
     }
 
     /// Markdown (the selection, or the whole file) on the clipboard as formatted text too:
@@ -2818,7 +2856,13 @@ impl Workspace {
             return self.show_notice("Couldn't read the saved file: your changes are still here.".into(), cx);
         }
         let undo = ui::keys(&crate::editor::Undo, "⌘Z", cx);
-        self.show_notice(format!("Back as it was saved: {undo} brings your changes back."), cx);
+        self.show_notice(
+            crate::i18n::t_with(
+                "Back as it was saved: {undo} brings your changes back.",
+                &[("undo", &undo.to_string())],
+            ),
+            cx,
+        );
     }
 
     /// Organize Imports: the language server's own (sorted, the unused ones gone), for the
@@ -2882,12 +2926,17 @@ impl Workspace {
                     Ok(link) => {
                         crate::system_clipboard::write(cx, gpui::ClipboardItem::new_string(link));
                         if first == last {
-                            format!("Copied a link to line {first}.")
+                            crate::i18n::t_with("Copied a link to line {first}.", &[("first", &first.to_string())])
                         } else {
-                            format!("Copied a link to lines {first}–{last}.")
+                            crate::i18n::t_with(
+                                "Copied a link to lines {first}–{last}.",
+                                &[("first", &first.to_string()), ("last", &last.to_string())],
+                            )
                         }
                     }
-                    Err(error) => format!("Couldn't make a link: {error}"),
+                    Err(error) => {
+                        crate::i18n::t_with("Couldn't make a link: {error}", &[("error", &error.to_string())])
+                    }
                 };
                 this.show_notice(notice, cx);
             })
@@ -2931,7 +2980,13 @@ impl Workspace {
             return self.show_notice("Couldn't read that file.".into(), cx);
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.compare_editor(editor, other, &format!("Against {name}"), &format!("Same as {name}."), cx);
+        self.compare_editor(
+            editor,
+            other,
+            &crate::i18n::t_with("Against {name}", &[("name", &name.to_string())]),
+            &crate::i18n::t_with("Same as {name}.", &[("name", &name.to_string())]),
+            cx,
+        );
     }
 
     fn compare_editor(
@@ -2955,12 +3010,24 @@ impl Workspace {
     fn compare_with(&mut self, path: &Path, commit: git::FileCommit, window: &mut Window, cx: &mut Context<Self>) {
         let encoding = crate::encoding::read(path).map(|(_, e)| e).unwrap_or_default();
         let Some(before) = git::file_at(path, &commit, encoding) else {
-            return self.show_notice(format!("Couldn't read the file as of {}.", commit.short), cx);
+            return self.show_notice(
+                crate::i18n::t_with("Couldn't read the file as of {0}.", &[("0", &commit.short.to_string())]),
+                cx,
+            );
         };
         self.open_file(path.to_path_buf(), window, cx);
         let Some(editor) = self.active_editor().cloned() else { return };
-        let since = format!("Since {} “{}”", commit.short, commit.subject);
-        self.compare_editor(&editor, before, &since, &format!("Unchanged since {}.", commit.short), cx);
+        let since = crate::i18n::t_with(
+            "Since {0} “{1}”",
+            &[("0", &commit.short.to_string()), ("1", &commit.subject.to_string())],
+        );
+        self.compare_editor(
+            &editor,
+            before,
+            &since,
+            &crate::i18n::t_with("Unchanged since {0}.", &[("0", &commit.short.to_string())]),
+            cx,
+        );
     }
 
     /// The file against a version Null wrote over: what changed since, to keep or take back.
@@ -2979,7 +3046,10 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let ago = git::ago(saved.time / 1000, now);
-        let (what, same) = (format!("Against the version saved {ago}"), format!("Same as the version saved {ago}."));
+        let (what, same) = (
+            crate::i18n::t_with("Against the version saved {ago}", &[("ago", &ago.to_string())]),
+            crate::i18n::t_with("Same as the version saved {ago}.", &[("ago", &ago.to_string())]),
+        );
         self.compare_editor(&editor, before, &what, &same, cx);
     }
 
@@ -2998,14 +3068,27 @@ impl Workspace {
                 .spawn(async move { git::fetch(&root).map(|()| git::ahead_behind(&root)) })
                 .await;
             this.update(cx, |this, cx| {
-                let commits = |n: usize| if n == 1 { "1 commit".to_string() } else { format!("{n} commits") };
+                let commits = |n: usize| {
+                    if n == 1 {
+                        "1 commit".to_string()
+                    } else {
+                        crate::i18n::t_with("{n} commits", &[("n", &n.to_string())])
+                    }
+                };
                 let notice = match result {
                     Ok(Some((0, 0))) => "Up to date.".to_string(),
-                    Ok(Some((ahead, 0))) => format!("{} to push.", commits(ahead)),
-                    Ok(Some((0, behind))) => format!("{} to pull.", commits(behind)),
-                    Ok(Some((ahead, behind))) => format!("{} to pull, {} to push.", commits(behind), commits(ahead)),
+                    Ok(Some((ahead, 0))) => {
+                        crate::i18n::t_with("{0} to push.", &[("0", &(commits(ahead)).to_string())])
+                    }
+                    Ok(Some((0, behind))) => {
+                        crate::i18n::t_with("{0} to pull.", &[("0", &(commits(behind)).to_string())])
+                    }
+                    Ok(Some((ahead, behind))) => crate::i18n::t_with(
+                        "{0} to pull, {1} to push.",
+                        &[("0", &(commits(behind)).to_string()), ("1", &(commits(ahead)).to_string())],
+                    ),
                     Ok(None) => "Fetched. This branch isn't on the remote yet.".to_string(),
-                    Err(error) => format!("Couldn't fetch: {error}"),
+                    Err(error) => crate::i18n::t_with("Couldn't fetch: {error}", &[("error", &error.to_string())]),
                 };
                 this.show_notice(notice, cx);
                 this.refresh_git(cx);
@@ -3025,15 +3108,22 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { git::pull(&root) }).await;
             this.update_in(cx, |this, window, cx| {
-                let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                let files = |n: usize| {
+                    if n == 1 {
+                        "1 file".to_string()
+                    } else {
+                        crate::i18n::t_with("{n} files", &[("n", &n.to_string())])
+                    }
+                };
                 let notice = match &result {
                     Ok(git::Pulled::UpToDate) => "Already up to date.".to_string(),
                     Ok(git::Pulled::Commits(1)) => "Pulled 1 commit.".to_string(),
-                    Ok(git::Pulled::Commits(n)) => format!("Pulled {n} commits."),
-                    Ok(git::Pulled::Conflicts(paths)) => {
-                        format!("Pulled, with conflicts in {}: {}.", files(paths.len()), ui::resolve_each(cx))
-                    }
-                    Err(error) => format!("Couldn't pull: {error}"),
+                    Ok(git::Pulled::Commits(n)) => crate::i18n::t_with("Pulled {n} commits.", &[("n", &n.to_string())]),
+                    Ok(git::Pulled::Conflicts(paths)) => crate::i18n::t_with(
+                        "Pulled, with conflicts in {0}: {1}.",
+                        &[("0", &(files(paths.len())).to_string()), ("1", &(ui::resolve_each(cx)).to_string())],
+                    ),
+                    Err(error) => crate::i18n::t_with("Couldn't pull: {error}", &[("error", &error.to_string())]),
                 };
                 this.show_notice(notice, cx);
                 this.refresh_git(cx);
@@ -3062,8 +3152,8 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { git::push(&root) }).await;
             this.update(cx, |this, cx| {
                 let notice = match result {
-                    Ok(branch) => format!("Pushed {branch}."),
-                    Err(error) => format!("Couldn't push: {error}"),
+                    Ok(branch) => crate::i18n::t_with("Pushed {branch}.", &[("branch", &branch.to_string())]),
+                    Err(error) => crate::i18n::t_with("Couldn't push: {error}", &[("error", &error.to_string())]),
                 };
                 this.show_notice(notice, cx);
                 this.refresh_git(cx);
@@ -3078,14 +3168,17 @@ impl Workspace {
     fn discard_changes(&mut self, path: PathBuf, status: git::FileStatus, window: &mut Window, cx: &mut Context<Self>) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let detail = if status == git::FileStatus::Added {
-            format!("It's new since the last commit: it goes to the {}.", crate::fs_ops::TRASH)
+            crate::i18n::t_with(
+                "It's new since the last commit: it goes to the {0}.",
+                &[("0", &crate::i18n::t(crate::fs_ops::TRASH).to_string())],
+            )
         } else {
             "It goes back to how it was at the last commit.".to_string()
         };
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Discard the changes to {name}?"),
+            &crate::i18n::t_with("Discard the changes to {name}?", &[("name", &name.to_string())]),
             Some(&detail),
             &["Discard", "Cancel"],
             cx,
@@ -3099,8 +3192,14 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { git::revert(&root, &reverting, status) }).await;
             this.update(cx, |this, cx| {
                 match &result {
-                    Ok(()) => this.show_notice(format!("Discarded the changes to {name}."), cx),
-                    Err(error) => this.show_notice(format!("Couldn't discard them: {error}"), cx),
+                    Ok(()) => this.show_notice(
+                        crate::i18n::t_with("Discarded the changes to {name}.", &[("name", &name.to_string())]),
+                        cx,
+                    ),
+                    Err(error) => this.show_notice(
+                        crate::i18n::t_with("Couldn't discard them: {error}", &[("error", &error.to_string())]),
+                        cx,
+                    ),
                 }
                 for tab in &this.tabs {
                     if result.is_ok() && tab.editor.read(cx).path().is_some_and(|p| same_file(p, &path)) {
@@ -3122,12 +3221,19 @@ impl Workspace {
         if count == 0 {
             return;
         }
-        let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
+        let files = if count == 1 {
+            "1 file".to_string()
+        } else {
+            crate::i18n::t_with("{count} files", &[("count", &count.to_string())])
+        };
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Discard every change in {files}?"),
-            Some(&format!("They go back to the last commit. New files go to the {}.", crate::fs_ops::TRASH)),
+            &crate::i18n::t_with("Discard every change in {files}?", &[("files", &files.to_string())]),
+            Some(&crate::i18n::t_with(
+                "They go back to the last commit. New files go to the {0}.",
+                &[("0", &crate::i18n::t(crate::fs_ops::TRASH).to_string())],
+            )),
             &["Discard", "Cancel"],
             cx,
         );
@@ -3230,7 +3336,10 @@ impl Workspace {
                 // (A new case for the same name, on a disk that ignores case, is the same file.)
                 if !from.exists() || (to != from && to.exists() && !crate::fs_ops::same_file(&from, &to)) {
                     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    return this.show_notice(format!("Couldn't move it: {name} is taken there."), cx);
+                    return this.show_notice(
+                        crate::i18n::t_with("Couldn't move it: {name} is taken there.", &[("name", &name.to_string())]),
+                        cx,
+                    );
                 }
                 // Moved first: if that fails (no room, no right, another disk), nothing that
                 // names it has been changed to a place it isn't.
@@ -3254,12 +3363,26 @@ impl Workspace {
                 });
                 this.lsp.read(cx).did_rename(&from, &to);
                 match changed {
-                    Some((_, _, failed)) if !failed.is_empty() => {
-                        this.show_notice(format!("Renamed, but couldn't update {}.", failed.join(", ")), cx)
-                    }
+                    Some((_, _, failed)) if !failed.is_empty() => this.show_notice(
+                        crate::i18n::t_with(
+                            "Renamed, but couldn't update {0}.",
+                            &[("0", &(failed.join(", ")).to_string())],
+                        ),
+                        cx,
+                    ),
                     Some((_, files, _)) if files > 0 => {
-                        let which = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
-                        this.show_notice(format!("Renamed, and updated {which} that named it."), cx)
+                        let which = if files == 1 {
+                            "1 file".to_string()
+                        } else {
+                            crate::i18n::t_with("{files} files", &[("files", &files.to_string())])
+                        };
+                        this.show_notice(
+                            crate::i18n::t_with(
+                                "Renamed, and updated {which} that named it.",
+                                &[("which", &which.to_string())],
+                            ),
+                            cx,
+                        )
                     }
                     _ => {}
                 }
@@ -3420,7 +3543,13 @@ impl Workspace {
         if meta.as_ref().is_some_and(|m| !m.is_file() && !m.is_dir()) {
             let name =
                 path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-            return self.show_notice(format!("{name} isn't a file Null can open (a pipe, socket or device)."), cx);
+            return self.show_notice(
+                crate::i18n::t_with(
+                    "{name} isn't a file Null can open (a pipe, socket or device).",
+                    &[("name", &name.to_string())],
+                ),
+                cx,
+            );
         }
         let size = meta.map_or(0, |m| m.len());
         let editor = if size > READ_IN_BACKGROUND_FROM || remote {
@@ -3550,7 +3679,12 @@ impl Workspace {
         if self.live_preview.as_ref().is_none_or(|live| live.root != root) {
             match crate::live_preview::LivePreview::start(root) {
                 Ok(live) => self.live_preview = Some(live),
-                Err(e) => return self.show_notice(format!("Couldn't start the preview: {e}"), cx),
+                Err(e) => {
+                    return self.show_notice(
+                        crate::i18n::t_with("Couldn't start the preview: {e}", &[("e", &e.to_string())]),
+                        cx,
+                    );
+                }
             }
         }
         if let Some(url) = self.live_preview.as_ref().and_then(|live| live.url_of(&path)) {
@@ -3899,7 +4033,10 @@ impl Workspace {
                         if let Some(problem) =
                             cx.try_global::<crate::user_keys::KeyProblems>().and_then(|p| p.0.first().cloned())
                         {
-                            this.show_notice(format!("Shortcut {problem}."), cx);
+                            this.show_notice(
+                                crate::i18n::t_with("Shortcut {problem}.", &[("problem", &problem.to_string())]),
+                                cx,
+                            );
                         }
                     }
                     cx.notify();
@@ -3974,7 +4111,13 @@ impl Workspace {
                 EditorEvent::SaveFailed(message) => this.show_notice(message.clone(), cx),
                 EditorEvent::ChangedOnDisk => {
                     let name = editor.read(cx).file_name();
-                    this.show_notice(format!("{name} changed on disk. Your unsaved edits were kept."), cx);
+                    this.show_notice(
+                        crate::i18n::t_with(
+                            "{name} changed on disk. Your unsaved edits were kept.",
+                            &[("name", &name.to_string())],
+                        ),
+                        cx,
+                    );
                 }
                 EditorEvent::SaveConflict => this.resolve_save_conflict(editor.clone(), window, cx),
                 EditorEvent::Rename { position, new_name } => {
@@ -4008,9 +4151,18 @@ impl Workspace {
                         this.update_in(cx, |this, window, cx| {
                             let locations = this.location_rows(found, cx);
                             if locations.len() <= 1 {
-                                return this.show_notice(format!("{name} isn't used anywhere else."), cx);
+                                return this.show_notice(
+                                    crate::i18n::t_with(
+                                        "{name} isn't used anywhere else.",
+                                        &[("name", &name.to_string())],
+                                    ),
+                                    cx,
+                                );
                             }
-                            let title = format!("{} uses of {name}", locations.len());
+                            let title = crate::i18n::t_with(
+                                "{0} uses of {name}",
+                                &[("0", &(locations.len()).to_string()), ("name", &name.to_string())],
+                            );
                             this.open_locations(title, locations, window, cx);
                         })
                         .ok();
@@ -4133,7 +4285,10 @@ impl Workspace {
             }
             this.update_in(cx, |this, window, cx| match removing {
                 Ok(()) => window.dispatch_action(Box::new(Quit), cx),
-                Err(error) => this.show_notice(format!("Couldn't uninstall: {error}"), cx),
+                Err(error) => this.show_notice(
+                    crate::i18n::t_with("Couldn't uninstall: {error}", &[("error", &error.to_string())]),
+                    cx,
+                ),
             })
             .ok();
         })
@@ -4189,17 +4344,17 @@ impl Workspace {
         };
         let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == dir));
         let message = match result {
-            Ok(()) if on_path || dir.starts_with("/usr/local") => {
-                format!("Installed {}: try “null .” in a terminal.", target.display())
+            Ok(()) if on_path || dir.starts_with("/usr/local") => crate::i18n::t_with(
+                "Installed {0}: try “null .” in a terminal.",
+                &[("0", &(target.display()).to_string())],
+            ),
+            Ok(()) => crate::i18n::t_with(
+                "Installed {0}. Add {1} to your PATH to use “null” from a terminal.",
+                &[("0", &(target.display()).to_string()), ("1", &(dir.display()).to_string())],
+            ),
+            Err(error) => {
+                crate::i18n::t_with("Couldn't install the command: {error}", &[("error", &error.to_string())])
             }
-            Ok(()) => {
-                format!(
-                    "Installed {}. Add {} to your PATH to use “null” from a terminal.",
-                    target.display(),
-                    dir.display()
-                )
-            }
-            Err(error) => format!("Couldn't install the command: {error}"),
         };
         self.show_notice(message, cx);
     }
@@ -4685,8 +4840,8 @@ impl Workspace {
             return true;
         }
         let message = match dirty.as_slice() {
-            [one] => format!("Save changes to {}?", one.read(cx).file_name()),
-            many => format!("Save changes to {} files?", many.len()),
+            [one] => crate::i18n::t_with("Save changes to {0}?", &[("0", &(one.read(cx).file_name()).to_string())]),
+            many => crate::i18n::t_with("Save changes to {0} files?", &[("0", &(many.len()).to_string())]),
         };
         let answer = crate::modal::ask(
             window,
@@ -4942,8 +5097,15 @@ impl Workspace {
                 });
             }
         }
-        let files = if backups.len() == 1 { "1 file".to_string() } else { format!("{} files", backups.len()) };
-        let mut notice = format!("Brought back unsaved changes to {files} from last time");
+        let files = if backups.len() == 1 {
+            "1 file".to_string()
+        } else {
+            crate::i18n::t_with("{0} files", &[("0", &(backups.len()).to_string())])
+        };
+        let mut notice = crate::i18n::t_with(
+            "Brought back unsaved changes to {files} from last time",
+            &[("files", &files.to_string())],
+        );
         if changed_on_disk > 0 {
             notice.push_str(", though a file changed on disk since: check before saving");
         }
@@ -5097,7 +5259,13 @@ impl Workspace {
             .collect();
         // (All saved: nothing to say.)
         if count > 1 && !unsaved.is_empty() {
-            self.show_notice(format!("Couldn't write {}; the rest are saved.", unsaved.join(", ")), cx);
+            self.show_notice(
+                crate::i18n::t_with(
+                    "Couldn't write {0}; the rest are saved.",
+                    &[("0", &(unsaved.join(", ")).to_string())],
+                ),
+                cx,
+            );
         }
     }
 
@@ -5117,7 +5285,10 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("{name} changed on disk since you started editing it."),
+            &crate::i18n::t_with(
+                "{name} changed on disk since you started editing it.",
+                &[("name", &name.to_string())],
+            ),
             Some("Saving writes your version over it. Reloading takes the one on disk, losing your edits."),
             &["Save Mine", "Reload from Disk", "Cancel"],
             cx,
@@ -5203,7 +5374,7 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Info,
-            &format!("Null {}", env!("CARGO_PKG_VERSION")),
+            &crate::i18n::t_with("Null {0}", &[("0", &(env!("CARGO_PKG_VERSION")).to_string())]),
             Some(&detail),
             &["OK"],
             cx,
@@ -5282,7 +5453,10 @@ impl Workspace {
         }
         self.roots_changed(window, cx);
         let names: Vec<String> = added.iter().map(|p| crate::roots::ProjectRoots::name(p)).collect();
-        self.show_notice(format!("Added {} to the window.", names.join(", ")), cx);
+        self.show_notice(
+            crate::i18n::t_with("Added {0} to the window.", &[("0", &(names.join(", ")).to_string())]),
+            cx,
+        );
     }
 
     /// Remove Folder from Window: it goes from the files, search and the rest; nothing on
@@ -5329,10 +5503,14 @@ impl Workspace {
         let folders: Vec<PathBuf> = paths.iter().filter(|p| p.is_dir()).cloned().collect();
         let names: Vec<String> = folders.iter().map(|p| crate::roots::ProjectRoots::name(p)).collect();
         let title = match names.as_slice() {
-            [one] => {
-                format!("Add “{one}” to this window, or copy it into “{}”?", crate::roots::ProjectRoots::name(&into))
-            }
-            _ => format!("Add these {} folders to this window, or copy them in?", names.len()),
+            [one] => crate::i18n::t_with(
+                "Add “{one}” to this window, or copy it into “{0}”?",
+                &[("one", &one.to_string()), ("0", &(crate::roots::ProjectRoots::name(&into)).to_string())],
+            ),
+            _ => crate::i18n::t_with(
+                "Add these {0} folders to this window, or copy them in?",
+                &[("0", &(names.len()).to_string())],
+            ),
         };
         let answer = crate::modal::ask(
             window,
@@ -5398,7 +5576,7 @@ impl Workspace {
                 let start = crate::wsl::windows_path(distro, home.as_deref().unwrap_or("/"));
                 this.open_palette_with(
                     PaletteKind::Path(PathFor::Folder),
-                    Some(format!("A folder in {distro}")),
+                    Some(crate::i18n::t_with("A folder in {distro}", &[("distro", &distro.to_string())])),
                     Vec::new(),
                     window,
                     cx,
@@ -5410,7 +5588,10 @@ impl Workspace {
                 if found.len() > 1 {
                     let others: Vec<String> =
                         found[1..].iter().map(|(_, d)| format!("\\\\wsl.localhost\\{d}")).collect();
-                    this.show_notice(format!("Other distributions: {}", others.join(", ")), cx);
+                    this.show_notice(
+                        crate::i18n::t_with("Other distributions: {0}", &[("0", &(others.join(", ")).to_string())]),
+                        cx,
+                    );
                 }
             })
             .ok();
@@ -5422,7 +5603,7 @@ impl Workspace {
     /// the window is Null's own empty folder); not when another folder was opened meanwhile.
     pub fn reopen_server_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = crate::remote::of(&path) else { return };
-        self.show_notice(format!("Connecting to {}…", server.host), cx);
+        self.show_notice(crate::i18n::t_with("Connecting to {0}…", &[("0", &server.host.to_string())]), cx);
         cx.spawn_in(window, async move |this, cx| {
             let host = server.host.clone();
             let reached = cx.background_executor().spawn(async move { crate::remote::connect(&host) }).await;
@@ -5448,7 +5629,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.show_notice(format!("Connecting to {host}…"), cx);
+        self.show_notice(crate::i18n::t_with("Connecting to {host}…", &[("host", &host.to_string())]), cx);
         cx.spawn_in(window, async move |this, cx| {
             let asked = host.clone();
             let reached = cx.background_executor().spawn(async move { crate::remote::connect(&asked) }).await;
@@ -5473,7 +5654,7 @@ impl Workspace {
     /// Connects to `host` (off the main thread: it can take a moment), then asks for a
     /// folder there, from its home folder; or says why it couldn't.
     fn connect_to_server(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_notice(format!("Connecting to {host}…"), cx);
+        self.show_notice(crate::i18n::t_with("Connecting to {host}…", &[("host", &host.to_string())]), cx);
         cx.spawn_in(window, async move |this, cx| {
             let asked = host.clone();
             let home = cx.background_executor().spawn(async move { crate::remote::connect(&asked) }).await;
@@ -5483,7 +5664,7 @@ impl Workspace {
                     this.notice = None;
                     this.open_palette_with(
                         PaletteKind::Path(PathFor::Folder),
-                        Some(format!("A folder on {host}")),
+                        Some(crate::i18n::t_with("A folder on {host}", &[("host", &host.to_string())])),
                         Vec::new(),
                         window,
                         cx,
@@ -5617,7 +5798,12 @@ impl Workspace {
         use Category::*;
         let settings = cx.global::<Settings>();
         let current = |on: bool| if on { " (current)" } else { "" };
-        let ai_label = |id: ProviderId| format!("Use {}{}", id.label(), current(settings.ai.provider == id));
+        let ai_label = |id: ProviderId| {
+            crate::i18n::t_with(
+                "Use {0}{1}",
+                &[("0", &(id.label()).to_string()), ("1", &(current(settings.ai.provider == id)).to_string())],
+            )
+        };
         let theme_label = |name: ThemeName| {
             format!("{} Theme{}", name.label(), current(settings.theme == name && settings.own_theme.is_none()))
         };
@@ -5693,7 +5879,11 @@ impl Workspace {
             (App, "Install Shell Command".into(), Box::new(InstallShellCommand)),
             (Edit, "Organise Imports".into(), Box::new(OrganizeImports)),
             (File, "Rename File…".into(), Box::new(RenameFile)),
-            (File, format!("Move File to {}…", crate::fs_ops::TRASH), Box::new(TrashFile)),
+            (
+                File,
+                crate::i18n::t_with("Move File to {0}…", &[("0", &crate::i18n::t(crate::fs_ops::TRASH).to_string())]),
+                Box::new(TrashFile),
+            ),
             (File, "Copy Path".into(), Box::new(CopyFilePath)),
             (File, "Copy Relative Path".into(), Box::new(CopyRelativeFilePath)),
             (File, crate::file_tree::REVEAL_LABEL.into(), Box::new(RevealFile)),
@@ -5823,7 +6013,11 @@ impl Workspace {
         if let Some(Readiness::Missing { server } | Readiness::InstallFailed { server }) =
             self.active_editor().and_then(|e| e.read(cx).readiness(cx))
         {
-            commands.push((App, format!("Install {} Language Server", server.label), Box::new(InstallLanguageServer)));
+            commands.push((
+                App,
+                crate::i18n::t_with("Install {0} Language Server", &[("0", &server.label.to_string())]),
+                Box::new(InstallLanguageServer),
+            ));
         }
         // (Windows and Linux have their own uninstallers.)
         if cfg!(target_os = "macos") && app_bundle().is_some() {
@@ -5931,20 +6125,26 @@ impl Workspace {
                 ),
                 (
                     File,
-                    format!("Save Automatically After a Pause{}", current(settings.auto_save == AutoSave::AfterPause)),
+                    crate::i18n::t_with(
+                        "Save Automatically After a Pause{0}",
+                        &[("0", &(current(settings.auto_save == AutoSave::AfterPause)).to_string())],
+                    ),
                     Box::new(AutoSaveAfterPause),
                 ),
                 (
                     File,
-                    format!(
-                        "Save Automatically When Leaving a File{}",
-                        current(settings.auto_save == AutoSave::WhenLeaving)
+                    crate::i18n::t_with(
+                        "Save Automatically When Leaving a File{0}",
+                        &[("0", &(current(settings.auto_save == AutoSave::WhenLeaving)).to_string())],
                     ),
                     Box::new(AutoSaveWhenLeaving),
                 ),
                 (
                     File,
-                    format!("Don't Save Automatically{}", current(settings.auto_save == AutoSave::Off)),
+                    crate::i18n::t_with(
+                        "Don't Save Automatically{0}",
+                        &[("0", &(current(settings.auto_save == AutoSave::Off)).to_string())],
+                    ),
                     Box::new(AutoSaveOff),
                 ),
                 (Go, "Show Info at Cursor".into(), Box::new(ShowInfo)),
@@ -6055,11 +6255,14 @@ impl Workspace {
         if let Some(editor) = self.active_editor().filter(|e| e.read(cx).path().is_some()) {
             let now = editor.read(cx).encoding;
             for encoding in crate::encoding::Encoding::ALL {
-                let label = format!("Encoding: Reopen as {}", encoding.label());
+                let label = crate::i18n::t_with("Encoding: Reopen as {0}", &[("0", &(encoding.label()).to_string())]);
                 commands.push((File, label, Box::new(crate::editor::ReopenWithEncoding { encoding })));
             }
             for encoding in crate::encoding::Encoding::ALL {
-                let label = format!("Encoding: Save as {}{}", encoding.label(), current(encoding == now));
+                let label = crate::i18n::t_with(
+                    "Encoding: Save as {0}{1}",
+                    &[("0", &(encoding.label()).to_string()), ("1", &(current(encoding == now)).to_string())],
+                );
                 commands.push((File, label, Box::new(crate::editor::SaveWithEncoding { encoding })));
             }
         }
@@ -6070,7 +6273,10 @@ impl Workspace {
             let mut names: Vec<&'static str> = crate::editor::language_names().into_iter().collect();
             names.sort_by_key(|name| *name != now);
             for name in names {
-                let label = format!("Language: {name}{}", current(name == now));
+                let label = crate::i18n::t_with(
+                    "Language: {name}{0}",
+                    &[("name", &name.to_string()), ("0", &(current(name == now)).to_string())],
+                );
                 commands.push((View, label, Box::new(crate::editor::SetLanguage { name })));
             }
         }
@@ -6489,7 +6695,13 @@ impl Workspace {
         let ai = &cx.global::<Settings>().ai;
         if ai.enabled && ai.provider == ProviderId::Off {
             let keys = crate::palette::shortcut(&OpenSettings, cx).map(|k| format!(" ({k})")).unwrap_or_default();
-            self.show_notice(format!("AI is on. Choose where answers come from in Settings → AI{keys}."), cx);
+            self.show_notice(
+                crate::i18n::t_with(
+                    "AI is on. Choose where answers come from in Settings → AI{keys}.",
+                    &[("keys", &keys.to_string())],
+                ),
+                cx,
+            );
         }
     }
 
@@ -6591,7 +6803,13 @@ impl Workspace {
         rows.sort_by(|a, b| (&a.path, a.position.line).cmp(&(&b.path, b.position.line)));
         if rows.is_empty() {
             let mark = ui::keys(&crate::editor::ToggleBookmark, "⌘F2", cx);
-            self.show_notice(format!("No bookmarks yet: {mark} marks the cursor's line."), cx);
+            self.show_notice(
+                crate::i18n::t_with(
+                    "No bookmarks yet: {mark} marks the cursor's line.",
+                    &[("mark", &mark.to_string())],
+                ),
+                cx,
+            );
             return;
         }
         self.open_locations("Bookmarks".into(), rows, window, cx);
@@ -6614,7 +6832,13 @@ impl Workspace {
             let made =
                 std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, crate::snippets::new_file(name)));
             if let Err(error) = made {
-                return self.show_notice(format!("Couldn't make {}: {error}", file.display()), cx);
+                return self.show_notice(
+                    crate::i18n::t_with(
+                        "Couldn't make {0}: {error}",
+                        &[("0", &(file.display()).to_string()), ("error", &error.to_string())],
+                    ),
+                    cx,
+                );
             }
         }
         self.open_file(file, window, cx);
@@ -6807,7 +7031,13 @@ impl Workspace {
         let on_disk = std::fs::read_to_string(path).unwrap_or_default();
         if on_disk != change.after {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            return self.show_notice(format!("{name} changed since the task: open it to review it there."), cx);
+            return self.show_notice(
+                crate::i18n::t_with(
+                    "{name} changed since the task: open it to review it there.",
+                    &[("name", &name.to_string())],
+                ),
+                cx,
+            );
         }
         let hunks = crate::editor::hunks(&change.before, &change.after);
         let (before, after) = match (index, keep) {
@@ -6830,7 +7060,13 @@ impl Workspace {
                     .map_err(|e| e.to_string())
             };
             if let Err(error) = written {
-                return self.show_notice(format!("Couldn't change {}: {error}", path.display()), cx);
+                return self.show_notice(
+                    crate::i18n::t_with(
+                        "Couldn't change {0}: {error}",
+                        &[("0", &(path.display()).to_string()), ("error", &error.to_string())],
+                    ),
+                    cx,
+                );
             }
         }
         change.before = before;
@@ -6972,8 +7208,15 @@ impl Workspace {
             }
         }
         if saved > 0 {
-            let files = if saved == 1 { "1 file".to_string() } else { format!("{saved} files") };
-            self.show_notice(format!("Saved {files} so the task sees them."), cx);
+            let files = if saved == 1 {
+                "1 file".to_string()
+            } else {
+                crate::i18n::t_with("{saved} files", &[("saved", &saved.to_string())])
+            };
+            self.show_notice(
+                crate::i18n::t_with("Saved {files} so the task sees them.", &[("files", &files.to_string())]),
+                cx,
+            );
         }
         let title: String = text.chars().take(40).collect();
         let child: Arc<std::sync::Mutex<Option<std::process::Child>>> = Arc::default();
@@ -7075,10 +7318,19 @@ impl Workspace {
             }
         }
         let count = changes.len();
-        let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
+        let files = if count == 1 {
+            "1 file".to_string()
+        } else {
+            crate::i18n::t_with("{count} files", &[("count", &count.to_string())])
+        };
         let message = match (&result, count) {
-            (Ok(summary), 0) => format!("The task changed nothing. {summary}"),
-            (Ok(summary), _) => format!("Changed {files}: review them from the status bar. {summary}"),
+            (Ok(summary), 0) => {
+                crate::i18n::t_with("The task changed nothing. {summary}", &[("summary", &summary.to_string())])
+            }
+            (Ok(summary), _) => crate::i18n::t_with(
+                "Changed {files}: review them from the status bar. {summary}",
+                &[("files", &files.to_string()), ("summary", &summary.to_string())],
+            ),
             (Err(error), 0) => error.clone(),
             (Err(error), _) => format!("{error} It changed {files} before stopping: review them from the status bar."),
         };
@@ -7155,8 +7407,11 @@ impl Workspace {
         let change = changes[index].clone();
         if change.kind == crate::ai_task::ChangeKind::Deleted {
             let message = match crate::ai_task::undo(&change) {
-                Ok(()) => format!("Restored {}.", change.path.file_name().unwrap_or_default().to_string_lossy()),
-                Err(error) => format!("Couldn't restore it: {error}"),
+                Ok(()) => crate::i18n::t_with(
+                    "Restored {0}.",
+                    &[("0", &(change.path.file_name().unwrap_or_default().to_string_lossy()).to_string())],
+                ),
+                Err(error) => crate::i18n::t_with("Couldn't restore it: {error}", &[("error", &error.to_string())]),
             };
             changes.remove(index);
             self.show_notice(message, cx);
@@ -7270,7 +7525,13 @@ impl Workspace {
                 let (text, dirty) = (editor.read(cx).buffer.to_string(), editor.read(cx).buffer.is_dirty());
                 if change.kind == crate::ai_task::ChangeKind::Added && text.is_empty() {
                     if let Err(error) = crate::ai_task::undo(change) {
-                        self.show_notice(format!("Couldn't move {} to the Trash: {error}", path.display()), cx);
+                        self.show_notice(
+                            crate::i18n::t_with(
+                                "Couldn't move {0} to the Trash: {error}",
+                                &[("0", &(path.display()).to_string()), ("error", &error.to_string())],
+                            ),
+                            cx,
+                        );
                     }
                 } else if dirty && text != change.after {
                     editor.update(cx, |editor, cx| editor.save_to_disk(cx));
@@ -7341,10 +7602,13 @@ impl Workspace {
         }
         let message = match (failed.is_empty(), left.is_empty()) {
             (true, true) => "Every file is back as it was before the task.".to_string(),
-            (true, false) => {
-                format!("Undone, except {}: you edited them too, so they're left as they are.", left.join(", "))
+            (true, false) => crate::i18n::t_with(
+                "Undone, except {0}: you edited them too, so they're left as they are.",
+                &[("0", &(left.join(", ")).to_string())],
+            ),
+            (false, _) => {
+                crate::i18n::t_with("Couldn't undo everything: {0}", &[("0", &(failed.join("; ")).to_string())])
             }
-            (false, _) => format!("Couldn't undo everything: {}", failed.join("; ")),
         };
         self.refresh_bubble_review(cx);
         self.show_notice(message, cx);
@@ -7429,9 +7693,20 @@ impl Workspace {
                 }
             }
         }
-        let matches = if replaced == 1 { "1 match".to_string() } else { format!("{replaced} matches") };
-        let files = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
-        let mut message = format!("Replaced {matches} in {files}");
+        let matches = if replaced == 1 {
+            "1 match".to_string()
+        } else {
+            crate::i18n::t_with("{replaced} matches", &[("replaced", &replaced.to_string())])
+        };
+        let files = if files == 1 {
+            "1 file".to_string()
+        } else {
+            crate::i18n::t_with("{files} files", &[("files", &files.to_string())])
+        };
+        let mut message = crate::i18n::t_with(
+            "Replaced {matches} in {files}",
+            &[("matches", &matches.to_string()), ("files", &files.to_string())],
+        );
         if !failed.is_empty() {
             message.push_str(&format!(". Couldn't write {}", failed.join(", ")));
         }
@@ -7526,8 +7801,8 @@ impl Workspace {
             }
             GitViewEvent::Committed(result, whole) => {
                 let notice = match result {
-                    Ok(id) => format!("Committed {id}."),
-                    Err(error) => format!("Couldn't commit: {error}"),
+                    Ok(id) => crate::i18n::t_with("Committed {id}.", &[("id", &id.to_string())]),
+                    Err(error) => crate::i18n::t_with("Couldn't commit: {error}", &[("error", &error.to_string())]),
                 };
                 if result.is_ok() {
                     self.end_reviews_of(whole, cx);
@@ -7563,8 +7838,8 @@ impl Workspace {
         let asked = rebase.then(|| {
             crate::modal::ask(window,
                 PromptLevel::Info,
-                &format!("Rebase {here} onto {branch}?"),
-                Some(&format!("Its commits are redone one by one on top of {branch}. They become new commits, so any already pushed would need a force push.")),
+                &crate::i18n::t_with("Rebase {here} onto {branch}?", &[("here", &here.to_string()), ("branch", &branch.to_string())]),
+                Some(&crate::i18n::t_with("Its commits are redone one by one on top of {branch}. They become new commits, so any already pushed would need a force push.", &[("branch", &branch.to_string())])),
                 &["Rebase", "Cancel"],
                 cx,
             )
@@ -7584,13 +7859,28 @@ impl Workspace {
                 .spawn(async move { if rebase { git::rebase_onto(&root, &b) } else { git::merge_in(&root, &b) } })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                let files = |n: usize| {
+                    if n == 1 {
+                        "1 file".to_string()
+                    } else {
+                        crate::i18n::t_with("{n} files", &[("n", &n.to_string())])
+                    }
+                };
                 let notice = match &result {
-                    Ok(conflicts) if conflicts.is_empty() && rebase => format!("Rebased onto {branch}."),
-                    Ok(conflicts) if conflicts.is_empty() => format!("Merged {branch} in."),
-                    Ok(conflicts) => format!("Conflicts in {}: {}.", files(conflicts.len()), ui::resolve_each(cx)),
-                    Err(error) if rebase => format!("Couldn't rebase: {error}"),
-                    Err(error) => format!("Couldn't merge: {error}"),
+                    Ok(conflicts) if conflicts.is_empty() && rebase => {
+                        crate::i18n::t_with("Rebased onto {branch}.", &[("branch", &branch.to_string())])
+                    }
+                    Ok(conflicts) if conflicts.is_empty() => {
+                        crate::i18n::t_with("Merged {branch} in.", &[("branch", &branch.to_string())])
+                    }
+                    Ok(conflicts) => crate::i18n::t_with(
+                        "Conflicts in {0}: {1}.",
+                        &[("0", &(files(conflicts.len())).to_string()), ("1", &(ui::resolve_each(cx)).to_string())],
+                    ),
+                    Err(error) if rebase => {
+                        crate::i18n::t_with("Couldn't rebase: {error}", &[("error", &error.to_string())])
+                    }
+                    Err(error) => crate::i18n::t_with("Couldn't merge: {error}", &[("error", &error.to_string())]),
                 };
                 this.show_notice(notice, cx);
                 this.refresh_git(cx);
@@ -7622,7 +7912,7 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Stop {}?", joining_name(state.kind)),
+            &crate::i18n::t_with("Stop {0}?", &[("0", &(joining_name(state.kind)).to_string())]),
             Some("Everything goes back to how it was before, including conflicts already resolved."),
             &["Stop", "Cancel"],
             cx,
@@ -7635,7 +7925,10 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { git::stop_joining(&root, state.kind) }).await;
             this.update(cx, |this, cx| {
                 let notice = match result {
-                    Ok(()) => format!("Stopped {}: back as before.", joining_name(state.kind)),
+                    Ok(()) => crate::i18n::t_with(
+                        "Stopped {0}: back as before.",
+                        &[("0", &(joining_name(state.kind)).to_string())],
+                    ),
                     Err(error) => error,
                 };
                 this.show_notice(notice, cx);
@@ -7664,17 +7957,26 @@ impl Workspace {
                 let other = state.other.clone();
                 let (title, buttons, decisions) = match kind {
                     git::Undecided::DeletedThere => (
-                        format!("{name} was changed here and deleted in {other}."),
+                        crate::i18n::t_with(
+                            "{name} was changed here and deleted in {other}.",
+                            &[("name", &name.to_string()), ("other", &other.to_string())],
+                        ),
                         ["Keep It", "Delete It", "Cancel"],
                         [git::Decision::Keep, git::Decision::Delete],
                     ),
                     git::Undecided::DeletedHere => (
-                        format!("{name} was deleted here and changed in {other}."),
+                        crate::i18n::t_with(
+                            "{name} was deleted here and changed in {other}.",
+                            &[("name", &name.to_string()), ("other", &other.to_string())],
+                        ),
                         ["Keep It", "Delete It", "Cancel"],
                         [git::Decision::Keep, git::Decision::Delete],
                     ),
                     git::Undecided::Bytes => (
-                        format!("{name} changed on both sides, and isn't text."),
+                        crate::i18n::t_with(
+                            "{name} changed on both sides, and isn't text.",
+                            &[("name", &name.to_string())],
+                        ),
                         ["Keep Yours", "Take Theirs", "Cancel"],
                         [git::Decision::Keep, git::Decision::Theirs],
                     ),
@@ -7702,12 +8004,23 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 let notice = match &result {
                     Ok(next) if next.is_empty() => match state.kind {
-                        git::Joining::Merge => format!("Merged {} in.", state.other),
-                        git::Joining::Rebase => format!("Rebased onto {}.", state.other),
-                        git::Joining::CherryPick => format!("Cherry-picked {}.", state.other),
-                        git::Joining::Revert => format!("Reverted {}.", state.other),
+                        git::Joining::Merge => {
+                            crate::i18n::t_with("Merged {0} in.", &[("0", &state.other.to_string())])
+                        }
+                        git::Joining::Rebase => {
+                            crate::i18n::t_with("Rebased onto {0}.", &[("0", &state.other.to_string())])
+                        }
+                        git::Joining::CherryPick => {
+                            crate::i18n::t_with("Cherry-picked {0}.", &[("0", &state.other.to_string())])
+                        }
+                        git::Joining::Revert => {
+                            crate::i18n::t_with("Reverted {0}.", &[("0", &state.other.to_string())])
+                        }
                     },
-                    Ok(_) => format!("The next commit conflicts too: {}.", ui::resolve_each(cx)),
+                    Ok(_) => crate::i18n::t_with(
+                        "The next commit conflicts too: {0}.",
+                        &[("0", &(ui::resolve_each(cx)).to_string())],
+                    ),
                     Err(error) => error.clone(),
                 };
                 this.show_notice(notice, cx);
@@ -7738,17 +8051,35 @@ impl Workspace {
         let state = self.joining.clone()?;
         let theme = cx.global::<Theme>().clone();
         let (title, stop, finish) = match state.kind {
-            git::Joining::Merge => (format!("Merging {} into {}", state.other, state.into), "Stop", "Commit"),
-            git::Joining::Rebase => (format!("Rebasing {} onto {}", state.into, state.other), "Stop", "Continue"),
-            git::Joining::CherryPick => (format!("Cherry-picking {}", state.other), "Stop", "Commit"),
-            git::Joining::Revert => (format!("Reverting {}", state.other), "Stop", "Commit"),
+            git::Joining::Merge => (
+                crate::i18n::t_with(
+                    "Merging {0} into {1}",
+                    &[("0", &state.other.to_string()), ("1", &state.into.to_string())],
+                ),
+                "Stop",
+                "Commit",
+            ),
+            git::Joining::Rebase => (
+                crate::i18n::t_with(
+                    "Rebasing {0} onto {1}",
+                    &[("0", &state.into.to_string()), ("1", &state.other.to_string())],
+                ),
+                "Stop",
+                "Continue",
+            ),
+            git::Joining::CherryPick => {
+                (crate::i18n::t_with("Cherry-picking {0}", &[("0", &state.other.to_string())]), "Stop", "Commit")
+            }
+            git::Joining::Revert => {
+                (crate::i18n::t_with("Reverting {0}", &[("0", &state.other.to_string())]), "Stop", "Commit")
+            }
         };
         let left = self.to_settle.len();
         let settled = left == 0;
         let settle = match left {
             0 => "Conflicts resolved".to_string(),
             1 => "1 file to resolve".to_string(),
-            n => format!("{n} files to resolve"),
+            n => crate::i18n::t_with("{n} files to resolve", &[("n", &n.to_string())]),
         };
         Some(
             div()
@@ -8017,13 +8348,23 @@ impl Workspace {
         };
         let (_, changed) = crate::vscode_import::changes(&own, &written, &here);
         if changed.is_empty() {
-            return self.show_notice(format!("Null already has your {editor} settings."), cx);
+            return self.show_notice(
+                crate::i18n::t_with("Null already has your {editor} settings.", &[("editor", &editor.to_string())]),
+                cx,
+            );
         }
-        let count = if changed.len() == 1 { "1 setting".to_string() } else { format!("{} settings", changed.len()) };
+        let count = if changed.len() == 1 {
+            "1 setting".to_string()
+        } else {
+            crate::i18n::t_with("{0} settings", &[("0", &(changed.len()).to_string())])
+        };
         let answer = crate::modal::ask(
             window,
             PromptLevel::Info,
-            &format!("Bring over {count} from {editor}?"),
+            &crate::i18n::t_with(
+                "Bring over {count} from {editor}?",
+                &[("count", &count.to_string()), ("editor", &editor.to_string())],
+            ),
             Some(&changed.join("\n")),
             &["Bring Over", "Cancel"],
             cx,
@@ -8035,7 +8376,10 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 let saved = settings::update_own(cx, |s| *s = crate::vscode_import::changes(s, &written, &here).0);
                 let said = if saved {
-                    format!("{count} brought over from {editor}")
+                    crate::i18n::t_with(
+                        "{count} brought over from {editor}",
+                        &[("count", &count.to_string()), ("editor", &editor.to_string())],
+                    )
                 } else {
                     "Your settings.json can't be read: nothing brought over".to_string()
                 };
@@ -8347,7 +8691,11 @@ impl Workspace {
                     .map(|t| t.command.clone())
             })
             .collect();
-        let count = if all.len() == 1 { "1 test".to_string() } else { format!("{} tests", all.len()) };
+        let count = if all.len() == 1 {
+            "1 test".to_string()
+        } else {
+            crate::i18n::t_with("{0} tests", &[("0", &(all.len()).to_string())])
+        };
         let summary = if failed.is_empty() { count } else { format!("{count} · {} failed", failed.len()) };
         let header = div()
             .flex_none()
@@ -8597,7 +8945,13 @@ impl Workspace {
     /// Shows the theme of your own called `name`, saying what in it couldn't be read.
     fn use_own_theme(&mut self, name: &str, cx: &mut Context<Self>) {
         match crate::theme::own::load(name) {
-            Err(why) => self.show_notice(format!("Couldn't use {name}: {why}"), cx),
+            Err(why) => self.show_notice(
+                crate::i18n::t_with(
+                    "Couldn't use {name}: {why}",
+                    &[("name", &name.to_string()), ("why", &why.to_string())],
+                ),
+                cx,
+            ),
             Ok((_, problems)) => {
                 let name = name.to_string();
                 // Already in use: its file read again (changed elsewhere, maybe).
@@ -8618,7 +8972,8 @@ impl Workspace {
             return;
         }
         match crate::theme::own::load(name) {
-            Err(why) => self.show_notice(format!("The theme can't be read: {why}"), cx),
+            Err(why) => self
+                .show_notice(crate::i18n::t_with("The theme can't be read: {why}", &[("why", &why.to_string())]), cx),
             Ok((_, problems)) => {
                 settings::reapply_theme(cx);
                 if !problems.is_empty() {
@@ -8633,10 +8988,19 @@ impl Workspace {
     fn new_own_theme(&mut self, _: &NewOwnTheme, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = crate::theme::own::folder() else { return };
         if let Err(e) = std::fs::create_dir_all(&folder) {
-            return self.show_notice(format!("Couldn't make the themes folder: {e}"), cx);
+            return self.show_notice(
+                crate::i18n::t_with("Couldn't make the themes folder: {e}", &[("e", &e.to_string())]),
+                cx,
+            );
         }
         let name = (1..)
-            .map(|n| if n == 1 { "My Theme".to_string() } else { format!("My Theme {n}") })
+            .map(|n| {
+                if n == 1 {
+                    "My Theme".to_string()
+                } else {
+                    crate::i18n::t_with("My Theme {n}", &[("n", &n.to_string())])
+                }
+            })
             .find(|n| !folder.join(format!("{n}.json")).exists())
             .unwrap_or_default();
         let path = folder.join(format!("{name}.json"));
@@ -8644,7 +9008,8 @@ impl Workspace {
         let base = cx.global::<Settings>().shown_theme(cx);
         let starter = crate::theme::own::starter(base, cx.global::<Theme>());
         if let Err(e) = std::fs::write(&path, starter) {
-            return self.show_notice(format!("Couldn't write the theme: {e}"), cx);
+            return self
+                .show_notice(crate::i18n::t_with("Couldn't write the theme: {e}", &[("e", &e.to_string())]), cx);
         }
         settings::update(cx, |s| s.own_theme = Some(name.clone()));
         self.open_file(path, window, cx);
@@ -8853,7 +9218,13 @@ impl Workspace {
             }
             _ => hint,
         };
-        self.show_notice(format!("AI answers now come from {}.{hint}", provider.label()), cx);
+        self.show_notice(
+            crate::i18n::t_with(
+                "AI answers now come from {0}.{hint}",
+                &[("0", &(provider.label()).to_string()), ("hint", &hint.to_string())],
+            ),
+            cx,
+        );
     }
 
     fn use_antigravity(&mut self, _: &UseAntigravity, _: &mut Window, cx: &mut Context<Self>) {
@@ -9026,7 +9397,13 @@ impl Workspace {
                     crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                     crate::ai::AiEvent::Done => break,
                     crate::ai::AiEvent::Failed(error) => {
-                        this.update(cx, |this, cx| this.show_notice(format!("Couldn't review: {error}"), cx)).ok();
+                        this.update(cx, |this, cx| {
+                            this.show_notice(
+                                crate::i18n::t_with("Couldn't review: {error}", &[("error", &error.to_string())]),
+                                cx,
+                            )
+                        })
+                        .ok();
                         return;
                     }
                 }
@@ -9071,7 +9448,10 @@ impl Workspace {
                 let message = match left {
                     0 => "Reviewed: nothing worth pointing out in these changes.".to_string(),
                     1 => "Reviewed: 1 note on the changes (Notes… lists it).".to_string(),
-                    n => format!("Reviewed: {n} notes on the changes (Notes… lists them)."),
+                    n => crate::i18n::t_with(
+                        "Reviewed: {n} notes on the changes (Notes… lists them).",
+                        &[("n", &n.to_string())],
+                    ),
                 };
                 this.show_notice(message, cx);
             })
@@ -9115,7 +9495,10 @@ impl Workspace {
         crate::trust::changed(cx);
         if let [folder] = folders.as_slice() {
             let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            self.show_notice(format!("Trusted {name}: its language servers start now"), cx);
+            self.show_notice(
+                crate::i18n::t_with("Trusted {name}: its language servers start now", &[("name", &name.to_string())]),
+                cx,
+            );
         }
     }
 
@@ -9179,7 +9562,13 @@ impl Workspace {
         }
         if rows.is_empty() {
             let keys = ui::keys(&crate::editor::AddNote, "⌥⌘N", cx);
-            return self.show_notice(format!("No notes yet: {keys} writes one on the cursor's line."), cx);
+            return self.show_notice(
+                crate::i18n::t_with(
+                    "No notes yet: {keys} writes one on the cursor's line.",
+                    &[("keys", &keys.to_string())],
+                ),
+                cx,
+            );
         }
         rows.sort_by(|a, b| (&a.path, a.position.line).cmp(&(&b.path, b.position.line)));
         self.open_locations("Notes".into(), rows, window, cx);
@@ -9190,13 +9579,19 @@ impl Workspace {
     fn check_for_updates_soon(&mut self, cx: &mut Context<Self>) {
         // Just updated: said once, and a click shows what changed.
         if crate::whats_new::to_tell().is_some() {
-            let message = format!("Null {} is installed: click to see what's new.", crate::updates::current());
+            let message = crate::i18n::t_with(
+                "Null {0} is installed: click to see what's new.",
+                &[("0", &(crate::updates::current()).to_string())],
+            );
             self.show_notice_to_click(message, Box::new(WhatsNew), cx);
         }
         // (An update that couldn't be put in place at the last quit: said, and Update again.)
         if let Some(version) = crate::updates::not_installed() {
             self.show_notice(
-                format!("Null {version} couldn't be installed: Update in the status bar tries again."),
+                crate::i18n::t_with(
+                    "Null {version} couldn't be installed: Update in the status bar tries again.",
+                    &[("version", &version.to_string())],
+                ),
                 cx,
             );
         }
@@ -9238,7 +9633,10 @@ impl Workspace {
             .transpose()
             .and_then(|_| std::fs::write(&path, crate::whats_new::text(since.as_deref())));
         if let Err(error) = written {
-            return self.show_notice(format!("What's New couldn't be shown: {error}"), cx);
+            return self.show_notice(
+                crate::i18n::t_with("What's New couldn't be shown: {error}", &[("error", &error.to_string())]),
+                cx,
+            );
         }
         self.open_file(path.clone(), window, cx);
         if let Some(editor) = self.active_editor().filter(|e| e.read(cx).path() == Some(path.as_path())) {
@@ -9258,11 +9656,18 @@ impl Workspace {
             let found = cx.background_executor().spawn(async { crate::updates::check() }).await;
             this.update(cx, |this, cx| {
                 let message = match found {
-                    Ok(Some(version)) if crate::updates::how().is_some() => {
-                        format!("Null {version} is out: Update in the status bar installs it.")
-                    }
-                    Ok(Some(version)) => format!("Null {version} is out: get it at null-ide.com."),
-                    Ok(None) => format!("Null {} is the latest version.", crate::updates::current()),
+                    Ok(Some(version)) if crate::updates::how().is_some() => crate::i18n::t_with(
+                        "Null {version} is out: Update in the status bar installs it.",
+                        &[("version", &version.to_string())],
+                    ),
+                    Ok(Some(version)) => crate::i18n::t_with(
+                        "Null {version} is out: get it at null-ide.com.",
+                        &[("version", &version.to_string())],
+                    ),
+                    Ok(None) => crate::i18n::t_with(
+                        "Null {0} is the latest version.",
+                        &[("0", &(crate::updates::current()).to_string())],
+                    ),
                     Err(error) => error,
                 };
                 this.show_notice(message, cx);
@@ -9305,9 +9710,10 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 let message = match got {
-                    Ok(version) => {
-                        format!("Null {version} is ready: Restart to Update, or it's installed when Null quits.")
-                    }
+                    Ok(version) => crate::i18n::t_with(
+                        "Null {version} is ready: Restart to Update, or it's installed when Null quits.",
+                        &[("version", &version.to_string())],
+                    ),
                     Err(error) => error,
                 };
                 this.show_notice(message, cx);
@@ -9328,11 +9734,15 @@ impl Workspace {
         let limit =
             cx.global::<Settings>().ai.monthly_token_limit.map_or(String::new(), |l| format!(" Limit: {}.", short(l)));
         self.show_notice(
-            format!(
-                "This month: {} tokens in {} requests ({} from cache).{last}{limit}",
-                short(month.usage.total()),
-                month.requests,
-                short(month.usage.cached)
+            crate::i18n::t_with(
+                "This month: {0} tokens in {1} requests ({2} from cache).{last}{limit}",
+                &[
+                    ("0", &(short(month.usage.total())).to_string()),
+                    ("1", &month.requests.to_string()),
+                    ("2", &(short(month.usage.cached)).to_string()),
+                    ("last", &last.to_string()),
+                    ("limit", &limit.to_string()),
+                ],
             ),
             cx,
         );
@@ -9360,7 +9770,13 @@ impl Workspace {
         if let Some((panel, _)) = &self.settings_panel {
             panel.update(cx, |panel, cx| panel.search_for("suggestions", cx));
         }
-        self.show_notice(format!("{tool} is too slow for suggestions as you type: choose where they come from."), cx);
+        self.show_notice(
+            crate::i18n::t_with(
+                "{tool} is too slow for suggestions as you type: choose where they come from.",
+                &[("tool", &tool.to_string())],
+            ),
+            cx,
+        );
     }
 
     /// Whether to move what's picked in the files to the Trash, asked in the window.
@@ -9432,7 +9848,7 @@ impl Workspace {
         if !provider.uses_api_key() {
             let message = match provider {
                 ProviderId::Off => "Choose a provider first with “AI: Use …”.".to_string(),
-                _ => format!("{} doesn't use an API key.", provider.label()),
+                _ => crate::i18n::t_with("{0} doesn't use an API key.", &[("0", &(provider.label()).to_string())]),
             };
             return self.show_notice(message, cx);
         }
@@ -9814,7 +10230,10 @@ impl Workspace {
     fn debug_test(&mut self, _: &DebugTestAtCursor, _: &mut Window, cx: &mut Context<Self>) {
         if self.debugger.read(cx).is_active() {
             let stop = ui::keys(&StopDebugging, "⇧F5", cx);
-            return self.show_notice(format!("Already debugging: stop it first ({stop})."), cx);
+            return self.show_notice(
+                crate::i18n::t_with("Already debugging: stop it first ({stop}).", &[("stop", &stop.to_string())]),
+                cx,
+            );
         }
         let Some(editor) = self.active_editor().cloned() else { return };
         let Some(test) = editor.update(cx, |e, _| e.rust_test_at_caret()) else {
@@ -10006,7 +10425,10 @@ impl Workspace {
                     "exception" => format!(" ({})", stop.description.clone().unwrap_or("exception".into())),
                     _ => String::new(),
                 };
-                format!("Paused{}{reason}", place.unwrap_or_default())
+                crate::i18n::t_with(
+                    "Paused{0}{reason}",
+                    &[("0", &(place.unwrap_or_default()).to_string()), ("reason", &reason.to_string())],
+                )
             }
         };
         let button = |id: &'static str, label: &'static str, tip: &'static str, action: Box<dyn Action>| {
@@ -10269,7 +10691,7 @@ impl Workspace {
                         let more = if hidden == 1 {
                             "1 more in libraries".to_string()
                         } else {
-                            format!("{hidden} more in libraries")
+                            crate::i18n::t_with("{hidden} more in libraries", &[("hidden", &hidden.to_string())])
                         };
                         d.child(div().text_color(theme.faint).child(more))
                     }))
@@ -10375,7 +10797,7 @@ impl Workspace {
                 tab.editor.update(cx, |e, cx| e.save_to_disk(cx));
             }
         }
-        self.show_notice(format!("Running {}", run.name), cx);
+        self.show_notice(crate::i18n::t_with("Running {0}", &[("0", &run.name.to_string())]), cx);
         let command = if self.roots.several() {
             crate::shell::in_folder(&root.display().to_string(), &run.command, crate::shell::kind())
         } else {
@@ -10426,17 +10848,24 @@ impl Workspace {
         let mark = crate::markdown_html::MARK.as_bytes();
         let ours = std::fs::read(&out).is_ok_and(|bytes| bytes.windows(mark.len()).any(|w| w == mark));
         if out.exists() && !ours {
-            return self.show_notice(format!("{name} already exists and wasn't made by Null, so it's left alone."), cx);
+            return self.show_notice(
+                crate::i18n::t_with(
+                    "{name} already exists and wasn't made by Null, so it's left alone.",
+                    &[("name", &name.to_string())],
+                ),
+                cx,
+            );
         }
         let title = crate::markdown_html::title(&source)
             .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
         let html = crate::markdown_html::page(&source, &title);
         match crate::fs_ops::write_file(&out, html.as_bytes()) {
             Ok(()) => {
-                self.show_notice(format!("Exported {name}."), cx);
+                self.show_notice(crate::i18n::t_with("Exported {name}.", &[("name", &name.to_string())]), cx);
                 crate::file_tree::open_in_browser(&out, cx);
             }
-            Err(error) => self.show_notice(format!("Couldn't export it: {error}"), cx),
+            Err(error) => self
+                .show_notice(crate::i18n::t_with("Couldn't export it: {error}", &[("error", &error.to_string())]), cx),
         }
     }
 
@@ -10457,11 +10886,15 @@ impl Workspace {
                 let ago = match minutes {
                     0 => "just now".to_string(),
                     1 => "1 minute ago".to_string(),
-                    m if m < 60 => format!("{m} minutes ago"),
+                    m if m < 60 => crate::i18n::t_with("{m} minutes ago", &[("m", &m.to_string())]),
                     m if m < 120 => "1 hour ago".to_string(),
-                    m => format!("{} hours ago", m / 60),
+                    m => crate::i18n::t_with("{0} hours ago", &[("0", &(m / 60).to_string())]),
                 };
-                let lines = if lines == 1 { String::new() } else { format!("{lines} lines · ") };
+                let lines = if lines == 1 {
+                    String::new()
+                } else {
+                    crate::i18n::t_with("{lines} lines · ", &[("lines", &lines.to_string())])
+                };
                 crate::palette::Location {
                     path: PathBuf::new(),
                     position: lsp_types::Position { line: i as u32, character: 0 },
@@ -10548,7 +10981,10 @@ impl Workspace {
         let shell = match Shell::start(dir) {
             Ok(shell) => shell,
             Err(err) => {
-                self.show_notice(format!("Couldn't start a terminal: {err}"), cx);
+                self.show_notice(
+                    crate::i18n::t_with("Couldn't start a terminal: {err}", &[("err", &err.to_string())]),
+                    cx,
+                );
                 return false;
             }
         };
@@ -10571,7 +11007,10 @@ impl Workspace {
             // The shell exited (e.g. `exit`): its tab goes; with none left, so does the panel.
             TerminalEvent::Exited => this.remove_terminal(terminal.entity_id(), window, cx),
             TerminalEvent::Finished(name, took) => {
-                let message = format!("{name} finished in the terminal ({})", crate::terminal_watch::took_words(*took));
+                let message = crate::i18n::t_with(
+                    "{name} finished in the terminal ({0})",
+                    &[("name", &name.to_string()), ("0", &(crate::terminal_watch::took_words(*took)).to_string())],
+                );
                 // On screen: the terminal shown, or either of two side by side.
                 let in_pair = this.shown_pair().is_some_and(|(a, b)| &a == terminal || &b == terminal);
                 let shown = this.terminal_open.on && (in_pair || this.terminal().is_some_and(|t| t == terminal));
@@ -10735,7 +11174,7 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("{what} is still running in this terminal."),
+            &crate::i18n::t_with("{what} is still running in this terminal.", &[("what", &what.to_string())]),
             Some("Closing the terminal stops it."),
             &["Close Terminal", "Cancel"],
             cx,
@@ -10871,7 +11310,11 @@ impl Workspace {
     /// A terminal's tab: its shell's folder, from the title it sets ("user@host:~/a/b" → "b").
     fn terminal_label(title: &str, ix: usize) -> String {
         let name = Self::terminal_name(title);
-        if name.is_empty() { format!("Terminal {}", ix + 1) } else { name.to_string() }
+        if name.is_empty() {
+            crate::i18n::t_with("Terminal {0}", &[("0", &(ix + 1).to_string())])
+        } else {
+            name.to_string()
+        }
     }
 
     /// What a shell's title comes down to: the folder it's in ("IDE" from
@@ -11213,8 +11656,16 @@ impl Workspace {
                         match request.await {
                             Ok(action) => action,
                             Err(error) => {
-                                this.update(cx, |this, cx| this.show_notice(format!("Couldn't fix it: {error}"), cx))
-                                    .ok();
+                                this.update(cx, |this, cx| {
+                                    this.show_notice(
+                                        crate::i18n::t_with(
+                                            "Couldn't fix it: {error}",
+                                            &[("error", &error.to_string())],
+                                        ),
+                                        cx,
+                                    )
+                                })
+                                .ok();
                                 return;
                             }
                         }
@@ -11252,9 +11703,12 @@ impl Workspace {
         }
         let (_, files, failed) = self.apply_edit_to_files(edit, cx);
         if !failed.is_empty() {
-            self.show_notice(format!("Couldn't write {}.", failed.join(", ")), cx);
+            self.show_notice(
+                crate::i18n::t_with("Couldn't write {0}.", &[("0", &(failed.join(", ")).to_string())]),
+                cx,
+            );
         } else if files > 1 {
-            self.show_notice(format!("Changed {files} files."), cx);
+            self.show_notice(crate::i18n::t_with("Changed {files} files.", &[("files", &files.to_string())]), cx);
         }
     }
 
@@ -11271,7 +11725,12 @@ impl Workspace {
                 (!current).then(|| open[0].file_name())
             })
             .collect();
-        (!stale.is_empty()).then(|| format!("{} changed meanwhile: nothing was changed. Try again.", stale.join(", ")))
+        (!stale.is_empty()).then(|| {
+            crate::i18n::t_with(
+                "{0} changed meanwhile: nothing was changed. Try again.",
+                &[("0", &(stale.join(", ")).to_string())],
+            )
+        })
     }
 
     fn apply_workspace_edit(&mut self, edit: lsp_types::WorkspaceEdit, cx: &mut Context<Self>) {
@@ -11281,9 +11740,16 @@ impl Workspace {
         let (places, files, failed) = self.apply_edit_to_files(edit, cx);
         let message = match (places, failed.is_empty()) {
             (0, _) => "Nothing to rename.".to_string(),
-            (_, true) if files == 1 => format!("Renamed in {places} places."),
-            (_, true) => format!("Renamed in {places} places across {files} files."),
-            (_, false) => format!("Renamed, but couldn't write {}.", failed.join(", ")),
+            (_, true) if files == 1 => {
+                crate::i18n::t_with("Renamed in {places} places.", &[("places", &places.to_string())])
+            }
+            (_, true) => crate::i18n::t_with(
+                "Renamed in {places} places across {files} files.",
+                &[("places", &places.to_string()), ("files", &files.to_string())],
+            ),
+            (_, false) => {
+                crate::i18n::t_with("Renamed, but couldn't write {0}.", &[("0", &(failed.join(", ")).to_string())])
+            }
         };
         self.show_notice(message, cx);
     }
@@ -11375,7 +11841,10 @@ impl Workspace {
         let path = path.unwrap_or_else(|| PathBuf::from(&name));
         let definitions = crate::project_index::definitions_in(&path, &text);
         if definitions.is_empty() {
-            return self.show_notice(format!("No functions or types found in {name}"), cx);
+            return self.show_notice(
+                crate::i18n::t_with("No functions or types found in {name}", &[("name", &name.to_string())]),
+                cx,
+            );
         }
         // Read from the editor (not the disk) for the columns, since it may be unsaved.
         let locations: Vec<_> = definitions
@@ -11392,7 +11861,12 @@ impl Workspace {
             })
             .collect();
         let view = editor.read(cx).view_state();
-        self.open_locations(format!("Go to a symbol in {name}"), locations, window, cx);
+        self.open_locations(
+            crate::i18n::t_with("Go to a symbol in {name}", &[("name", &name.to_string())]),
+            locations,
+            window,
+            cx,
+        );
         self.view_before_preview = Some((editor, view));
     }
 
@@ -11439,7 +11913,10 @@ impl Workspace {
             (0, 0) => "Problems".to_string(),
             (e, 0) => plural(e, "error"),
             (0, w) => plural(w, "warning"),
-            (e, w) => format!("{} and {}", plural(e, "error"), plural(w, "warning")),
+            (e, w) => crate::i18n::t_with(
+                "{0} and {1}",
+                &[("0", &(plural(e, "error")).to_string()), ("1", &(plural(w, "warning")).to_string())],
+            ),
         };
         if locations.is_empty() {
             return self.show_notice("No problems found.".into(), cx);
@@ -11452,7 +11929,10 @@ impl Workspace {
         self.focus_mode = !self.focus_mode;
         if self.focus_mode {
             let keys = crate::palette::shortcut(&ToggleFocusMode, cx).unwrap_or_default();
-            self.show_notice(format!("Focus mode · {keys} to come back"), cx);
+            self.show_notice(
+                crate::i18n::t_with("Focus mode · {keys} to come back", &[("keys", &keys.to_string())]),
+                cx,
+            );
         }
         self.focus_main(window, cx);
         cx.notify();
@@ -11527,11 +12007,14 @@ impl Workspace {
             _ if command.starts_with('s') || command.starts_with("%s") => {
                 match editor.update(cx, |e, cx| e.vim_substitute(command, cx)) {
                     Ok(1) => self.show_notice("1 replaced".into(), cx),
-                    Ok(n) => self.show_notice(format!("{n} replaced"), cx),
+                    Ok(n) => self.show_notice(crate::i18n::t_with("{n} replaced", &[("n", &n.to_string())]), cx),
                     Err(why) => self.show_notice(why, cx),
                 }
             }
-            _ => self.show_notice(format!("Not a command here: {command}"), cx),
+            _ => self.show_notice(
+                crate::i18n::t_with("Not a command here: {command}", &[("command", &command.to_string())]),
+                cx,
+            ),
         }
     }
 
@@ -11548,7 +12031,10 @@ impl Workspace {
                 )
             });
             if let Err(err) = made {
-                return self.show_notice(format!("Couldn't make .null/settings.json: {err}"), cx);
+                return self.show_notice(
+                    crate::i18n::t_with("Couldn't make .null/settings.json: {err}", &[("err", &err.to_string())]),
+                    cx,
+                );
             }
         }
         self.open_file(path, window, cx);
@@ -11614,15 +12100,15 @@ impl Workspace {
             Readiness::Starting => busy_long.then(|| item(theme.muted, "Starting…".into())),
             Readiness::Indexing { percent } => {
                 let percent = percent.map(|p| format!(" {p}%")).unwrap_or_default();
-                Some(item(theme.muted, format!("Indexing{percent}")))
+                Some(item(theme.muted, crate::i18n::t_with("Indexing{percent}", &[("percent", &percent.to_string())])))
             }
             // One quiet line: what's missing, and a word to fix it.
             Readiness::Missing { server } | Readiness::InstallFailed { server } => {
                 let failed = matches!(readiness, Readiness::InstallFailed { .. });
                 let text = if failed {
-                    format!("Couldn't install {}", server.name)
+                    crate::i18n::t_with("Couldn't install {0}", &[("0", &server.name.to_string())])
                 } else {
-                    format!("No {} language server", server.label)
+                    crate::i18n::t_with("No {0} language server", &[("0", &server.label.to_string())])
                 };
                 Some(
                     div()
@@ -11639,7 +12125,9 @@ impl Workspace {
                         .into_any_element(),
                 )
             }
-            Readiness::Installing { server } => Some(item(theme.muted, format!("Installing {}…", server.name))),
+            Readiness::Installing { server } => {
+                Some(item(theme.muted, crate::i18n::t_with("Installing {0}…", &[("0", &server.name.to_string())])))
+            }
             // A folder not trusted yet: its code doesn't run until it is (see `trust`).
             Readiness::Untrusted => Some(
                 div()
@@ -11657,9 +12145,12 @@ impl Workspace {
                     )
                     .into_any_element(),
             ),
-            Readiness::Unavailable { program } => {
-                Some(div().text_color(theme.faint).child(format!("{program} didn't start")).into_any_element())
-            }
+            Readiness::Unavailable { program } => Some(
+                div()
+                    .text_color(theme.faint)
+                    .child(crate::i18n::t_with("{program} didn't start", &[("program", &program.to_string())]))
+                    .into_any_element(),
+            ),
             Readiness::Ready { checking } => {
                 let since = *self.ready_since.get_or_insert_with(|| {
                     cx.spawn(async move |this, cx| {
@@ -12641,11 +13132,18 @@ const STATUS_PATH_CHARS: usize = 60;
 /// Where the caret is, and how much is selected: "Ln 4, Col 9 · 12 selected" on one line,
 /// "· 3 lines selected" over several.
 fn position_label(editor: &Editor, line: usize, col: usize) -> String {
-    let place = format!("Ln {}, Col {}", line + 1, col + 1);
+    let place =
+        crate::i18n::t_with("Ln {0}, Col {1}", &[("0", &(line + 1).to_string()), ("1", &(col + 1).to_string())]);
     let range = editor.selection.range();
     // Prose: how many words, in the file or the selection.
     if editor.is_prose() {
-        let plural = |n: usize| if n == 1 { "1 word".to_string() } else { format!("{} words", thousands(n)) };
+        let plural = |n: usize| {
+            if n == 1 {
+                "1 word".to_string()
+            } else {
+                crate::i18n::t_with("{0} words", &[("0", &(thousands(n)).to_string())])
+            }
+        };
         return match (range.is_empty(), editor.word_count()) {
             (true, Some(words)) => match reading_time(words) {
                 Some(time) => format!("{place} · {} · {time}", plural(words)),
@@ -12682,7 +13180,7 @@ fn position_label(editor: &Editor, line: usize, col: usize) -> String {
 /// About how long `words` take to read, at 230 a minute; nothing under half a minute.
 fn reading_time(words: usize) -> Option<String> {
     let minutes = (words + 115) / 230;
-    (minutes > 0).then(|| format!("{minutes} min read"))
+    (minutes > 0).then(|| crate::i18n::t_with("{minutes} min read", &[("minutes", &minutes.to_string())]))
 }
 
 /// Of the actions a server offers for organizing imports, the one to run: its own
@@ -13060,8 +13558,11 @@ fn gitignore_literal(name: &str) -> String {
 fn still_running(running: &[String]) -> Option<String> {
     match running {
         [] => None,
-        [one] => Some(format!("{one} is still running in the terminal")),
-        many => Some(format!("{} commands are still running in the terminals", many.len())),
+        [one] => Some(crate::i18n::t_with("{one} is still running in the terminal", &[("one", &one.to_string())])),
+        many => Some(crate::i18n::t_with(
+            "{0} commands are still running in the terminals",
+            &[("0", &(many.len()).to_string())],
+        )),
     }
 }
 
@@ -13234,13 +13735,18 @@ impl Render for Workspace {
                                     label
                                 }
                                 // Vim's block: its cursors are the block's lines.
-                                n if editor.vim_mode(cx) == Some(crate::editor::vim::Mode::VisualBlock) => {
-                                    match editor.vim_recording() {
-                                        Some(name) => format!("Visual Block · Recording @{name} · {} lines", n + 1),
-                                        None => format!("Visual Block · {} lines", n + 1),
+                                n if editor.vim_mode(cx) == Some(crate::editor::vim::Mode::VisualBlock) => match editor
+                                    .vim_recording()
+                                {
+                                    Some(name) => crate::i18n::t_with(
+                                        "Visual Block · Recording @{name} · {0} lines",
+                                        &[("name", &name.to_string()), ("0", &(n + 1).to_string())],
+                                    ),
+                                    None => {
+                                        crate::i18n::t_with("Visual Block · {0} lines", &[("0", &(n + 1).to_string())])
                                     }
-                                }
-                                n => format!("{} cursors · Esc for one", n + 1),
+                                },
+                                n => crate::i18n::t_with("{0} cursors · Esc for one", &[("0", &(n + 1).to_string())]),
                             },
                         ],
                         (count(lsp_types::DiagnosticSeverity::ERROR), count(lsp_types::DiagnosticSeverity::WARNING)),
@@ -13637,371 +14143,386 @@ impl Render for Workspace {
         // (Text, with lines to go to: not a picture, not a preview.)
         let can_go_to_line =
             self.active_editor().map(|e| e.read(cx)).is_some_and(|e| e.preview.is_none() && !e.reading);
-        let status = div()
-            .h(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .px(px(16.))
-            .border_t_1()
-            .border_color(theme.hairline)
-            .bg(theme.surface)
-            .text_size(px(ui::T_SM))
-            .text_color(theme.muted)
-            .opacity(opacity)
-            .children(self.branch.clone().map(|branch| {
-                // The branch (a click switches it), and how many files changed (a click lists them).
-                // (With the sidebar out, its Git tab says how many already: said once.)
-                // (With conflicts the tab counts only those: the total stays here.)
-                let conflicts = self.git_status.iter().any(|(_, s)| *s == git::FileStatus::Conflicted);
-                let changed = if self.sidebar.on && !conflicts { 0 } else { self.git_status.len() };
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(
+        let status =
+            div()
+                .h(px(28.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .px(px(16.))
+                .border_t_1()
+                .border_color(theme.hairline)
+                .bg(theme.surface)
+                .text_size(px(ui::T_SM))
+                .text_color(theme.muted)
+                .opacity(opacity)
+                .children(self.branch.clone().map(|branch| {
+                    // The branch (a click switches it), and how many files changed (a click lists them).
+                    // (With the sidebar out, its Git tab says how many already: said once.)
+                    // (With conflicts the tab counts only those: the total stays here.)
+                    let conflicts = self.git_status.iter().any(|(_, s)| *s == git::FileStatus::Conflicted);
+                    let changed = if self.sidebar.on && !conflicts { 0 } else { self.git_status.len() };
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .id("branch")
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .tooltip(ui::tip("Switch branch", Some(Box::new(SwitchBranch))))
+                                .child(svg().path("icons/branch.svg").size(px(13.)).text_color(theme.muted))
+                                .child(branch)
+                                .active(|s| s.opacity(0.7))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.switch_branch(&SwitchBranch, window, cx)
+                                })),
+                        )
+                        // Commits to push and to pull, when there are: a click does it.
+                        .children(self.sync.filter(|&(ahead, _)| ahead > 0).map(|(ahead, _)| {
+                            div()
+                                .id("to-push")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .tooltip(ui::tip(
+                                    if ahead == 1 {
+                                        "1 commit to push".to_string()
+                                    } else {
+                                        crate::i18n::t_with("{ahead} commits to push", &[("ahead", &ahead.to_string())])
+                                    },
+                                    Some(Box::new(PushBranch)),
+                                ))
+                                .child(format!("↑{ahead}"))
+                                .active(|s| s.opacity(0.7))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.push_branch(&PushBranch, window, cx)
+                                }))
+                        }))
+                        .children(self.sync.filter(|&(_, behind)| behind > 0).map(|(_, behind)| {
+                            div()
+                                .id("to-pull")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .tooltip(ui::tip(
+                                    if behind == 1 {
+                                        "1 commit to pull".to_string()
+                                    } else {
+                                        crate::i18n::t_with(
+                                            "{behind} commits to pull",
+                                            &[("behind", &behind.to_string())],
+                                        )
+                                    },
+                                    Some(Box::new(PullBranch)),
+                                ))
+                                .child(format!("↓{behind}"))
+                                .active(|s| s.opacity(0.7))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.pull_branch(&PullBranch, window, cx)
+                                }))
+                        }))
+                        .when(changed > 0, |d| {
+                            d.child(
+                                div()
+                                    .id("changes")
+                                    .cursor_pointer()
+                                    .text_color(theme.git_modified)
+                                    .hover(|s| s.text_color(theme.foreground))
+                                    .tooltip(ui::tip("Show changes", Some(Box::new(ReviewChanges))))
+                                    .child(format!("· {changed}"))
+                                    .active(|s| s.opacity(0.7))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.review_changes(&ReviewChanges, window, cx)
+                                    })),
+                            )
+                        })
+                }))
+                // The file (a click shows it in the files), then where the caret is in it (a
+                // click on a name goes there).
+                .child({
+                    let file_path = self.active_path(cx);
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .flex()
+                        .items_center()
+                        .children(items.next().map(|place| {
+                            div()
+                                .id("status-place")
+                                .debug_selector(|| "status-place".into())
+                                // The file first: it keeps its room (it's cut short already).
+                                .flex_none()
+                                .truncate()
+                                .when(file_path.is_some(), |d| {
+                                    d.cursor_pointer().hover(|s| s.text_color(theme.foreground))
+                                })
+                                .child(place)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    if let Some(path) = &file_path {
+                                        this.show_files(&ShowFiles, window, cx);
+                                        this.tree.update(cx, |tree, cx| tree.show_path(path, cx));
+                                    }
+                                }))
+                        }))
+                        .children(trail.iter().enumerate().map(|(i, (name, row))| {
+                            let row = *row;
+                            // Names give way when there's no room (the deepest last to).
+                            div()
+                                .flex_shrink()
+                                .min_w_0()
+                                .flex()
+                                .child(div().flex_none().px(px(5.)).text_color(theme.faint).child("›"))
+                                .child(
+                                    div()
+                                        .id(("status-trail", i))
+                                        .min_w_0()
+                                        .truncate()
+                                        .debug_selector(move || format!("status-trail {i}"))
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(theme.foreground))
+                                        .child(name.clone())
+                                        .active(|s| s.opacity(0.7))
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                            this.go_to_outline_row(row, window, cx)
+                                        })),
+                                )
+                        }))
+                })
+                .children(lsp_status)
+                .children(indent_label.map(|label| {
+                    div()
+                        .id("status-indent")
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(crate::i18n::t(label))
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_commands_for("indent with", window, cx)
+                        }))
+                }))
+                // Not UTF-8: which encoding it's kept in; a click offers UTF-8.
+                .children(encoding.map(|encoding| {
+                    div()
+                        .id("status-encoding")
+                        .flex_none()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(encoding.label())
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_commands_for("encoding", window, cx)
+                        }))
+                }))
+                .when(crlf, |bar| {
+                    bar.child(
                         div()
-                            .id("branch")
+                            .id("status-crlf")
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.foreground))
+                            .child("CRLF")
+                            .active(|s| s.opacity(0.7))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.show_commands_for("line endings", window, cx)
+                            })),
+                    )
+                })
+                // The terminal hidden while something runs in it: what, and a click shows it.
+                .children(self.terminal_busy(cx).map(|(ix, name)| {
+                    div()
+                        .id("terminal-busy")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
+                        .child(crate::i18n::t_with("{name} running", &[("name", &name.to_string())]))
+                        .tooltip(ui::tip("Show the terminal", Some(Box::new(ToggleTerminal))))
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.active_terminal = ix;
+                            this.toggle_terminal(&ToggleTerminal, window, cx);
+                        }))
+                }))
+                // (A task says what it's at in AI's bubble, not here too.)
+                // AI's only mark: a dot, while it answers (or just after it failed). Its name shows
+                // on hover; a click opens its settings.
+                // A newer Null out: Update gets it, then Restart to Update.
+                .when(update != crate::updates::State::Nothing, |bar| {
+                    use crate::updates::State;
+                    let (label, tip) = match &update {
+                        State::Out(version) if crate::updates::how().is_some() => (
+                            crate::i18n::t_with("Null {version} is out · Update", &[("version", &version.to_string())]),
+                            "Download it, check it's the release and install it",
+                        ),
+                        State::Out(version) => (
+                            crate::i18n::t_with("Null {version} is out", &[("version", &version.to_string())]),
+                            "Get it at null-ide.com",
+                        ),
+                        State::Getting(version, percent) => (
+                            crate::i18n::t_with(
+                                "Getting Null {version} · {percent}%",
+                                &[("version", &version.to_string()), ("percent", &percent.to_string())],
+                            ),
+                            "",
+                        ),
+                        _ => (
+                            "Restart to Update".to_string(),
+                            "Null quits, the new version is put in place, and it starts again",
+                        ),
+                    };
+                    let getting = matches!(update, State::Getting(..));
+                    bar.child(
+                        div().id("update").flex_none().whitespace_nowrap().text_color(theme.muted).child(label).when(
+                            !getting,
+                            |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.text_color(theme.foreground))
+                                    .tooltip(ui::tip(tip.to_string(), None))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.update_null(&UpdateNull, window, cx)
+                                    }))
+                            },
+                        ),
+                    )
+                })
+                // A page served for the browser: said, and a click stops it.
+                .when_some(self.live_preview.as_ref().map(|live| live.port()), |bar, port| {
+                    bar.child(
+                        div()
+                            .id("live-preview")
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(5.))
                             .cursor_pointer()
+                            .text_color(theme.muted)
                             .hover(|s| s.text_color(theme.foreground))
-                            .tooltip(ui::tip("Switch branch", Some(Box::new(SwitchBranch))))
-                            .child(svg().path("icons/branch.svg").size(px(13.)).text_color(theme.muted))
-                            .child(branch)
-                            .active(|s| s.opacity(0.7))
+                            .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
+                            .child(crate::i18n::t("Browser preview"))
+                            .tooltip(ui::tip(
+                                crate::i18n::t_with(
+                                    "Served at 127.0.0.1:{port}, for this computer only. Click to stop.",
+                                    &[("port", &port.to_string())],
+                                ),
+                                None,
+                            ))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.switch_branch(&SwitchBranch, window, cx)
+                                this.stop_live_preview(&StopLivePreview, window, cx)
                             })),
                     )
-                    // Commits to push and to pull, when there are: a click does it.
-                    .children(self.sync.filter(|&(ahead, _)| ahead > 0).map(|(ahead, _)| {
+                })
+                .when(ai_dot, |bar| {
+                    let failed = !crate::ai::working();
+                    let dot = if failed { theme.error.opacity(0.8) } else { theme.caret.opacity(0.6) };
+                    let lit = if failed { theme.error } else { theme.caret };
+                    bar.child(
                         div()
-                            .id("to-push")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .tooltip(ui::tip(
-                                if ahead == 1 {
-                                    "1 commit to push".to_string()
-                                } else {
-                                    format!("{ahead} commits to push")
-                                },
-                                Some(Box::new(PushBranch)),
-                            ))
-                            .child(format!("↑{ahead}"))
-                            .active(|s| s.opacity(0.7))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.push_branch(&PushBranch, window, cx)
-                                }),
-                            )
-                    }))
-                    .children(self.sync.filter(|&(_, behind)| behind > 0).map(|(_, behind)| {
-                        div()
-                            .id("to-pull")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .tooltip(ui::tip(
-                                if behind == 1 {
-                                    "1 commit to pull".to_string()
-                                } else {
-                                    format!("{behind} commits to pull")
-                                },
-                                Some(Box::new(PullBranch)),
-                            ))
-                            .child(format!("↓{behind}"))
-                            .active(|s| s.opacity(0.7))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.pull_branch(&PullBranch, window, cx)
-                                }),
-                            )
-                    }))
-                    .when(changed > 0, |d| {
-                        d.child(
-                            div()
-                                .id("changes")
-                                .cursor_pointer()
-                                .text_color(theme.git_modified)
-                                .hover(|s| s.text_color(theme.foreground))
-                                .tooltip(ui::tip("Show changes", Some(Box::new(ReviewChanges))))
-                                .child(format!("· {changed}"))
-                                .active(|s| s.opacity(0.7))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.review_changes(&ReviewChanges, window, cx)
-                                })),
-                        )
-                    })
-            }))
-            // The file (a click shows it in the files), then where the caret is in it (a
-            // click on a name goes there).
-            .child({
-                let file_path = self.active_path(cx);
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .flex()
-                    .items_center()
-                    .children(items.next().map(|place| {
-                        div()
-                            .id("status-place")
-                            .debug_selector(|| "status-place".into())
-                            // The file first: it keeps its room (it's cut short already).
+                            .id("ai-status")
                             .flex_none()
-                            .truncate()
-                            .when(file_path.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(theme.foreground)))
-                            .child(place)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                if let Some(path) = &file_path {
-                                    this.show_files(&ShowFiles, window, cx);
-                                    this.tree.update(cx, |tree, cx| tree.show_path(path, cx));
-                                }
-                            }))
-                    }))
-                    .children(trail.iter().enumerate().map(|(i, (name, row))| {
-                        let row = *row;
-                        // Names give way when there's no room (the deepest last to).
-                        div()
-                            .flex_shrink()
-                            .min_w_0()
+                            .size(px(14.))
                             .flex()
-                            .child(div().flex_none().px(px(5.)).text_color(theme.faint).child("›"))
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .group("ai-status")
                             .child(
-                                div()
-                                    .id(("status-trail", i))
-                                    .min_w_0()
-                                    .truncate()
-                                    .debug_selector(move || format!("status-trail {i}"))
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme.foreground))
-                                    .child(name.clone())
-                                    .active(|s| s.opacity(0.7))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        this.go_to_outline_row(row, window, cx)
-                                    })),
+                                div().size(px(6.)).rounded_full().bg(dot).group_hover("ai-status", move |s| s.bg(lit)),
                             )
-                    }))
-            })
-            .children(lsp_status)
-            .children(indent_label.map(|label| {
-                div()
-                    .id("status-indent")
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme.foreground))
-                    .child(crate::i18n::t(label))
-                    .active(|s| s.opacity(0.7))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.show_commands_for("indent with", window, cx)
-                        }),
+                            .tooltip(ui::tip(format!("AI · {}", ai_provider.label()), None))
+                            .active(|s| s.opacity(0.7))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_settings_at(Some(Section::Ai), window, cx)
+                            })),
                     )
-            }))
-            // Not UTF-8: which encoding it's kept in; a click offers UTF-8.
-            .children(encoding.map(|encoding| {
-                div()
-                    .id("status-encoding")
-                    .flex_none()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme.foreground))
-                    .child(encoding.label())
-                    .active(|s| s.opacity(0.7))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.show_commands_for("encoding", window, cx)),
+                })
+                // Merge conflicts left in the file: a click goes to the next.
+                .when(conflicts > 0, |bar| {
+                    bar.child(
+                        div()
+                            .id("conflicts")
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .text_color(theme.error)
+                            .child(if conflicts == 1 {
+                                "1 conflict".to_string()
+                            } else {
+                                crate::i18n::t_with("{conflicts} conflicts", &[("conflicts", &conflicts.to_string())])
+                            })
+                            .active(|s| s.opacity(0.7))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                if let Some(editor) = this.active_editor().cloned() {
+                                    editor.update(cx, |e, cx| e.go_to_conflict(true, cx));
+                                    window.focus(&editor.focus_handle(cx));
+                                }
+                            })),
                     )
-            }))
-            .when(crlf, |bar| {
-                bar.child(
-                    div()
-                        .id("status-crlf")
-                        .flex_none()
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.foreground))
-                        .child("CRLF")
-                        .active(|s| s.opacity(0.7))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.show_commands_for("line endings", window, cx)
-                        })),
-                )
-            })
-            // The terminal hidden while something runs in it: what, and a click shows it.
-            .children(self.terminal_busy(cx).map(|(ix, name)| {
-                div()
-                    .id("terminal-busy")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme.foreground))
-                    .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
-                    .child(format!("{name} running"))
-                    .tooltip(ui::tip("Show the terminal", Some(Box::new(ToggleTerminal))))
-                    .active(|s| s.opacity(0.7))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.active_terminal = ix;
-                        this.toggle_terminal(&ToggleTerminal, window, cx);
-                    }))
-            }))
-            // (A task says what it's at in AI's bubble, not here too.)
-            // AI's only mark: a dot, while it answers (or just after it failed). Its name shows
-            // on hover; a click opens its settings.
-            // A newer Null out: Update gets it, then Restart to Update.
-            .when(update != crate::updates::State::Nothing, |bar| {
-                use crate::updates::State;
-                let (label, tip) = match &update {
-                    State::Out(version) if crate::updates::how().is_some() => (
-                        format!("Null {version} is out · Update"),
-                        "Download it, check it's the release and install it",
-                    ),
-                    State::Out(version) => (format!("Null {version} is out"), "Get it at null-ide.com"),
-                    State::Getting(version, percent) => (format!("Getting Null {version} · {percent}%"), ""),
-                    _ => (
-                        "Restart to Update".to_string(),
-                        "Null quits, the new version is put in place, and it starts again",
-                    ),
-                };
-                let getting = matches!(update, State::Getting(..));
-                bar.child(div().id("update").flex_none().whitespace_nowrap().text_color(theme.muted).child(label).when(
-                    !getting,
-                    |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .tooltip(ui::tip(tip.to_string(), None))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.update_null(&UpdateNull, window, cx)
-                                }),
-                            )
-                    },
-                ))
-            })
-            // A page served for the browser: said, and a click stops it.
-            .when_some(self.live_preview.as_ref().map(|live| live.port()), |bar, port| {
-                bar.child(
-                    div()
-                        .id("live-preview")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .cursor_pointer()
-                        .text_color(theme.muted)
-                        .hover(|s| s.text_color(theme.foreground))
-                        .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
-                        .child(crate::i18n::t("Browser preview"))
-                        .tooltip(ui::tip(
-                            format!("Served at 127.0.0.1:{port}, for this computer only. Click to stop."),
-                            None,
-                        ))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.stop_live_preview(&StopLivePreview, window, cx)
-                        })),
-                )
-            })
-            .when(ai_dot, |bar| {
-                let failed = !crate::ai::working();
-                let dot = if failed { theme.error.opacity(0.8) } else { theme.caret.opacity(0.6) };
-                let lit = if failed { theme.error } else { theme.caret };
-                bar.child(
-                    div()
-                        .id("ai-status")
-                        .flex_none()
-                        .size(px(14.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .group("ai-status")
-                        .child(div().size(px(6.)).rounded_full().bg(dot).group_hover("ai-status", move |s| s.bg(lit)))
-                        .tooltip(ui::tip(format!("AI · {}", ai_provider.label()), None))
-                        .active(|s| s.opacity(0.7))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_settings_at(Some(Section::Ai), window, cx)
-                        })),
-                )
-            })
-            // Merge conflicts left in the file: a click goes to the next.
-            .when(conflicts > 0, |bar| {
-                bar.child(
-                    div()
-                        .id("conflicts")
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .text_color(theme.error)
-                        .child(if conflicts == 1 { "1 conflict".to_string() } else { format!("{conflicts} conflicts") })
-                        .active(|s| s.opacity(0.7))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            if let Some(editor) = this.active_editor().cloned() {
-                                editor.update(cx, |e, cx| e.go_to_conflict(true, cx));
-                                window.focus(&editor.focus_handle(cx));
-                            }
-                        })),
-                )
-            })
-            .when(problems != (0, 0), |bar| {
-                let (errors, warnings) = problems;
-                let plural = |n: usize, word: &str| if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") };
-                bar.child(
-                    div()
-                        .id("problems")
-                        .flex()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .gap(px(10.))
-                        .cursor_pointer()
-                        .active(|s| s.opacity(0.7))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                })
+                .when(problems != (0, 0), |bar| {
+                    let (errors, warnings) = problems;
+                    let plural =
+                        |n: usize, word: &str| if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") };
+                    bar.child(
+                        div()
+                            .id("problems")
+                            .flex()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .active(|s| s.opacity(0.7))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.show_problems(&ShowProblems, window, cx)
+                            }))
+                            .when(errors > 0, |d| d.child(div().text_color(theme.error).child(plural(errors, "error"))))
+                            .when(warnings > 0, |d| {
+                                d.child(div().text_color(theme.warning).child(plural(warnings, "warning")))
                             }),
-                        )
-                        .when(errors > 0, |d| d.child(div().text_color(theme.error).child(plural(errors, "error"))))
-                        .when(warnings > 0, |d| {
-                            d.child(div().text_color(theme.warning).child(plural(warnings, "warning")))
-                        }),
-                )
-            })
-            // Where the caret is: a click goes to another line (as ⌃G).
-            .children(items.map(|item| {
-                div()
-                    .id("status-position")
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .when(can_go_to_line, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .tooltip(ui::tip("Go to line", Some(Box::new(GoToLine))))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| this.go_to_line(&GoToLine, window, cx)),
-                            )
-                    })
-                    .child(item)
-            }))
-            // The file's language: a click puts it in another.
-            .children(language.map(|name| {
-                div()
-                    .id("status-language")
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme.foreground))
-                    .child(name)
-                    .active(|s| s.opacity(0.7))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.show_commands_for("language: ", window, cx)
-                        }),
                     )
-            }));
+                })
+                // Where the caret is: a click goes to another line (as ⌃G).
+                .children(items.map(|item| {
+                    div()
+                        .id("status-position")
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .when(can_go_to_line, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .tooltip(ui::tip("Go to line", Some(Box::new(GoToLine))))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.go_to_line(&GoToLine, window, cx)
+                                }))
+                        })
+                        .child(item)
+                }))
+                // The file's language: a click puts it in another.
+                .children(language.map(|name| {
+                    div()
+                        .id("status-language")
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .child(name)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.show_commands_for("language: ", window, cx)
+                        }))
+                }));
 
         div()
             .key_context("Workspace")

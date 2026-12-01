@@ -330,7 +330,8 @@ impl Editor {
             let formatted = match crate::json_format::format(&selected, &unit, newline) {
                 Ok(formatted) => formatted.replace(newline, &format!("{newline}{indent}")),
                 Err(problem) => {
-                    let message = format!("Can't format the selection: {}.", problem.message);
+                    let message =
+                        crate::i18n::t_with("Can't format the selection: {0}.", &[("0", &problem.message.to_string())]);
                     return self.show_notice(at, message, cx);
                 }
             };
@@ -348,7 +349,10 @@ impl Editor {
         let formatted = match crate::json_format::format(&text, &unit, newline) {
             Ok(formatted) => formatted,
             Err(problem) => {
-                let message = format!("Can't format: {} (line {}).", problem.message, problem.line + 1);
+                let message = crate::i18n::t_with(
+                    "Can't format: {0} (line {1}).",
+                    &[("0", &problem.message.to_string()), ("1", &(problem.line + 1).to_string())],
+                );
                 return self.show_notice(at, message, cx);
             }
         };
@@ -423,8 +427,10 @@ impl Editor {
         let at = self.selection.head;
         if !lsp.read(cx).formats_ranges(&path) {
             let label = crate::lsp_store::LspStore::language_label(&path).unwrap_or("This language");
-            let message =
-                format!("{label} support formats whole files only: with nothing selected, it formats this one.");
+            let message = crate::i18n::t_with(
+                "{label} support formats whole files only: with nothing selected, it formats this one.",
+                &[("label", &label.to_string())],
+            );
             return self.show_notice(at, message, cx);
         }
         let selected = self.selection.range();

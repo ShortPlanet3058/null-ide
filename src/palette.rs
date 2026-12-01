@@ -924,7 +924,8 @@ impl Palette {
             }
             // What can be done with the open file, under its name.
             if let Some((name, actions)) = self.for_this_file.clone() {
-                let mut heading = Some(SharedString::from(format!("For {name}")));
+                let mut heading =
+                    Some(SharedString::from(crate::i18n::t_with("For {name}", &[("name", &name.to_string())])));
                 for action in actions.iter().take(4) {
                     if let Some(i) = self.commands.iter().position(|c| c.action.name() == *action) {
                         self.push_under(Item::Command(i), heading.take(), false);
@@ -1382,7 +1383,9 @@ impl Palette {
             }
             Item::Line(line) => (
                 div().text_size(px(ui::T_MD)).text_color(accent).child(":").into_any_element(),
-                div().child(format!("Go to line {line}")).into_any_element(),
+                div()
+                    .child(crate::i18n::t_with("Go to line {line}", &[("line", &line.to_string())]))
+                    .into_any_element(),
                 None,
             ),
             Item::Branch(i) => {
@@ -1442,7 +1445,9 @@ impl Palette {
             ),
             Item::ServerTyped => (
                 div().text_size(px(ui::T_MD)).text_color(accent).child("›").into_any_element(),
-                div().child(format!("Connect to {}", self.query.trim())).into_any_element(),
+                div()
+                    .child(crate::i18n::t_with("Connect to {0}", &[("0", &(self.query.trim()).to_string())]))
+                    .into_any_element(),
                 Some(div().text_color(dim).child("with your SSH keys").into_any_element()),
             ),
             Item::RunTyped => (
@@ -1452,7 +1457,10 @@ impl Palette {
             ),
             Item::SearchSettings => (
                 div().text_size(px(ui::T_MD)).text_color(dim).child("›").into_any_element(),
-                div().text_color(dim).child(format!("Search Settings for “{}”", self.query)).into_any_element(),
+                div()
+                    .text_color(dim)
+                    .child(crate::i18n::t_with("Search Settings for “{0}”", &[("0", &self.query.to_string())]))
+                    .into_any_element(),
                 crate::palette::shortcut(&crate::workspace::OpenSettings, cx)
                     .map(|keys| div().text_color(dim).child(keys).into_any_element()),
             ),
@@ -1460,7 +1468,12 @@ impl Palette {
                 let from = self.branches.iter().find(|b| b.current).map(|b| format!("from {}", b.name));
                 (
                     div().text_size(px(ui::T_MD)).text_color(accent).child("+").into_any_element(),
-                    div().child(format!("Create branch “{}”", crate::git::branch_name(&self.query))).into_any_element(),
+                    div()
+                        .child(crate::i18n::t_with(
+                            "Create branch “{0}”",
+                            &[("0", &(crate::git::branch_name(&self.query)).to_string())],
+                        ))
+                        .into_any_element(),
                     from.map(|f| div().text_color(dim).child(f).into_any_element()),
                 )
             }
@@ -1926,16 +1939,24 @@ impl Render for Palette {
             )),
             PaletteKind::Line => {
                 let text = match (self.line_target(), self.line_count) {
-                    (Some(n), Some(total)) if n > total => format!("Line {n} (the file has {total})"),
-                    (Some(n), _) => format!("Line {n}"),
-                    (None, Some(total)) => format!("A line number, 1 to {total}"),
+                    (Some(n), Some(total)) if n > total => crate::i18n::t_with(
+                        "Line {n} (the file has {total})",
+                        &[("n", &n.to_string()), ("total", &total.to_string())],
+                    ),
+                    (Some(n), _) => crate::i18n::t_with("Line {n}", &[("n", &n.to_string())]),
+                    (None, Some(total)) => {
+                        crate::i18n::t_with("A line number, 1 to {total}", &[("total", &total.to_string())])
+                    }
                     (None, None) => "A line number".to_string(),
                 };
                 Some(self.render_message(text, self.line_target().is_some(), cx))
             }
             PaletteKind::Task => {
                 let text = match &self.title {
-                    Some(who) => format!("{who} changes the files; you review every change before it stays"),
+                    Some(who) => crate::i18n::t_with(
+                        "{who} changes the files; you review every change before it stays",
+                        &[("who", &who.to_string())],
+                    ),
                     None => "You review every change before it stays".into(),
                 };
                 Some(self.render_message(text, false, cx))
@@ -1944,14 +1965,16 @@ impl Render for Palette {
                 let text = match self.kind {
                     PaletteKind::Files if !self.files_loaded => "Looking for files…".to_string(),
                     PaletteKind::Files if self.query.is_empty() => "No files in this folder".to_string(),
-                    PaletteKind::Files => format!("No file named “{}”", self.query),
-                    PaletteKind::Locations if self.locations.is_empty() => {
-                        format!("Nothing in {}", self.title.as_deref().unwrap_or("this list").to_lowercase())
-                    }
-                    PaletteKind::Locations if self.query.is_empty() => {
-                        format!("Type a name: {} functions, types and constants", self.locations.len())
-                    }
-                    _ => format!("Nothing called “{}”", self.query),
+                    PaletteKind::Files => crate::i18n::t_with("No file named “{0}”", &[("0", &self.query.to_string())]),
+                    PaletteKind::Locations if self.locations.is_empty() => crate::i18n::t_with(
+                        "Nothing in {0}",
+                        &[("0", &(self.title.as_deref().unwrap_or("this list").to_lowercase()).to_string())],
+                    ),
+                    PaletteKind::Locations if self.query.is_empty() => crate::i18n::t_with(
+                        "Type a name: {0} functions, types and constants",
+                        &[("0", &(self.locations.len()).to_string())],
+                    ),
+                    _ => crate::i18n::t_with("Nothing called “{0}”", &[("0", &self.query.to_string())]),
                 };
                 Some(self.render_message(text, false, cx))
             }
