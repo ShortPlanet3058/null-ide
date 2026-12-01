@@ -12119,7 +12119,11 @@ impl Workspace {
                         .whitespace_nowrap()
                         .cursor_pointer()
                         .child(div().text_color(theme.faint).child(text))
-                        .child(div().text_color(theme.caret).child(if failed { "Retry" } else { "Install" }))
+                        .child(div().text_color(theme.caret).child(crate::i18n::t(if failed {
+                            "Retry"
+                        } else {
+                            "Install"
+                        })))
                         .active(|s| s.opacity(0.7))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.install_language_server(cx)))
                         .into_any_element(),
@@ -13139,7 +13143,7 @@ fn position_label(editor: &Editor, line: usize, col: usize) -> String {
     if editor.is_prose() {
         let plural = |n: usize| {
             if n == 1 {
-                "1 word".to_string()
+                crate::i18n::t("1 word").to_string()
             } else {
                 crate::i18n::t_with("{0} words", &[("0", &(thousands(n)).to_string())])
             }
@@ -13151,7 +13155,7 @@ fn position_label(editor: &Editor, line: usize, col: usize) -> String {
             },
             (true, None) => place,
             (false, _) => match editor.selected_words() {
-                Some(words) => format!("{place} · {} selected", plural(words)),
+                Some(words) => format!("{place} · {}", crate::i18n::t_with("{0} selected", &[("0", &plural(words))])),
                 None => place,
             },
         };
@@ -13159,8 +13163,11 @@ fn position_label(editor: &Editor, line: usize, col: usize) -> String {
     // Data in columns: which one the caret's in, by its name in the first line.
     if let Some((column, name)) = editor.data_column().filter(|_| range.is_empty()) {
         return match name {
-            Some(name) => format!("{place} · {name} (field {column})"),
-            None => format!("{place} · field {column}"),
+            Some(name) => format!(
+                "{place} · {}",
+                crate::i18n::t_with("{name} (field {column})", &[("name", &name), ("column", &column.to_string())])
+            ),
+            None => format!("{place} · {}", crate::i18n::t_with("field {column}", &[("column", &column.to_string())])),
         };
     }
     if range.is_empty() {
@@ -13171,9 +13178,9 @@ fn position_label(editor: &Editor, line: usize, col: usize) -> String {
     // A selection ending at the start of a line doesn't take that line.
     let lines = last + 1 - first - usize::from(last > first && last_col == 0);
     if lines > 1 {
-        format!("{place} · {lines} lines selected")
+        format!("{place} · {}", crate::i18n::t_with("{lines} lines selected", &[("lines", &lines.to_string())]))
     } else {
-        format!("{place} · {} selected", range.len())
+        format!("{place} · {}", crate::i18n::t_with("{0} selected", &[("0", &range.len().to_string())]))
     }
 }
 
