@@ -511,7 +511,14 @@ impl ProjectSearch {
         div()
             .flex()
             .flex_col()
-            .child(div().px(px(16.)).pb(px(4.)).text_size(px(ui::T_SM)).text_color(theme.faint).child("Recent"))
+            .child(
+                div()
+                    .px(px(16.))
+                    .pb(px(4.))
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.faint)
+                    .child(crate::i18n::t("Recent")),
+            )
             .children(rows)
     }
 
@@ -1335,7 +1342,7 @@ impl Render for ProjectSearch {
                                             }))
                                     })
                                     .when(!can_replace, |b| b.text_color(theme.faint))
-                                    .child("Replace All"),
+                                    .child(crate::i18n::t("Replace All")),
                             ),
                     )
                     .child(

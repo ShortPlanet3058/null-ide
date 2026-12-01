@@ -489,7 +489,7 @@ impl GitView {
                             .cursor_pointer()
                             .text_color(theme.muted)
                             .child(ui::checkbox(draft, false, theme))
-                            .child("Draft")
+                            .child(crate::i18n::t("Draft"))
                             .on_press(
                                 theme,
                                 cx.listener(|this, _: &(), _, cx| {

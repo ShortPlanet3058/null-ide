@@ -852,7 +852,7 @@ impl Element for TextInputElement {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            (input.placeholder.clone(), theme.faint)
+            (crate::i18n::t(input.placeholder.clone()), theme.faint)
         } else if input.masked {
             (SharedString::from("•".repeat(input.content.chars().count())), style.color)
         } else {

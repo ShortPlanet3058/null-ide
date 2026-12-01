@@ -1804,7 +1804,7 @@ impl TerminalView {
         match &self.ai {
             Some(TerminalAi::Writing { .. }) => Some(
                 chip("ai-writing")
-                    .child("Writing the command…")
+                    .child(crate::i18n::t("Writing the command…"))
                     .child(div().text_color(theme.faint).child("esc"))
                     .into_any_element(),
             ),
@@ -1895,7 +1895,7 @@ impl TerminalView {
                     .cursor_pointer()
                     .hover(|d| d.text_color(theme.foreground))
                     .on_click(cx.listener(|this, _, _, cx| this.explain(cx)))
-                    .child("Explain what went wrong")
+                    .child(crate::i18n::t("Explain what went wrong"))
                     .into_any_element(),
             ),
             None => None,

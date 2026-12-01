@@ -9,6 +9,10 @@
   selection or the file and gives text back, with nothing else of the computer in reach
   (no files, no network, no programs), and is stopped if it runs too long. How to make
   one: docs/extensions.md.
+- Null in French: install the Français language pack (Settings → Extensions) and the
+  menus, ⌘K, Settings and panels are in French (Settings → Appearance → Interface
+  language switches back). ⌘K still finds commands by their English names. Other
+  languages can be made the same way.
 
 - Finding what Null does:
   - Markdown, SVG and web pages say they have a preview, top right: Preview (Edit in

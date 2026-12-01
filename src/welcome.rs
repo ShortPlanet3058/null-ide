@@ -517,7 +517,12 @@ impl Welcome {
                     .items_center()
                     .gap(px(16.))
                     .pb(px(48.))
-                    .child(div().text_size(px(15.)).text_color(theme.muted).child("A calm place to write code."))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t("A calm place to write code.")),
+                    )
                     .child(
                         Self::primary("begin", "Begin", &theme).active(|s| s.opacity(0.7)).on_click(
                             cx.listener(|this, _: &ClickEvent, window, cx| this.next(&WelcomeNext, window, cx)),
@@ -551,7 +556,7 @@ impl Welcome {
                             .text_color(theme.faint)
                             .cursor_pointer()
                             .hover(|d| d.text_color(theme.muted))
-                            .child("Skip setup")
+                            .child(crate::i18n::t("Skip setup"))
                             .active(|s| s.opacity(0.7))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish(cx))),
                     ),
@@ -757,7 +762,9 @@ impl Welcome {
                             .cursor_pointer()
                             .hover(|d| d.text_color(theme.foreground))
                             .child(ui::checkbox(on, false, &theme))
-                            .child("Tell me when a new version is out (Null asks GitHub once a day, nothing about you)")
+                            .child(crate::i18n::t(
+                                "Tell me when a new version is out (Null asks GitHub once a day, nothing about you)",
+                            ))
                             .on_click(|_, _, cx| settings::update(cx, |s| s.check_for_updates = !s.check_for_updates)),
                     ),
                 )
@@ -785,7 +792,7 @@ impl Welcome {
                             .text_color(theme.muted)
                             .cursor_pointer()
                             .hover(|d| d.bg(ui::hover(&theme)).text_color(theme.foreground))
-                            .child("Back")
+                            .child(crate::i18n::t("Back"))
                             .active(|s| s.opacity(0.7))
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, window, cx| this.back(&WelcomeBack, window, cx)),
@@ -874,7 +881,7 @@ impl Welcome {
                     .gap(px(10.))
                     .text_size(px(ui::T_MD))
                     .text_color(theme.muted)
-                    .child("Size")
+                    .child(crate::i18n::t("Size"))
                     .child(stepper("smaller", "−").active(|s| s.opacity(0.7)).on_click(step_size(-1.)))
                     .child(
                         div()
@@ -978,7 +985,9 @@ impl Welcome {
                 div()
                     .text_size(px(ui::T_SM))
                     .text_color(theme.muted)
-                    .child("Install Ollama from ollama.com and pull a model; Null finds it on this computer.")
+                    .child(crate::i18n::t(
+                        "Install Ollama from ollama.com and pull a model; Null finds it on this computer.",
+                    ))
                     .into_any_element(),
             )
         } else {

@@ -45,6 +45,7 @@ mod github;
 mod github_page;
 mod highlight;
 mod html_markdown;
+mod i18n;
 mod instance;
 mod json_format;
 mod key_prompt;
@@ -758,6 +759,7 @@ fn main() {
         settings::init(cx);
         // Extensions installed, read before what they bring is asked for (keys, themes).
         extensions::reload(&cx.global::<settings::Settings>().disabled_extensions);
+        i18n::use_language(cx.global::<settings::Settings>().interface_language.as_deref());
         find_bar::init(cx);
         keymap::register(cx.global::<settings::Settings>().keymap, cx);
         // ⌘Q with no window focused still asks about unsaved changes, in the main window.

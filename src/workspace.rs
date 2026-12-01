@@ -6160,7 +6160,8 @@ impl Workspace {
             .into_iter()
             .map(|(category, label, action)| Command {
                 category,
-                label: label.into(),
+                english: crate::i18n::translated().then(|| label.clone().into()),
+                label: crate::i18n::t(label),
                 keys: window.highest_precedence_binding_for_action(action.as_ref()).map(|b| format_keys(&b)),
                 action,
             })
@@ -7130,13 +7131,15 @@ impl Workspace {
         self.pending_commands = vec![
             Command {
                 category: Category::Ai,
-                label: "Keep All Changes".into(),
+                label: crate::i18n::t("Keep All Changes"),
+                english: None,
                 action: Box::new(KeepAllTaskChanges),
                 keys: None,
             },
             Command {
                 category: Category::Ai,
-                label: "Undo All Changes".into(),
+                label: crate::i18n::t("Undo All Changes"),
+                english: None,
                 action: Box::new(UndoAllTaskChanges),
                 keys: None,
             },
@@ -8762,7 +8765,7 @@ impl Workspace {
                 .justify_center()
                 .cursor_pointer()
                 .when(!on, |t| t.hover(|s| s.text_color(theme.foreground)))
-                .child(label)
+                .child(crate::i18n::t(label))
         };
         div()
             .px(px(12.))
@@ -9460,6 +9463,7 @@ impl Workspace {
     }
 
     fn show_notice_for(&mut self, message: String, shown_for: Duration, cx: &mut Context<Self>) {
+        let message = crate::i18n::t(message).to_string();
         if self.past_notices.len() == 30 {
             self.past_notices.remove(0);
         }
@@ -10018,7 +10022,7 @@ impl Workspace {
                 .text_color(theme.muted)
                 .hover(|s| s.text_color(theme.foreground).bg(ui::hover(&theme)))
                 .tooltip(ui::tip(tip, Some(action)))
-                .child(label)
+                .child(crate::i18n::t(label))
                 .active(|s| s.opacity(0.7))
                 .on_press(&theme, move |_, window, cx| window.dispatch_action(run.boxed_clone(), cx))
         };
@@ -10082,7 +10086,7 @@ impl Workspace {
             .gap(px(4.))
             .px(px(12.))
             .text_size(px(ui::T_SM))
-            .child(div().text_color(theme.foreground).pr(px(6.)).child("Debug"))
+            .child(div().text_color(theme.foreground).pr(px(6.)).child(crate::i18n::t("Debug")))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(status))
             .children(view_switch)
             .children(controls)
@@ -10249,7 +10253,7 @@ impl Workspace {
                         column("dbg-variables")
                             .children(variables)
                             .when(self.debug_locals.is_empty(), |d| {
-                                d.child(div().text_color(theme.faint).child("No local variables here"))
+                                d.child(div().text_color(theme.faint).child(crate::i18n::t("No local variables here")))
                             })
                             // Expressions watched: their values here, at every stop.
                             .children(watches)
@@ -10997,7 +11001,7 @@ impl Workspace {
                     bar.children(tabs).child(div().flex_1())
                 } else {
                     let named = terminal.read(cx).name.clone();
-                    bar.child(div().text_color(theme.foreground).child("Terminal")).child(
+                    bar.child(div().text_color(theme.foreground).child(crate::i18n::t("Terminal"))).child(
                         match self.terminal_rename.as_ref().map(|r| r.input.clone()) {
                             Some(input) => div().flex_1().child(name_field(input)).into_any_element(),
                             None => div()
@@ -11645,8 +11649,8 @@ impl Workspace {
                     .gap(px(8.))
                     .whitespace_nowrap()
                     .cursor_pointer()
-                    .child(div().text_color(theme.faint).child("Safe mode"))
-                    .child(div().text_color(theme.caret).child("Trust Folder"))
+                    .child(div().text_color(theme.faint).child(crate::i18n::t("Safe mode")))
+                    .child(div().text_color(theme.caret).child(crate::i18n::t("Trust Folder")))
                     .active(|s| s.opacity(0.7))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| this.trust_folder(&TrustFolder, window, cx)),
@@ -11676,7 +11680,8 @@ impl Workspace {
                         div().text_color(theme.muted).whitespace_nowrap().child(spaced(tip)).into_any_element(),
                     );
                 }
-                (checking && busy_long).then(|| div().text_color(theme.muted).child("Checking…").into_any_element())
+                (checking && busy_long)
+                    .then(|| div().text_color(theme.muted).child(crate::i18n::t("Checking…")).into_any_element())
             }
         }
     }
@@ -12330,7 +12335,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|s| s.text_color(theme.foreground).bg(ui::hover(&theme)))
                 .active(|s| s.opacity(0.7))
-                .child(label)
+                .child(crate::i18n::t(label))
                 .children(keys.map(|k| div().text_color(theme.faint).child(k)))
         };
         let main = if web {
@@ -12463,7 +12468,7 @@ impl Workspace {
                         .text_color(theme.foreground)
                         .when(self.menu_selected == Some(i), |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
-                        .child(label)
+                        .child(crate::i18n::t(label))
                         .children(keys.map(|k| div().text_color(theme.faint).child(k)))
                         .active(|s| s.opacity(0.7))
                         .on_click(
@@ -12523,7 +12528,7 @@ impl Workspace {
                         .text_color(theme.foreground)
                         .when(self.menu_selected == Some(i), |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
-                        .child(item.label())
+                        .child(crate::i18n::t(item.label()))
                         .active(|s| s.opacity(0.7))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.run_tab_menu_item(item, window, cx)
@@ -12572,7 +12577,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(12.))
                     .child(div().w(px(64.)).flex().justify_end().child(ui::key_cap(keys, theme)))
-                    .child(div().text_color(theme.muted).child(label)),
+                    .child(div().text_color(theme.muted).child(crate::i18n::t(label))),
             )
         };
         div()
@@ -13156,7 +13161,7 @@ impl Render for Workspace {
                 .gap(px(8.))
                 .cursor_text()
                 .text_color(theme.faint)
-                .child(div().flex_1().child("Search in files"))
+                .child(div().flex_1().child(crate::i18n::t("Search in files")))
                 .children(keys.map(|k| div().flex_none().text_size(px(ui::T_SM)).child(k)))
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.search_project(&SearchProject, window, cx)),
@@ -13449,7 +13454,7 @@ impl Render for Workspace {
                             let (tint, text, line) = (theme_now.accent_soft, theme_now.muted, theme_now.hairline);
                             move |style, _, _, _| style.bg(tint).text_color(text).border_color(line)
                         })
-                        .child("Open below")
+                        .child(crate::i18n::t("Open below"))
                         .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
                             this.stacked = true;
                             this.drop_tab(&dragged.editor, None, 1, window, cx)
@@ -13474,7 +13479,7 @@ impl Render for Workspace {
                             let (tint, text, line) = (theme_now.accent_soft, theme_now.muted, theme_now.hairline);
                             move |style, _, _, _| style.bg(tint).text_color(text).border_color(line)
                         })
-                        .child("Open on the right")
+                        .child(crate::i18n::t("Open on the right"))
                         .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
                             this.stacked = false;
                             this.drop_tab(&dragged.editor, None, 1, window, cx)
@@ -13790,7 +13795,7 @@ impl Render for Workspace {
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|s| s.text_color(theme.foreground))
-                    .child(label)
+                    .child(crate::i18n::t(label))
                     .active(|s| s.opacity(0.7))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -13891,7 +13896,7 @@ impl Render for Workspace {
                         .text_color(theme.muted)
                         .hover(|s| s.text_color(theme.foreground))
                         .child(div().size(px(5.)).rounded_full().bg(theme.caret.opacity(0.7)))
-                        .child("Browser preview")
+                        .child(crate::i18n::t("Browser preview"))
                         .tooltip(ui::tip(
                             format!("Served at 127.0.0.1:{port}, for this computer only. Click to stop."),
                             None,

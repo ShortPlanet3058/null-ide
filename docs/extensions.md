@@ -1,7 +1,7 @@
 # Making an extension for Null
 
-An extension adds themes, languages, language servers, snippets, shortcuts or commands to
-Null without Null being rebuilt. Most of it is data. Commands are code, as WebAssembly,
+An extension adds themes, languages, language servers, snippets, shortcuts, commands or
+the interface in another language to Null without Null being rebuilt. Most of it is data. Commands are code, as WebAssembly,
 run inside Null with nothing of the computer in reach: a command is given the selection
 or the file, and gives text back. A language server an extension names runs as its own
 program, the same way Null's built-in servers do.
@@ -41,6 +41,7 @@ You can write comments in it (`//`), as in Null's settings file.
 | `languages` | | Languages Null has no grammar for. See below. |
 | `servers` | | Language servers. See below. |
 | `keys` | | Shortcuts, written as `"keys"` in settings: `{ "cmd-k z": "toggle focus mode" }`. A person's own shortcuts override them. |
+| `translations` | | The interface in other languages. See below. |
 | `code`, `commands` | | A WebAssembly file, and the commands it runs. See below. |
 
 Files must be inside the extension's folder. A path that leads outside it (`../`) isn't used.
@@ -114,6 +115,40 @@ system, and only when the person clicks **Install** in Settings → Language ser
   on the PATH and shows your text until then.
 
 A server from an extension comes first for the files it serves, ahead of Null's own.
+
+### Interface languages
+
+Null is written in English. A language pack shows its menus, ⌘K, Settings and panels in
+another language:
+
+```json
+"translations": [
+  { "language": "fr", "name": "Français", "file": "fr.json" }
+]
+```
+
+`language` is the language's code (`fr`, `de`, `pt-br`), and `name` is what Settings →
+Appearance → Interface language lists, in the language itself. Installing a pack switches
+the interface to it.
+
+The file maps Null's English words to the translation:
+
+```json
+{
+  "Open Folder…": "Ouvrir un dossier…",
+  "Installed {id}.": "{id} installée.",
+  "Wrap Lines": ""
+}
+```
+
+- The English must be exactly as Null writes it. What a pack doesn't translate, or leaves
+  empty, stays in English, so a pack can grow a piece at a time.
+- `{id}`, `{n}` and the like are parts Null fills in. Keep them, anywhere in the sentence.
+- ⌘K finds commands by their English names too.
+
+[`extensions/french`](../extensions/french) is Null's own French pack. Its `fr.json`
+lists every piece of text that can be translated so far, so it's the best place to start
+another language.
 
 ### Commands
 

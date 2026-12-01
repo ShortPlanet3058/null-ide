@@ -8,6 +8,7 @@
 //! - language servers (a program, the files it serves, and how to get it: downloaded and
 //!   checked against its checksum, from npm, from Go, or installed by you),
 //! - keys (as `"keys"` in settings: yours still win),
+//! - the interface in another language (`"translations"`, see `i18n`),
 //! - commands, as WebAssembly: given the selection or the file, they give text back, with
 //!   nothing else of the computer in reach (see `extension_code`).
 //!
@@ -40,6 +41,8 @@ pub struct Extension {
     /// The id servers use for a language, by file extension (`zig` → `zig`).
     pub language_ids: Vec<(String, String)>,
     pub keys: BTreeMap<String, Option<String>>,
+    /// Interface languages: each one's code (`fr`), name ("Français") and file.
+    pub translations: Vec<(String, String, PathBuf)>,
     /// Its commands, and the code they run (none without commands).
     pub commands: Vec<Command>,
     pub code: Option<crate::extension_code::Code>,
@@ -85,6 +88,7 @@ impl Extension {
     pub fn brings(&self) -> String {
         let count = |n: usize, one: &str, many: &str| match n {
             0 => None,
+            1 if one.starts_with(['a', 'e', 'i', 'o', 'u']) => Some(format!("an {one}")),
             1 => Some(format!("a {one}")),
             n => Some(format!("{n} {many}")),
         };
@@ -93,6 +97,7 @@ impl Extension {
             count(self.languages.len(), "language", "languages"),
             count(self.servers.len(), "language server", "language servers"),
             count(self.snippets.len(), "snippet file", "snippet files"),
+            count(self.translations.len(), "interface language", "interface languages"),
             count(self.commands.len(), "command", "commands"),
             (!self.keys.is_empty()).then(|| "shortcuts".to_string()),
         ]
@@ -127,6 +132,8 @@ struct Manifest {
     servers: Vec<ServerSpec>,
     #[serde(default)]
     keys: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    translations: Vec<TranslationSpec>,
     /// Its WebAssembly module, and the commands it runs.
     #[serde(default)]
     code: Option<String>,
@@ -171,6 +178,14 @@ fn quotes() -> String {
 
 fn yes() -> bool {
     true
+}
+
+/// An interface language: its code (`fr`), its name in itself ("Français"), its file.
+#[derive(Deserialize)]
+struct TranslationSpec {
+    language: String,
+    name: String,
+    file: String,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +290,24 @@ pub fn read(dir: &Path) -> Result<Extension, String> {
         }
     }
     let snippets: Vec<PathBuf> = manifest.snippets.iter().filter_map(|s| file("snippets", s)).collect();
+    let mut translations = Vec::new();
+    let mut bad_codes = Vec::new();
+    for spec in &manifest.translations {
+        let code = spec.language.trim().to_lowercase();
+        if code.is_empty() || code == "en" || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            bad_codes.push(format!("\"{}\" isn't a language's code (like \"fr\" or \"pt-br\")", spec.language));
+        } else if let Some(path) = file("translations", &spec.file) {
+            translations.push((code, spec.name.trim().to_string(), path));
+        }
+    }
+    problems.extend(bad_codes);
+    // Translations that don't read are said now, not when chosen.
+    for (code, _, path) in &translations {
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| crate::i18n::read(&t)) {
+            Ok((_, read_problems)) => problems.extend(read_problems.into_iter().map(|p| format!("{code}: {p}"))),
+            Err(e) => problems.push(format!("{code}: {e}")),
+        }
+    }
     // Themes that don't read are said now, not when chosen.
     for (name, path) in &themes {
         match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| crate::theme::own::read(&t)) {
@@ -353,6 +386,7 @@ pub fn read(dir: &Path) -> Result<Extension, String> {
         servers,
         language_ids,
         keys: manifest.keys,
+        translations,
         commands,
         code,
         problems,
@@ -536,6 +570,11 @@ pub fn command_named(name: &str) -> Option<(String, String)> {
                 .any(|n| plain(n) == wanted)
         })
         .map(|(e, c)| (e.id.clone(), c.id.clone()))
+}
+
+/// The interface languages extensions bring: each one's code, name and file.
+pub fn translations() -> Vec<(String, String, PathBuf)> {
+    enabled().iter().flat_map(|e| e.translations.iter().cloned()).collect()
 }
 
 /// Shortcuts extensions bring (yours over them, in settings).
@@ -874,6 +913,35 @@ mod tests {
         assert_eq!(run("base64-decode", "aMOpbGxv").text.as_deref(), Some("héllo"));
         assert_eq!(run("url-encode", "a b&c").text.as_deref(), Some("a%20b%26c"));
         assert!(run("base64-decode", "not base64!").error.is_some());
+    }
+
+    /// Null's French pack reads whole, and every word in it is one Null still writes (a
+    /// sentence reworded in the code leaves its old translation unused: said here).
+    #[test]
+    fn the_french_pack_matches_the_code() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let extension = read(&root.join("extensions/french")).unwrap();
+        assert!(extension.problems.is_empty(), "{:?}", extension.problems);
+        assert_eq!(extension.brings(), "an interface language");
+        let (code, _, file) = &extension.translations[0];
+        assert_eq!(code, "fr");
+        let (table, _) = crate::i18n::read(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert!(table.len() > 500, "{} words", table.len());
+        fn sources(dir: &Path, into: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, into);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    into.push_str(&std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut code = String::new();
+        sources(&root.join("src"), &mut code);
+        let mut gone: Vec<&String> = table.keys().filter(|english| !code.contains(&format!("\"{english}\""))).collect();
+        gone.sort();
+        assert!(gone.is_empty(), "no longer in the code: {gone:#?}");
     }
 
     #[test]

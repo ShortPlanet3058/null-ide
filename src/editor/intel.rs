@@ -354,6 +354,7 @@ impl Editor {
 
     /// Shows a short message in the hover card spot for a few seconds.
     pub(super) fn show_notice(&mut self, offset: usize, message: String, cx: &mut Context<Self>) {
+        let message = crate::i18n::t(message).to_string();
         let word = self.word_at(offset);
         self.hover_word = Some(word.clone());
         self.hover = Some(HoverCard {

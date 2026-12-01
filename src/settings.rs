@@ -514,6 +514,9 @@ pub struct Settings {
     /// Extensions installed but turned off, by id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disabled_extensions: Vec<String>,
+    /// The interface's language, from a language pack (`fr`); English when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_language: Option<String>,
     /// Your own tasks for ⌘⇧B, in every project: a name and the command it runs.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tasks: std::collections::BTreeMap<String, String>,
@@ -604,6 +607,7 @@ impl Default for Settings {
             keymap: Default::default(),
             keys: Default::default(),
             disabled_extensions: Vec::new(),
+            interface_language: None,
             tasks: Default::default(),
             languages: Default::default(),
             welcomed: false,
@@ -1367,6 +1371,7 @@ fn json_members(text: &str) -> Option<(usize, Vec<Member>)> {
 /// again (their themes, languages). Returns what couldn't be read.
 pub fn extensions_changed(cx: &mut App) -> Vec<String> {
     let failed = crate::extensions::reload(&cx.global::<Settings>().disabled_extensions);
+    crate::i18n::use_language(cx.global::<Settings>().interface_language.as_deref());
     crate::keymap::register(cx.global::<Settings>().keymap, cx);
     crate::menus::set(cx);
     cx.refresh_windows();
@@ -1382,6 +1387,10 @@ fn apply(settings: Settings, cx: &mut App) {
     if extensions_changed {
         crate::extensions::reload(&settings.disabled_extensions);
     }
+    let language_changed = settings.interface_language != old.interface_language;
+    if extensions_changed || language_changed {
+        crate::i18n::use_language(settings.interface_language.as_deref());
+    }
     let keymap =
         (settings.keymap != old.keymap || settings.keys != old.keys || extensions_changed).then_some(settings.keymap);
     if theme_changed {
@@ -1391,9 +1400,12 @@ fn apply(settings: Settings, cx: &mut App) {
         fonts::apply(&settings.code_font, &settings.ui_font, cx);
     }
     cx.set_global(settings);
-    // New keys right away; the menus show shortcuts, so they're rebuilt too.
+    // New keys right away; the menus show shortcuts, so they're rebuilt too (and their
+    // words, in another language).
     if let Some(keymap) = keymap {
         crate::keymap::register(keymap, cx);
+        crate::menus::set(cx);
+    } else if language_changed {
         crate::menus::set(cx);
     }
     cx.refresh_windows();
