@@ -127,7 +127,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-actions!(markdown_preview, [ToggleMarkdownPreview]);
+actions!(markdown_preview, [ToggleMarkdownPreview, NextLink, PreviousLink, OpenLink]);
 // Shift+F10: the text's menu at the caret, as a right-click opens it under the pointer.
 actions!(editor_menu, [ShowTextMenu, ReviewChangesHere]);
 
@@ -266,6 +266,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", PageDown, Some("MarkdownPreview")),
         KeyBinding::new("shift-f10", ShowTextMenu, ctx),
         KeyBinding::new("shift-space", PageUp, Some("MarkdownPreview")),
+        // The page's links, with the keys: Tab and Shift+Tab light one, Return opens it.
+        KeyBinding::new("tab", NextLink, Some("MarkdownPreview")),
+        KeyBinding::new("shift-tab", PreviousLink, Some("MarkdownPreview")),
+        KeyBinding::new("enter", OpenLink, Some("MarkdownPreview")),
     ]);
     let mut keys = vec![
         KeyBinding::new("left", MoveLeft, ctx),
@@ -641,6 +645,10 @@ pub struct Editor {
     followed_line: Option<usize>,
     /// The preview was scrolled by hand: its source beside it follows (once).
     preview_scrolled: bool,
+    /// The preview's links as last drawn (each one's block and address), and the one the
+    /// keys are on.
+    preview_links: Vec<(usize, String)>,
+    preview_link: Option<usize>,
     pub(crate) reading_scroll: gpui::ScrollHandle,
     /// The merge conflicts in the text, and the revision they were found at.
     conflicts: std::cell::RefCell<(u64, std::rc::Rc<[Conflict]>)>,
@@ -1034,6 +1042,8 @@ impl Editor {
             notebook: None,
             followed_line: None,
             preview_scrolled: false,
+            preview_links: Vec::new(),
+            preview_link: None,
             reading_scroll: gpui::ScrollHandle::new(),
             conflicts: std::cell::RefCell::new((u64::MAX, std::rc::Rc::from([]))),
             finding_conflicts: None,
@@ -5167,6 +5177,7 @@ impl Editor {
             return self.show_notice(at, "The preview is for Markdown, SVG, notebook and web pages.".into(), cx);
         }
         self.reading = !self.reading;
+        self.preview_link = None;
         self.close_completion(cx);
         self.close_hover(cx);
         window.focus(&self.focus_handle);
@@ -5247,6 +5258,45 @@ impl Editor {
     }
 
     /// In the preview: to the heading whose anchor is `anchor` (a `#section` link).
+    /// Tab or Shift+Tab in the preview: the next (or last) link lit, brought into sight.
+    fn step_preview_link(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.preview_links.len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.preview_link {
+            None if by < 0 => count - 1,
+            None => 0,
+            Some(at) => (at as isize + by).rem_euclid(count as isize) as usize,
+        };
+        self.preview_link = Some(next);
+        let block = self.preview_links[next].0;
+        // Scrolled to only when it's out of sight (or nearly).
+        let shown = self.reading_scroll.bounds();
+        let seen = self
+            .reading_scroll
+            .bounds_for_item(block)
+            .is_some_and(|b| b.top() >= shown.top() && b.top() + px(24.) <= shown.bottom());
+        if !seen {
+            self.reading_scroll.scroll_to_top_of_item(block);
+        }
+        cx.notify();
+    }
+
+    /// Return in the preview: the lit link followed, as a click would.
+    fn open_preview_link(&mut self, cx: &mut Context<Self>) {
+        let Some((_, url)) = self.preview_link.and_then(|i| self.preview_links.get(i)).cloned() else { return };
+        let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
+        match crate::markdown_view::follow(&url, &base) {
+            Some(crate::markdown_view::Follow::Web(url)) => cx.open_url(&url),
+            Some(crate::markdown_view::Follow::File(path)) => {
+                cx.emit(EditorEvent::GoTo { path, range: Default::default() })
+            }
+            Some(crate::markdown_view::Follow::Heading(anchor)) => self.scroll_preview_to(&anchor, cx),
+            None => {}
+        }
+    }
+
     fn scroll_preview_to(&mut self, anchor: &str, cx: &mut Context<Self>) {
         let Some((_, blocks)) = &self.markdown else { return };
         // Numbered as anchors are: a second "Install" is #install-1.
@@ -5430,6 +5480,9 @@ impl Editor {
             }),
             tick: Some(tick),
             tasks: Default::default(),
+            links: Default::default(),
+            block: Default::default(),
+            lit_link: self.preview_link,
             code_actions: None,
         };
         let mut context = KeyContext::new_with_defaults();
@@ -5450,6 +5503,9 @@ impl Editor {
             .on_action(cx.listener(|this, _: &MoveDocEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
             .on_action(cx.listener(|this, _: &MoveLineStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
             .on_action(cx.listener(|this, _: &MoveLineEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
+            .on_action(cx.listener(|this, _: &NextLink, _, cx| this.step_preview_link(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousLink, _, cx| this.step_preview_link(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenLink, _, cx| this.open_preview_link(cx)))
             .child(
                 // Each block a child of the scroller, so the preview can scroll to one.
                 div()
@@ -5474,6 +5530,10 @@ impl Editor {
                         {
                             let rendered = crate::markdown_view::render_blocks(&blocks, &style);
                             drawn.set(style.tasks.get());
+                            self.preview_links = style.links.take();
+                            if self.preview_link.is_some_and(|i| i >= self.preview_links.len()) {
+                                self.preview_link = None;
+                            }
                             rendered
                         }
                         .into_iter()
@@ -5780,6 +5840,39 @@ mod tests {
         let bounds = cx.debug_bounds("task 1").expect("the second box is drawn");
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         e.update(cx, |e, _| assert_eq!(e.buffer.to_string(), "# Shop\n\n- [ ] milk\n- [x] eggs\n"));
+    }
+
+    /// The preview's links by keys: Tab lights each in turn (round again after the last),
+    /// Shift+Tab goes back, and the text isn't touched.
+    #[gpui::test]
+    fn the_preview_s_links_by_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let text = "See [the end](#end) or [the site](https://example.com).\n\n# End\n";
+        let (e, cx) = cx.add_window_view(|_, cx| Editor::new(Buffer::from_text(text), Some(PathBuf::from("a.md")), cx));
+        e.update_in(cx, |e, window, cx| {
+            window.focus(&e.focus_handle);
+            e.toggle_markdown_preview(&ToggleMarkdownPreview, window, cx);
+        });
+        cx.run_until_parked();
+        let lit = |cx: &mut gpui::VisualTestContext| e.read_with(cx, |e, _| e.preview_link);
+        assert_eq!(e.read_with(cx, |e, _| e.preview_links.len()), 2);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(lit(cx), Some(0));
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(lit(cx), Some(0));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(lit(cx), Some(1));
+        // Return on a heading's link stays in the preview, the text as it was.
+        cx.simulate_keystrokes("shift-tab enter");
+        e.read_with(cx, |e, _| {
+            assert!(e.reading);
+            assert_eq!(e.buffer.to_string(), text);
+        });
     }
 
     /// ⇧⌘X ticks the caret's task, makes selected lines tasks (all one way), and ⌘-click on

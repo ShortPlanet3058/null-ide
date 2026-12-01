@@ -1437,6 +1437,13 @@ pub struct Style {
     pub tick: Option<Ticker>,
     /// Boxes drawn so far, to number them.
     pub tasks: std::cell::Cell<usize>,
+    /// The links drawn so far, top to bottom: each one's block (at the top level) and
+    /// address, for the keys to go through them.
+    pub links: std::cell::RefCell<Vec<(usize, String)>>,
+    /// The top-level block being drawn.
+    pub block: std::cell::Cell<usize>,
+    /// The link the keys are on (counting as `links` does), lit.
+    pub lit_link: Option<usize>,
     /// Under each code block, what can be done with it (the AI drawer's Apply and Copy):
     /// made from its language and its text.
     pub code_actions: Option<CodeActions>,
@@ -1563,7 +1570,14 @@ pub fn task_toggled(line: &str) -> Option<String> {
 /// Each block drawn, in order (the preview scrolls to them one by one).
 pub fn render_blocks(blocks: &[(usize, Block)], style: &Style) -> Vec<AnyElement> {
     let mut counter = 0;
-    blocks.iter().map(|(_, b)| render_block(b, style, &mut counter, style.theme.foreground)).collect()
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, (_, b))| {
+            style.block.set(i);
+            render_block(b, style, &mut counter, style.theme.foreground)
+        })
+        .collect()
 }
 
 /// `color` is the text's: muted in a quote or a done task.
@@ -1901,7 +1915,20 @@ fn rich(content: &[Inline], style: &Style, id: usize, color: gpui::Hsla, weight:
     let mut links: Vec<(Range<usize>, String)> = Vec::new();
     let mut code: Vec<Range<usize>> = Vec::new();
     flatten(content, &style.theme, HighlightStyle::default(), &mut text, &mut highlights, &mut links, &mut code);
+    // Each link counted, for the keys; the one they're on lit.
+    let mut lit: Option<Range<usize>> = None;
+    {
+        let mut drawn = style.links.borrow_mut();
+        for (range, url) in &links {
+            if style.lit_link == Some(drawn.len()) {
+                lit = Some(range.clone());
+            }
+            drawn.push((style.block.get(), url.clone()));
+        }
+    }
+    let lit_color = style.theme.caret.opacity(0.28);
     let mut cuts: Vec<usize> = vec![0, text.len()];
+    cuts.extend(lit.iter().flat_map(|r| [r.start, r.end]));
     cuts.extend(highlights.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(code.iter().flat_map(|r| [r.start, r.end]));
     cuts.sort_unstable();
@@ -1924,7 +1951,10 @@ fn rich(content: &[Inline], style: &Style, id: usize, color: gpui::Hsla, weight:
                 len: b - a,
                 font,
                 color: look.color.unwrap_or(color),
-                background_color: look.background_color,
+                background_color: match &lit {
+                    Some(r) if r.start <= a && b <= r.end => Some(lit_color),
+                    _ => look.background_color,
+                },
                 underline: look.underline,
                 strikethrough: look.strikethrough,
             }

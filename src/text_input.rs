@@ -142,6 +142,12 @@ impl TextInput {
         }
     }
 
+    /// A field Tab stops at, among a panel's controls.
+    pub fn tab_stop(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_stop(true);
+        self
+    }
+
     /// A field of several lines, wrapped to its width: it grows with them, up to `MAX_ROWS`.
     pub fn multiline(mut self) -> Self {
         self.multiline = true;

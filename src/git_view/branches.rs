@@ -5,7 +5,7 @@ use super::{GitView, GitViewEvent};
 use crate::git;
 use crate::theme::Theme;
 use crate::ui::{self, Pressable as _, px};
-use gpui::{ClickEvent, Context, Focusable as _, PromptLevel, Window, div, prelude::*};
+use gpui::{Context, Focusable as _, PromptLevel, Window, div, prelude::*};
 
 gpui::actions!(git_view, [NameBranch, RenameBranch, CancelRename]);
 
@@ -306,12 +306,14 @@ impl GitView {
                     ));
             }
             let (r, d) = (name.clone(), name.clone());
-            actions = actions.child(link(format!("rename-{name}"), "Rename").on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.start_rename(r.clone(), window, cx)),
+            actions = actions.child(link(format!("rename-{name}"), "Rename").on_press(
+                &theme,
+                cx.listener(move |this, _: &(), window, cx| this.start_rename(r.clone(), window, cx)),
             ));
             if !branch.current {
-                actions = actions.child(link(format!("delete-{name}"), "Delete").on_click(
-                    cx.listener(move |this, _: &ClickEvent, window, cx| this.delete_branch(d.clone(), window, cx)),
+                actions = actions.child(link(format!("delete-{name}"), "Delete").on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| this.delete_branch(d.clone(), window, cx)),
                 ));
             }
             local_rows.push(actions.into_any_element());
@@ -411,13 +413,13 @@ impl GitView {
                         git::ago(set.time, now)
                     )),
                 ))
-                .child(link(format!("bring-back-{index}"), "Bring Back").on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::BringBack(brought.clone()))),
+                .child(link(format!("bring-back-{index}"), "Bring Back").on_press(
+                    &theme,
+                    cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::BringBack(brought.clone()))),
                 ))
-                .child(ui::icon_button(("drop-set-aside", index), "icons/x.svg", "Discard", &theme).on_click(
-                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.drop_set_aside(dropped.clone(), window, cx)
-                    }),
+                .child(ui::icon_button(("drop-set-aside", index), "icons/x.svg", "Discard", &theme).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| this.drop_set_aside(dropped.clone(), window, cx)),
                 ))
         });
         div()
