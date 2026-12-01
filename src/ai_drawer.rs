@@ -693,6 +693,27 @@ impl AiDrawer {
                     cx.listener(move |_, _: &(), _, cx| cx.emit(DrawerEvent::Undo(path.clone(), None)))
                 }));
             let mut file = div().flex().flex_col().gap(px(6.)).child(header);
+            // Shown in the file itself: decided there (or with the links above).
+            if row.open {
+                let keys = match (
+                    crate::palette::shortcut(&crate::editor::KeepHunk, cx),
+                    crate::palette::shortcut(&crate::editor::UndoHunk, cx),
+                ) {
+                    (Some(keep), Some(undo)) => format!(": {keep} keeps the change at the caret, {undo} undoes it"),
+                    _ => String::new(),
+                };
+                let n = row.left();
+                let changes = if n == 1 { "Its change is".to_string() } else { format!("Its {n} changes are") };
+                list = list.child(
+                    file.child(
+                        div()
+                            .text_size(px(ui::T_SM))
+                            .text_color(theme.muted)
+                            .child(format!("{changes} shown in the code{keys}.")),
+                    ),
+                );
+                continue;
+            }
             for (h, hunk) in row.hunks.iter().enumerate() {
                 let id = f * 10_000 + h;
                 let (keep_path, undo_path) = (path.clone(), path.clone());

@@ -3928,7 +3928,14 @@ impl Workspace {
                         None => this.show_notice("That commit isn't in this repository's history.".into(), cx),
                     }
                 }
-                EditorEvent::Reviewed => this.file_reviewed(editor, cx),
+                EditorEvent::Reviewed => {
+                    let shown = this.active_editor() == Some(editor);
+                    this.file_reviewed(editor, cx);
+                    // On to the next file the task changed, as git's review goes.
+                    if shown {
+                        this.review_next_file(window, cx);
+                    }
+                }
                 EditorEvent::ReviewMoved => this.review_moved(editor, cx),
                 // (Only a pull request's page shows threads: it hears this itself.)
                 EditorEvent::ReplyAsked(_) => {}
@@ -6913,7 +6920,6 @@ impl Workspace {
     }
 
     fn start_task(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
         // (Several folders: the task works in the one of the file at hand.)
         let root = self.active_root(cx);
         // The task reads and writes files on disk: unsaved edits go there first.
@@ -6934,7 +6940,7 @@ impl Workspace {
         let settings = cx.global::<Settings>().ai.clone();
         let running = child.clone();
         let stopping = stop.clone();
-        let task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let snapshot = {
                 let root = root.clone();
                 cx.background_executor().spawn(async move { crate::ai_task::Snapshot::take(&root) }).await
@@ -6993,7 +6999,11 @@ impl Workspace {
             let result = work.await;
             // Whatever happened (done, failed, stopped), see what changed.
             let changes = cx.background_executor().spawn(async move { snapshot.changes(&root) }).await;
-            this.update(cx, |this, cx| this.task_finished(result, changes, cx)).ok();
+            this.update_in(cx, |this, window, cx| {
+                this.task_finished(result, changes, cx);
+                this.show_task_changes(window, cx);
+            })
+            .ok();
         });
         self.ai_task = Some(AiTaskRun {
             title,
@@ -7120,6 +7130,54 @@ impl Workspace {
         }
         self.refresh_bubble_review(cx);
         true
+    }
+
+    /// A task's changes shown in the files themselves, as ⌘I's are: in every changed file
+    /// already open (unless you've edited it since), and, the bubble open (you're
+    /// watching it), the first one opened too.
+    fn show_task_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
+        let changes: Vec<_> =
+            changes.iter().filter(|c| c.kind != crate::ai_task::ChangeKind::Deleted).cloned().collect();
+        for change in &changes {
+            let open: Vec<Entity<Editor>> = self
+                .tabs
+                .iter()
+                .map(|t| t.editor.clone())
+                .filter(|e| {
+                    let e = e.read(cx);
+                    e.path() == Some(change.path.as_path()) && !e.in_review() && !e.buffer.is_dirty()
+                })
+                .collect();
+            for editor in open {
+                editor.update(cx, |editor, cx| {
+                    editor.reload_from_disk(cx);
+                    editor.start_ai_review(change.before.clone(), cx);
+                });
+            }
+        }
+        let shown = self.active_editor().is_some_and(|e| e.read(cx).in_review());
+        if !shown
+            && self.ai_drawer.read(cx).open
+            && let Some(first) = changes.first()
+        {
+            let path = first.path.clone();
+            self.review_file(&path, window, cx);
+        }
+        // The keys to the code under review, so ⇥ and Esc decide there at once.
+        if let Some(editor) = self.active_editor().filter(|e| e.read(cx).in_review()) {
+            window.focus(&editor.focus_handle(cx));
+        }
+        self.refresh_bubble_review(cx);
+    }
+
+    /// The next file the task changed, opened at its first change (none left: nothing).
+    fn review_next_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
+        let next = changes.iter().find(|c| c.kind != crate::ai_task::ChangeKind::Deleted).map(|c| c.path.clone());
+        if let Some(path) = next {
+            self.review_file(&path, window, cx);
+        }
     }
 
     /// Files committed whole: their changes were decided, so the changes shown in them

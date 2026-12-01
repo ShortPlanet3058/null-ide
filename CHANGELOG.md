@@ -32,8 +32,9 @@
     Task.
   - Tasks: their steps, the commands they run shown as commands, what they ask before
     acting (the command, or the change line by line; ⌘↵ allows), then every change,
-    line by line, old struck through over new, each kept or undone right there, or in
-    the code (⇥ keep, Esc undo), as git stages them.
+    line by line, in the files themselves (old struck through over new, ⇥ keeps the
+    change at the caret, Esc undoes it, then on to the next file), and in the bubble for
+    files not open, each kept or undone there, as git stages them.
   - Commands in a sandbox: Claude Code's (macOS, Linux) and Codex's run without asking
     while they stay in the project; Antigravity works on its own and asks before
     anything it can't take back; with an API, each command is asked about first.
