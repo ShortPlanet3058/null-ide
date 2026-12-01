@@ -1440,8 +1440,9 @@ impl Workspace {
             debug_before: std::collections::HashMap::new(),
             debug_top: std::collections::HashMap::new(),
             debug_frame: 0,
-            debug_watch: cx.new(|cx| crate::text_input::TextInput::new("Watch an expression", cx)),
-            debug_console: cx.new(|cx| crate::text_input::TextInput::new("An expression, or an lldb command", cx)),
+            debug_watch: cx.new(|cx| crate::text_input::TextInput::new("Watch an expression", cx).tab_stop()),
+            debug_console: cx
+                .new(|cx| crate::text_input::TextInput::new("An expression, or an lldb command", cx).tab_stop()),
             terminal_rename: None,
             reported: Vec::new(),
             renames: Default::default(),
@@ -10176,7 +10177,12 @@ impl Workspace {
                                         cx.listener(move |this, _: &(), _, cx| {
                                             this.debugger.update(cx, |d, cx| d.remove_watch(ix, cx));
                                         }),
-                                    ),
+                                    )
+                                    // (Reached by Tab too: shown, lit, while it has the keys.)
+                                    .focus({
+                                        let lit = theme.accent_soft;
+                                        move |s| s.visible().bg(lit)
+                                    }),
                             )
                             .into_any_element()
                     })
