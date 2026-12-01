@@ -769,19 +769,45 @@ impl Basic {
     }
 }
 
-/// Every language coloured without a grammar.
-pub fn all() -> &'static [Basic] {
-    BASICS
+/// Every language coloured without a grammar: those extensions bring, then Null's own.
+pub fn all() -> Vec<&'static Basic> {
+    crate::extensions::languages().into_iter().chain(BASICS.iter()).collect()
+}
+
+/// A language an extension describes, made one Null colours (kept for good, as Null's own
+/// are: extensions are read once, and again only when one is added or removed).
+pub fn made(spec: crate::extensions::LanguageSpec) -> &'static Basic {
+    fn leak(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
+    }
+    fn leak_all(texts: Vec<String>) -> &'static [&'static str] {
+        Box::leak(texts.into_iter().map(leak).collect::<Vec<_>>().into_boxed_slice())
+    }
+    Box::leak(Box::new(Basic {
+        name: leak(spec.name),
+        extensions: leak_all(spec.extensions.into_iter().map(|e| e.to_lowercase()).collect()),
+        file_names: leak_all(spec.file_names),
+        line_comment: leak_all(spec.line_comment),
+        block_comment: spec.block_comment.map(|(a, b)| (leak(a), leak(b))),
+        quotes: Box::leak(spec.quotes.bytes().filter(u8::is_ascii_punctuation).collect::<Vec<_>>().into_boxed_slice()),
+        long_string: spec.long_string.map(|(a, b)| (leak(a), leak(b))),
+        escapes: spec.escapes,
+        keywords: leak_all(spec.keywords),
+        any_case: spec.any_case,
+        capital_types: spec.capital_types,
+        delimiter: None,
+    }))
 }
 
 /// The scanner for a file Null has no grammar for, if it knows its language.
 pub fn for_path(path: &Path) -> Option<&'static Basic> {
     let name = path.file_name()?.to_str()?;
-    if let Some(basic) = BASICS.iter().find(|b| b.file_names.contains(&name)) {
+    let all = all();
+    if let Some(basic) = all.iter().find(|b| b.file_names.contains(&name)) {
         return Some(basic);
     }
     let ext = path.extension()?.to_str()?.to_lowercase();
-    BASICS.iter().find(|b| b.extensions.contains(&ext.as_str()))
+    all.into_iter().find(|b| b.extensions.contains(&ext.as_str()))
 }
 
 /// The colours columns take in turn, so one can be followed down the rows.

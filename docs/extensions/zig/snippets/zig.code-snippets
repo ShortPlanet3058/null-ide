@@ -1,0 +1,14 @@
+{
+  "Main": {
+    "scope": "zig",
+    "prefix": "main",
+    "body": ["pub fn main() !void {", "\t$0", "}"],
+    "description": "The program's start"
+  },
+  "Test": {
+    "scope": "zig",
+    "prefix": "test",
+    "body": ["test \"$1\" {", "\t$0", "}"],
+    "description": "A test"
+  }
+}

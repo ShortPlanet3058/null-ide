@@ -12,6 +12,7 @@ mod completion;
 mod conflicts;
 mod counterpart;
 mod cursors;
+mod extension_run;
 mod fixes;
 mod fold;
 mod ghost;
@@ -78,6 +79,7 @@ pub fn fill_snippet(snippet: &str, here: &crate::snippets::Here) -> String {
 pub use conflicts::{Conflict, NextConflict, PreviousConflict};
 pub use counterpart::{SwitchSourceHeader, has_counterpart};
 pub use cursors::Cursor;
+pub use extension_run::RunExtensionCommand;
 pub use fixes::QuickFix;
 pub use fold::{Fold, FoldAll, FoldLevel1, FoldLevel2, FoldLevel3, Unfold, UnfoldAll};
 pub use ghost::{AcceptGhost, AcceptGhostLine, AcceptGhostWord, NextGhost};
@@ -5007,6 +5009,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::reverse_lines))
             .on_action(cx.listener(Self::remove_duplicate_lines))
             .on_action(cx.listener(Self::sort_lines))
+            .on_action(cx.listener(Self::run_extension_command))
             .on_action(cx.listener(Self::select_to_bracket))
             .on_action(cx.listener(Self::duplicate_selection))
             .on_action(cx.listener(Self::trim_trailing_whitespace))

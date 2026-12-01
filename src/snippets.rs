@@ -61,6 +61,13 @@ pub fn for_file(path: &Path, language: &str, folder: Option<&Path>) -> Vec<Snipp
     if let Some(vscode) = project_vscode(path) {
         files.extend(code_snippets_in(&vscode).into_iter().map(|f| (f, true)));
     }
+    // Extensions': a language's file (`zig.json`) or scoped ones (`*.code-snippets`).
+    for file in crate::extensions::snippet_files() {
+        let scoped = file.extension().is_some_and(|e| e == "code-snippets");
+        if scoped || file.file_stem().is_some_and(|s| s == language) {
+            files.push((file, scoped));
+        }
+    }
     files
         .iter()
         .flat_map(|&(ref file, scoped)| {

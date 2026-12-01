@@ -1,0 +1,9 @@
+{
+  "based_on": "null",
+  "colors": {
+    "caret": "#f7a41d",
+    "keyword": "#f7a41d",
+    "function": "#7fd1ff",
+    "string": "#b5e48c"
+  }
+}
