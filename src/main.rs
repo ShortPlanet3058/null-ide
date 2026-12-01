@@ -4,9 +4,11 @@
 // for what they print).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod acp;
 mod ai;
 mod ai_agent;
 mod ai_context;
+mod ai_drawer;
 mod ai_task;
 mod ai_usage;
 mod askpass;

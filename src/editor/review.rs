@@ -37,6 +37,9 @@ pub(super) struct Review {
     revision: u64,
     /// An AI task's changes (Esc undoes them), not the file's own (Esc discards them).
     pub of_ai: bool,
+    /// A task still at work: its changes shown as they come, nothing to decide yet (the
+    /// keys stay the code's, the caret where it is).
+    pub live: bool,
 }
 
 /// The changes between two texts, by lines.
@@ -130,6 +133,20 @@ pub fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usiz
     (removed, added)
 }
 
+/// `base` once `hunk` (of `base` against `now`) is kept: its new lines taken.
+pub fn kept(base: &str, now: &str, hunk: &Hunk) -> String {
+    let mut base = base.to_string();
+    base.replace_range(line_bytes(&base, &hunk.old), &now[line_bytes(now, &hunk.new)]);
+    base
+}
+
+/// `now` once `hunk` (of `base` against `now`) is undone: its old lines put back.
+pub fn undone(base: &str, now: &str, hunk: &Hunk) -> String {
+    let mut now = now.to_string();
+    now.replace_range(line_bytes(&now, &hunk.new), &base[line_bytes(base, &hunk.old)]);
+    now
+}
+
 /// Byte range of lines `lines` in `text`, line breaks included.
 fn line_bytes(text: &str, lines: &Range<usize>) -> Range<usize> {
     let mut start = text.len();
@@ -162,7 +179,7 @@ impl Editor {
             },
             _ => before,
         };
-        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: false });
+        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: false, live: false });
         self.refresh_review();
         if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
             self.review = None;
@@ -181,14 +198,39 @@ impl Editor {
         }
     }
 
-    /// What a review compares against (the text before the changes).
-    #[cfg(test)]
+    /// What a task still at work changed in this file so far, shown as a review is but
+    /// only to watch: the caret stays, the keys are the code's (see [`Review::live`]).
+    /// Shown again on each change on disk; the real review takes over when it's done.
+    pub fn show_live_changes(&mut self, before: String, cx: &mut Context<Self>) {
+        if self.notebook.is_some() || self.review.as_ref().is_some_and(|r| !r.live) {
+            return;
+        }
+        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: true, live: true });
+        self.refresh_review();
+        if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
+            self.review = None;
+        }
+        self.rebuild_blocks();
+        cx.notify();
+    }
+
+    /// Whether the changes shown are a task's still at work (see [`Self::show_live_changes`]).
+    pub fn live_review(&self) -> bool {
+        self.review.as_ref().is_some_and(|r| r.live)
+    }
+
+    /// What a review compares against (the text before the changes, those kept since in).
     pub fn review_base(&self) -> Option<&str> {
         self.review.as_ref().map(|r| r.base.as_str())
     }
 
     pub fn in_review(&self) -> bool {
         self.review.is_some()
+    }
+
+    /// Changes still to keep or undo in the review shown.
+    pub fn review_left(&self) -> usize {
+        self.review.as_ref().map_or(0, |r| r.hunks.len())
     }
 
     /// Stops showing the changes (they stay as they are).
@@ -294,13 +336,20 @@ impl Editor {
         }
         self.refresh_review();
         let Some(index) = self.current_hunk() else { return };
+        self.keep_hunk_at(index, cx);
+    }
+
+    /// Change `index` kept (from elsewhere: AI's bubble).
+    pub fn keep_hunk_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.refresh_review();
+        if self.review.as_ref().is_none_or(|r| index >= r.hunks.len()) {
+            return;
+        }
         let text = self.buffer.to_string();
         let Some(review) = &mut self.review else { return };
         let hunk = review.hunks[index].clone();
         // The base takes the new lines, so this is no longer a change.
-        let old = line_bytes(&review.base, &hunk.old);
-        let new = line_bytes(&text, &hunk.new);
-        review.base.replace_range(old, &text[new]);
+        review.base = kept(&review.base, &text, &hunk);
         review.revision = u64::MAX;
         self.after_hunk(index, cx);
     }
@@ -312,7 +361,13 @@ impl Editor {
         }
         self.refresh_review();
         let Some(index) = self.current_hunk() else { return };
-        let Some(review) = &self.review else { return };
+        self.undo_hunk_at(index, cx);
+    }
+
+    /// Change `index` undone (from elsewhere: AI's bubble).
+    pub fn undo_hunk_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.refresh_review();
+        let Some(review) = self.review.as_ref().filter(|r| index < r.hunks.len()) else { return };
         let hunk = review.hunks[index].clone();
         let old_text = review.base[line_bytes(&review.base, &hunk.old)].to_string();
         let start = self.buffer.line_to_char(hunk.new.start);
@@ -331,6 +386,7 @@ impl Editor {
     /// On to the next change, or the end of the review.
     fn after_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
         self.refresh_review();
+        cx.emit(EditorEvent::ReviewMoved);
         if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
             self.review = None;
             cx.emit(EditorEvent::Reviewed);

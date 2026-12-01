@@ -172,6 +172,8 @@ actions!(
         MoveTabLater,
         /// Every open tab, last used first, to pick one.
         ShowOpenTabs,
+        /// The AI drawer opened (or closed): a conversation, or a task.
+        ToggleAiDrawer,
         /// The current tab's menu, from the keys.
         ShowTabMenu,
         /// The Tests panel's Run All and Run Failed, from the keys.
@@ -230,6 +232,7 @@ actions!(
         UseClaudeApi,
         UseClaudeCode,
         UseCodex,
+        UseAntigravity,
         UseMistral,
         UseGroq,
         UseGemini,
@@ -316,7 +319,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-f", SearchProject, ctx),
         KeyBinding::new("secondary-shift-h", ReplaceInProject, ctx),
         // Arrows rather than ⌘\, which takes several keys on many layouts.
-        KeyBinding::new("alt-secondary-i", NewAiTask, ctx),
+        KeyBinding::new("alt-secondary-i", ToggleAiDrawer, ctx),
         KeyBinding::new("ctrl-shift-g", ReviewChanges, ctx),
         // (Off the Mac, Ctrl+arrows move by words: Ctrl+Shift+PgUp and PgDn there.)
         KeyBinding::new(
@@ -793,6 +796,12 @@ struct AiTaskRun {
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// Files you saved while it ran: their changes aren't the task's alone.
     yours: HashSet<PathBuf>,
+    /// The project as it was before the task (once copied): its changes shown in open
+    /// files as it works.
+    before: Option<Arc<crate::ai_task::Snapshot>>,
+    /// A question the task waits on (may it run this?): where the answer goes.
+    #[allow(clippy::type_complexity)]
+    asking: Option<Arc<dyn Fn(Option<String>) + Send + Sync>>,
     _task: Option<Task<()>>,
 }
 
@@ -807,8 +816,8 @@ enum TestStatus {
 enum TaskState {
     /// Saving open files and copying the project, to compare with afterwards.
     Starting,
-    /// At work; the file it's at, when it says.
-    Running(Option<String>),
+    /// At work (its steps shown in AI's bubble).
+    Running,
     /// Done: the files it changed, still to review.
     Review(Vec<crate::ai_task::FileChange>),
 }
@@ -923,6 +932,8 @@ pub struct Workspace {
     /// The sidebar shows the Changes tab (git).
     sidebar_git: bool,
     git_view: Entity<crate::git_view::GitView>,
+    /// AI's bubble (⌥⌘I), in the bottom right corner: its conversation or task.
+    ai_drawer: Entity<crate::ai_drawer::AiDrawer>,
     /// A commit looked at, in the place of the code (until a file's opened, or Esc).
     git_page: Option<(Entity<crate::commit_page::CommitPage>, Subscription)>,
     /// A pull request (or issue) looked at, the same way.
@@ -1324,6 +1335,7 @@ impl Workspace {
             sidebar_tests: false,
             sidebar_git: false,
             git_view,
+            ai_drawer: cx.new(crate::ai_drawer::AiDrawer::new),
             git_page: None,
             github_page: None,
             joining: None,
@@ -1462,6 +1474,7 @@ impl Workspace {
         })
         .detach();
         let git_events = cx.subscribe_in(&workspace.git_view, window, Self::git_view_event);
+        workspace._subscriptions.push(cx.subscribe_in(&workspace.ai_drawer, window, Self::drawer_event));
         workspace._subscriptions.push(git_events);
         workspace._subscriptions.push(debugger_events);
         workspace._subscriptions.push(debugger_changes);
@@ -1943,10 +1956,23 @@ impl Workspace {
             crate::settings::use_project(&root, cx);
         }
         let changed: HashSet<&PathBuf> = visible.iter().collect();
+        // A task at work: what it changed so far, shown in the files open (not one you're
+        // editing: yours stays as you have it).
+        let before = match &self.ai_task {
+            Some(AiTaskRun { state: TaskState::Running, before: Some(before), .. }) => Some(before.clone()),
+            _ => None,
+        };
         for tab in &self.tabs {
             let Some(path) = tab.editor.read(cx).path().map(Path::to_path_buf) else { continue };
             if changed.contains(&path) {
-                tab.editor.update(cx, |editor, cx| editor.reload_from_disk(cx));
+                tab.editor.update(cx, |editor, cx| {
+                    editor.reload_from_disk(cx);
+                    if let Some(was) = before.as_ref().and_then(|b| b.before(&path))
+                        && !editor.buffer.is_dirty()
+                    {
+                        editor.show_live_changes(was.to_string(), cx);
+                    }
+                });
             } else if visible.iter().any(|v| path.starts_with(v)) {
                 // Its folder changed (deleted, renamed): only whether the file is still there.
                 tab.editor.update(cx, |editor, cx| editor.check_missing(cx));
@@ -2659,6 +2685,7 @@ impl Workspace {
                         message.push_str(&chunk);
                         false
                     }
+                    crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => false,
                     crate::ai::AiEvent::Done => true,
                     crate::ai::AiEvent::Failed(error) => {
                         this.update(cx, |this, cx| {
@@ -3735,6 +3762,9 @@ impl Workspace {
             }),
             cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
                 EditorEvent::Edited => {
+                    if editor.read(cx).in_review() {
+                        this.review_moved(editor, cx);
+                    }
                     // Edited: worth keeping, and its copy on the other side too.
                     this.keep_tab(editor, cx);
                     for twin in this.twins_of(editor, cx) {
@@ -3791,7 +3821,7 @@ impl Workspace {
                     }
                     // Saved while an AI task works: that file's change is yours too.
                     // (Not the saves that start it: those are in the copy it's compared with.)
-                    if let Some(run) = this.ai_task.as_mut().filter(|r| matches!(r.state, TaskState::Running(_)))
+                    if let Some(run) = this.ai_task.as_mut().filter(|r| matches!(r.state, TaskState::Running))
                         && let Some(path) = editor.read(cx).path()
                     {
                         run.yours.insert(path.to_path_buf());
@@ -3889,6 +3919,16 @@ impl Workspace {
                     });
                     cx.notify();
                 }
+                EditorEvent::ContinueInDrawer { question, answer } => {
+                    let (question, answer) = (question.clone(), answer.clone());
+                    this.ai_drawer.update(cx, |d, cx| d.continue_with(question, answer, cx));
+                    let drawer = this.ai_drawer.clone();
+                    drawer.update(cx, |d, cx| {
+                        d.open = true;
+                        d.focus_input(window, cx)
+                    });
+                    cx.notify();
+                }
                 EditorEvent::SavedToClose => {
                     this.confirm_unsaved(CloseAction::CloseTabs(vec![editor.clone()]), window, cx);
                 }
@@ -3904,7 +3944,15 @@ impl Workspace {
                         None => this.show_notice("That commit isn't in this repository's history.".into(), cx),
                     }
                 }
-                EditorEvent::Reviewed => this.file_reviewed(editor, cx),
+                EditorEvent::Reviewed => {
+                    let shown = this.active_editor() == Some(editor);
+                    this.file_reviewed(editor, cx);
+                    // On to the next file the task changed, as git's review goes.
+                    if shown {
+                        this.review_next_file(window, cx);
+                    }
+                }
+                EditorEvent::ReviewMoved => this.review_moved(editor, cx),
                 // (Only a pull request's page shows threads: it hears this itself.)
                 EditorEvent::ReplyAsked(_) => {}
                 EditorEvent::FilesDropped { paths, at } => this.link_dropped(editor.clone(), paths, *at, cx),
@@ -5913,6 +5961,7 @@ impl Workspace {
                 (Ai, ai_label(ProviderId::Claude), Box::new(UseClaudeApi)),
                 (Ai, ai_label(ProviderId::ClaudeCode), Box::new(UseClaudeCode)),
                 (Ai, ai_label(ProviderId::Codex), Box::new(UseCodex)),
+                (Ai, ai_label(ProviderId::Antigravity), Box::new(UseAntigravity)),
                 (Ai, ai_label(ProviderId::Mistral), Box::new(UseMistral)),
                 (Ai, ai_label(ProviderId::Groq), Box::new(UseGroq)),
                 (Ai, ai_label(ProviderId::Gemini), Box::new(UseGemini)),
@@ -5942,7 +5991,10 @@ impl Workspace {
         }
         if settings.ai.enabled {
             match self.ai_task.as_ref().map(|t| &t.state) {
-                None if settings.ai.ready() => commands.push((Ai, "New AI Task…".into(), Box::new(NewAiTask))),
+                None if settings.ai.ready() => {
+                    commands.push((Ai, "New AI Task…".into(), Box::new(NewAiTask)));
+                    commands.push((Ai, "AI Bubble".into(), Box::new(ToggleAiDrawer)));
+                }
                 None => {}
                 Some(TaskState::Review(_)) => commands.extend([
                     (Ai, "Review AI Task Changes…".into(), Box::new(ReviewAiTask) as Box<dyn Action>),
@@ -6602,7 +6654,7 @@ impl Workspace {
             return self.show_notice("AI tasks need Claude Code or Codex: choose one in Settings → AI.".into(), cx);
         }
         match self.ai_task.as_ref().map(|t| &t.state) {
-            Some(TaskState::Starting | TaskState::Running(_)) => {
+            Some(TaskState::Starting | TaskState::Running) => {
                 return self.show_notice("An AI task is already running.".into(), cx);
             }
             Some(TaskState::Review(_)) => {
@@ -6611,11 +6663,279 @@ impl Workspace {
             }
             None => {}
         }
-        self.open_palette_with(PaletteKind::Task, Some(ai.active().label().into()), Vec::new(), window, cx);
+        self.open_drawer(crate::ai_drawer::Mode::Task, window, cx);
+    }
+
+    fn open_drawer(&mut self, mode: crate::ai_drawer::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<Settings>().ai.ready() {
+            return;
+        }
+        self.ai_drawer.update(cx, |drawer, cx| {
+            drawer.open = true;
+            drawer.set_mode(mode, cx);
+            drawer.focus_input(window, cx);
+        });
+        self.warm_up_ai(cx);
+        cx.notify();
+    }
+
+    /// An agent answering questions (ACP's) started and its session opened ahead, as the
+    /// bubble opens: the question then goes at once.
+    fn warm_up_ai(&mut self, cx: &mut Context<Self>) {
+        let settings = cx.global::<Settings>().ai.clone();
+        if !settings.ready() || !settings.active().is_acp() {
+            return;
+        }
+        let root = self.active_root(cx);
+        cx.background_executor()
+            .spawn(async move {
+                crate::ai::warm_up(&settings, &root).ok();
+            })
+            .detach();
+    }
+
+    fn fold_bubble(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_drawer.update(cx, |drawer, cx| {
+            drawer.open = false;
+            cx.notify();
+        });
+        self.focus_main(window, cx);
+        cx.notify();
+    }
+
+    /// The bubble's list of changes to review, as things stand: each file's, worked out
+    /// from what's decided so far (an open file's, from its review in the code).
+    fn refresh_bubble_review(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<crate::ai_drawer::ReviewRow> = match &self.ai_task {
+            Some(AiTaskRun { state: TaskState::Review(changes), .. }) => changes
+                .iter()
+                .map(|change| {
+                    let open = self.tabs.iter().any(|t| {
+                        t.editor.read(cx).path() == Some(change.path.as_path()) && t.editor.read(cx).in_review()
+                    });
+                    let now = crate::git::lines(&change.after);
+                    let hunks = crate::editor::hunks(&change.before, &change.after)
+                        .into_iter()
+                        .map(|h| crate::ai_drawer::ShownHunk {
+                            line: h.new.start + 1,
+                            old: h.old_lines,
+                            new: now[h.new].iter().map(|l| l.trim_end_matches(['\n', '\r']).to_string()).collect(),
+                        })
+                        .collect();
+                    crate::ai_drawer::ReviewRow {
+                        path: change.path.clone(),
+                        shown: self.roots.display(&change.path),
+                        kind: match change.kind {
+                            crate::ai_task::ChangeKind::Added => "new file",
+                            crate::ai_task::ChangeKind::Deleted => "deleted",
+                            _ => "",
+                        },
+                        hunks,
+                        open,
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if self.ai_drawer.read(cx).review != rows {
+            self.ai_drawer.update(cx, |d, cx| {
+                d.review = rows;
+                cx.notify();
+            });
+        }
+    }
+
+    /// A file under review in the code moved on (a change kept or undone there, or typed
+    /// in): the task's record of it follows, and the bubble's list.
+    fn review_moved(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let editor = editor.read(cx);
+        let (Some(path), Some(base)) = (editor.path(), editor.review_base()) else { return };
+        let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &mut self.ai_task else { return };
+        let Some(change) = changes.iter_mut().find(|c| c.path == path) else { return };
+        change.before = base.to_string();
+        change.after = editor.buffer.to_string();
+        self.refresh_bubble_review(cx);
+    }
+
+    /// A change kept or undone from the bubble (`index` among the file's, or all of them):
+    /// in the code when the file is open there under review, else on disk.
+    fn decide_change(&mut self, path: &Path, index: Option<usize>, keep: bool, cx: &mut Context<Self>) {
+        let reviewing = self
+            .tabs
+            .iter()
+            .map(|t| t.editor.clone())
+            .find(|e| e.read(cx).path() == Some(path) && e.read(cx).in_review());
+        if let Some(editor) = reviewing {
+            let indexes: Vec<usize> = match index {
+                Some(i) => vec![i],
+                None => vec![0; editor.read(cx).review_left()],
+            };
+            for i in indexes {
+                editor.update(cx, |e, cx| if keep { e.keep_hunk_at(i, cx) } else { e.undo_hunk_at(i, cx) });
+            }
+            return;
+        }
+        let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &mut self.ai_task else { return };
+        let Some(at) = changes.iter().position(|c| c.path == path) else { return };
+        let change = &mut changes[at];
+        // Changed since (by you, elsewhere): not the task's to touch; opened to see.
+        let on_disk = std::fs::read_to_string(path).unwrap_or_default();
+        if on_disk != change.after {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return self.show_notice(format!("{name} changed since the task: open it to review it there."), cx);
+        }
+        let hunks = crate::editor::hunks(&change.before, &change.after);
+        let (before, after) = match (index, keep) {
+            (Some(i), _) if i >= hunks.len() => return,
+            (Some(i), true) => (crate::editor::kept(&change.before, &change.after, &hunks[i]), change.after.clone()),
+            (Some(i), false) => {
+                (change.before.clone(), crate::editor::undone(&change.before, &change.after, &hunks[i]))
+            }
+            (None, true) => (change.after.clone(), change.after.clone()),
+            (None, false) => (change.before.clone(), change.before.clone()),
+        };
+        if after != change.after {
+            let written = if change.kind == crate::ai_task::ChangeKind::Added && after.is_empty() {
+                // A file it added, every line undone: to the Trash, as Undo Everything sends it.
+                crate::ai_task::undo(change)
+            } else {
+                path.parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| crate::fs_ops::write_file(path, after.as_bytes()))
+                    .map_err(|e| e.to_string())
+            };
+            if let Err(error) = written {
+                return self.show_notice(format!("Couldn't change {}: {error}", path.display()), cx);
+            }
+        }
+        change.before = before;
+        change.after = after;
+        if change.before == change.after {
+            changes.remove(at);
+        }
+        self.refresh_bubble_review(cx);
+        self.end_task_if_reviewed(cx);
+    }
+
+    fn toggle_ai_drawer(&mut self, _: &ToggleAiDrawer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_drawer.read(cx).open {
+            return self.fold_bubble(window, cx);
+        }
+        let mode = self.ai_drawer.read(cx).mode;
+        self.open_drawer(mode, window, cx);
+    }
+
+    /// What goes with a question asked in the drawer: the file shown (its selection, or
+    /// all of it when short, else around the caret) and the files named with @.
+    fn drawer_context(&self, question: &str, cx: &App) -> String {
+        const MOST: usize = 60_000;
+        let mut context = String::new();
+        if let Some(editor) = self.active_editor().map(|e| e.read(cx))
+            && let Some(path) = editor.path()
+            && !crate::ai_context::holds_secrets(path)
+        {
+            let name = self.roots.display(path);
+            let selected = editor.selected_text();
+            let text = if !selected.is_empty() {
+                context.push_str(&format!("Selected in {name}:\n"));
+                selected
+            } else {
+                let all = editor.buffer.to_string();
+                if all.len() <= MOST {
+                    context.push_str(&format!("The file shown, {name}:\n"));
+                    all
+                } else {
+                    let line = editor.caret_point().0;
+                    let from = line.saturating_sub(150);
+                    let to = (line + 150).min(editor.buffer.len_lines());
+                    context.push_str(&format!("The file shown, {name}, lines {}–{}:\n", from + 1, to));
+                    (from..to).map(|l| editor.buffer.line_text(l) + "\n").collect()
+                }
+            };
+            context.push_str(&format!("```\n{text}\n```\n\n"));
+        }
+        // @path: those files too (in the project, not secrets, not huge).
+        for word in question.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let word = word.trim_end_matches([',', '.', '?', '!', ':', ';', ')']);
+            let found = self.roots.all().iter().map(|root| root.join(word)).find(|p| p.is_file());
+            if let Some(path) = found.filter(|p| !crate::ai_context::holds_secrets(p))
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && text.len() <= MOST
+            {
+                context.push_str(&format!("{}:\n```\n{text}\n```\n\n", self.roots.display(&path)));
+            }
+        }
+        context
+    }
+
+    fn drawer_event(
+        &mut self,
+        _: &Entity<crate::ai_drawer::AiDrawer>,
+        event: &crate::ai_drawer::DrawerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ai_drawer::DrawerEvent;
+        match event {
+            DrawerEvent::Asked(question) => {
+                let context = self.drawer_context(question, cx);
+                let question = question.clone();
+                let root = self.active_root(cx);
+                self.ai_drawer.update(cx, |drawer, cx| drawer.answer(question, context, root, cx));
+            }
+            DrawerEvent::StartTask(text) => {
+                let ai = cx.global::<Settings>().ai.clone();
+                if !crate::ai::can_run_tasks(ai.active()) {
+                    let why = "Tasks need a provider that can work on files: choose one in Settings → AI.".to_string();
+                    return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
+                }
+                match self.ai_task.as_ref().map(|t| &t.state) {
+                    Some(TaskState::Starting | TaskState::Running) => {
+                        let why = "A task is already running.".to_string();
+                        return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
+                    }
+                    Some(TaskState::Review(_)) => {
+                        let why = "First review what the last task changed.".to_string();
+                        return self.ai_drawer.update(cx, |d, cx| d.task_finished(Err(why), None, cx));
+                    }
+                    None => {}
+                }
+                self.start_task(text.clone(), window, cx);
+            }
+            DrawerEvent::StopTask => self.stop_ai_task(&StopAiTask, window, cx),
+            DrawerEvent::ReviewFile(path) => {
+                let path = path.clone();
+                self.review_file(&path, window, cx);
+            }
+            DrawerEvent::Keep(path, index) => {
+                let path = path.clone();
+                self.decide_change(&path, *index, true, cx);
+            }
+            DrawerEvent::Undo(path, index) => {
+                let path = path.clone();
+                self.decide_change(&path, *index, false, cx);
+            }
+            DrawerEvent::WarmUp => self.warm_up_ai(cx),
+            DrawerEvent::KeepRest => self.keep_all_task_changes(&KeepAllTaskChanges, window, cx),
+            DrawerEvent::UndoRest => self.undo_all_task_changes(&UndoAllTaskChanges, window, cx),
+            DrawerEvent::Apply { code, asked } => {
+                let Some(editor) = self.active_editor().cloned() else {
+                    return self.show_notice("Open the file to apply it to first.".into(), cx);
+                };
+                editor.update(cx, |editor, cx| editor.propose_code(code, asked.clone(), cx));
+                window.focus(&editor.focus_handle(cx));
+            }
+            DrawerEvent::Permit(option) => {
+                if let Some(answer) = self.ai_task.as_mut().and_then(|run| run.asking.take()) {
+                    answer(option.clone());
+                }
+                self.ai_drawer.update(cx, |d, cx| d.task_asks(None, cx));
+            }
+            DrawerEvent::Close => self.fold_bubble(window, cx),
+        }
     }
 
     fn start_task(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
         // (Several folders: the task works in the one of the file at hand.)
         let root = self.active_root(cx);
         // The task reads and writes files on disk: unsaved edits go there first.
@@ -6636,14 +6956,16 @@ impl Workspace {
         let settings = cx.global::<Settings>().ai.clone();
         let running = child.clone();
         let stopping = stop.clone();
-        let task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let snapshot = {
                 let root = root.clone();
                 cx.background_executor().spawn(async move { crate::ai_task::Snapshot::take(&root) }).await
             };
+            let snapshot = Arc::new(snapshot);
             this.update(cx, |this, cx| {
                 if let Some(run) = &mut this.ai_task {
-                    run.state = TaskState::Running(None);
+                    run.state = TaskState::Running;
+                    run.before = Some(snapshot.clone());
                 }
                 cx.notify();
             })
@@ -6658,10 +6980,35 @@ impl Workspace {
                 })
             };
             use futures::StreamExt;
-            while let Some(crate::ai::TaskEvent::File(file)) = rx.next().await {
+            let mut step = 0;
+            while let Some(event) = rx.next().await {
                 this.update(cx, |this, cx| {
-                    if let Some(run) = &mut this.ai_task {
-                        run.state = TaskState::Running(Some(file));
+                    match event {
+                        // In the drawer, each step said.
+                        crate::ai::TaskEvent::Step(ref title) | crate::ai::TaskEvent::Ran(ref title) => {
+                            step += 1;
+                            let command = matches!(event, crate::ai::TaskEvent::Ran(_));
+                            let shown = crate::ai_drawer::Step {
+                                id: step.to_string(),
+                                title: title.clone(),
+                                status: "in_progress".into(),
+                                command,
+                            };
+                            this.ai_drawer.update(cx, |d, cx| d.task_step(shown, cx));
+                        }
+                        // May it? Asked in the bubble, answered there.
+                        crate::ai::TaskEvent::Asks(asking) => {
+                            if let Some(run) = &mut this.ai_task {
+                                run.asking = Some(asking.answer.clone());
+                            }
+                            let shown = crate::ai_drawer::Asking {
+                                title: asking.title.clone(),
+                                detail: asking.detail.clone(),
+                                options: asking.options.clone(),
+                            };
+                            this.ai_drawer.update(cx, |d, cx| d.task_asks(Some(shown), cx));
+                            // (Folded, its pill says so, in the caret's colour.)
+                        }
                     }
                     cx.notify();
                 })
@@ -6670,7 +7017,11 @@ impl Workspace {
             let result = work.await;
             // Whatever happened (done, failed, stopped), see what changed.
             let changes = cx.background_executor().spawn(async move { snapshot.changes(&root) }).await;
-            this.update(cx, |this, cx| this.task_finished(result, changes, cx)).ok();
+            this.update_in(cx, |this, window, cx| {
+                this.task_finished(result, changes, cx);
+                this.show_task_changes(window, cx);
+            })
+            .ok();
         });
         self.ai_task = Some(AiTaskRun {
             title,
@@ -6678,6 +7029,8 @@ impl Workspace {
             child,
             stop,
             yours: HashSet::new(),
+            before: None,
+            asking: None,
             _task: Some(task),
         });
         cx.notify();
@@ -6704,13 +7057,24 @@ impl Workspace {
             (Err(error), 0) => error.clone(),
             (Err(error), _) => format!("{error} It changed {files} before stopping: review them from the status bar."),
         };
-        self.show_notice(message.trim().to_string(), cx);
+        // (Said by AI's bubble when it's there; a notice only for a task no one sees.)
+        if cx.global::<Settings>().ai.active() == ProviderId::Off {
+            self.show_notice(message.trim().to_string(), cx);
+        }
+        let said = result.as_ref().ok().cloned();
+        let outcome = match &result {
+            Err(error) if count == 0 => Err(error.clone()),
+            _ => Ok(count),
+        };
+        self.ai_drawer.update(cx, |d, cx| d.task_finished(outcome, said, cx));
         if count == 0 {
             self.ai_task = None;
         } else if let Some(run) = &mut self.ai_task {
             run.state = TaskState::Review(changes);
+            run.asking = None;
             run._task = None;
         }
+        self.refresh_bubble_review(cx);
         cx.notify();
     }
 
@@ -6783,7 +7147,71 @@ impl Workspace {
                 self.file_reviewed(&editor, cx);
             }
         }
+        self.refresh_bubble_review(cx);
         true
+    }
+
+    /// A task's changes shown in the files themselves, as ⌘I's are: in every changed file
+    /// already open (unless you've edited it since), and, the bubble open (you're
+    /// watching it), the first one opened too.
+    fn show_task_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What was shown as it worked: the review takes over, or it ends (nothing left).
+        let reviewed: Vec<PathBuf> = match &self.ai_task {
+            Some(AiTaskRun { state: TaskState::Review(changes), .. }) => {
+                changes.iter().map(|c| c.path.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
+        for tab in &self.tabs {
+            let editor = tab.editor.read(cx);
+            if editor.live_review() && editor.path().is_none_or(|p| !reviewed.iter().any(|r| r == p)) {
+                tab.editor.update(cx, |editor, cx| editor.end_review(cx));
+            }
+        }
+        let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
+        let changes: Vec<_> =
+            changes.iter().filter(|c| c.kind != crate::ai_task::ChangeKind::Deleted).cloned().collect();
+        for change in &changes {
+            let open: Vec<Entity<Editor>> = self
+                .tabs
+                .iter()
+                .map(|t| t.editor.clone())
+                .filter(|e| {
+                    let e = e.read(cx);
+                    e.path() == Some(change.path.as_path())
+                        && (!e.in_review() || e.live_review())
+                        && !e.buffer.is_dirty()
+                })
+                .collect();
+            for editor in open {
+                editor.update(cx, |editor, cx| {
+                    editor.reload_from_disk(cx);
+                    editor.start_ai_review(change.before.clone(), cx);
+                });
+            }
+        }
+        let shown = self.active_editor().is_some_and(|e| e.read(cx).in_review());
+        if !shown
+            && self.ai_drawer.read(cx).open
+            && let Some(first) = changes.first()
+        {
+            let path = first.path.clone();
+            self.review_file(&path, window, cx);
+        }
+        // The keys to the code under review, so ⇥ and Esc decide there at once.
+        if let Some(editor) = self.active_editor().filter(|e| e.read(cx).in_review()) {
+            window.focus(&editor.focus_handle(cx));
+        }
+        self.refresh_bubble_review(cx);
+    }
+
+    /// The next file the task changed, opened at its first change (none left: nothing).
+    fn review_next_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
+        let next = changes.iter().find(|c| c.kind != crate::ai_task::ChangeKind::Deleted).map(|c| c.path.clone());
+        if let Some(path) = next {
+            self.review_file(&path, window, cx);
+        }
     }
 
     /// Files committed whole: their changes were decided, so the changes shown in them
@@ -6833,6 +7261,7 @@ impl Workspace {
             self.ai_task = None;
             self.show_notice("Every change reviewed.".into(), cx);
         }
+        self.refresh_bubble_review(cx);
         cx.notify();
     }
 
@@ -6841,6 +7270,7 @@ impl Workspace {
         for tab in &self.tabs {
             tab.editor.update(cx, |editor, cx| editor.end_review(cx));
         }
+        self.refresh_bubble_review(cx);
         self.show_notice("Kept every change.".into(), cx);
     }
 
@@ -6889,6 +7319,7 @@ impl Workspace {
             }
             (false, _) => format!("Couldn't undo everything: {}", failed.join("; ")),
         };
+        self.refresh_bubble_review(cx);
         self.show_notice(message, cx);
         cx.notify();
     }
@@ -8323,7 +8754,24 @@ impl Workspace {
         } else {
             ""
         };
+        let hint = match provider {
+            // (Said each time it's chosen: it's the person's account at stake.)
+            ProviderId::Antigravity => {
+                " Google's FAQ says using Antigravity from other apps isn't supported on personal plans: see Settings → AI."
+            }
+            _ if provider.is_cli() && crate::ai::install_hint(provider).is_some() => {
+                match provider.acp_agent(&cx.global::<Settings>().ai).and_then(|a| crate::ai::find_cli(&a.program)) {
+                    None if provider.is_acp() => " It isn't installed yet: see Settings → AI.",
+                    _ => hint,
+                }
+            }
+            _ => hint,
+        };
         self.show_notice(format!("AI answers now come from {}.{hint}", provider.label()), cx);
+    }
+
+    fn use_antigravity(&mut self, _: &UseAntigravity, _: &mut Window, cx: &mut Context<Self>) {
+        self.use_ai(ProviderId::Antigravity, cx);
     }
 
     fn use_nvidia(&mut self, _: &UseNvidia, _: &mut Window, cx: &mut Context<Self>) {
@@ -8489,6 +8937,7 @@ impl Workspace {
             while let Some(event) = events.next().await {
                 match event {
                     crate::ai::AiEvent::Text(chunk) => answer.push_str(&chunk),
+                    crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                     crate::ai::AiEvent::Done => break,
                     crate::ai::AiEvent::Failed(error) => {
                         this.update(cx, |this, cx| this.show_notice(format!("Couldn't review: {error}"), cx)).ok();
@@ -11492,22 +11941,23 @@ impl Workspace {
         // Too many to show: faded ends say there's more, and a button lists them all.
         let fade = |left: bool| {
             let (from, to) = (theme.surface, theme.surface.opacity(0.));
+            // (Opaque at the edge, so no half letter shows there.)
             div()
                 .absolute()
                 .top_0()
                 .h_full()
-                .w(px(24.))
+                .w(px(40.))
                 .when(left, |d| {
                     d.left_0().bg(gpui::linear_gradient(
                         90.,
-                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(from, 0.35),
                         gpui::linear_color_stop(to, 1.),
                     ))
                 })
                 .when(!left, |d| {
                     d.right_0().bg(gpui::linear_gradient(
                         270.,
-                        gpui::linear_color_stop(from, 0.),
+                        gpui::linear_color_stop(from, 0.35),
                         gpui::linear_color_stop(to, 1.),
                     ))
                 })
@@ -13307,53 +13757,7 @@ impl Render for Workspace {
                         this.toggle_terminal(&ToggleTerminal, window, cx);
                     }))
             }))
-            .children(self.ai_task.as_ref().map(|run| {
-                // One line for a task: what it's at, then how many files to review.
-                let text: String = match &run.state {
-                    TaskState::Starting => "Starting the task…".into(),
-                    TaskState::Running(Some(file)) => {
-                        let name =
-                            Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
-                        format!("Working on {name}…")
-                    }
-                    TaskState::Running(None) => format!("{}…", run.title.trim()),
-                    TaskState::Review(changes) if changes.len() == 1 => "Review 1 file".into(),
-                    TaskState::Review(changes) => format!("Review {} files", changes.len()),
-                };
-                let reviewing = matches!(run.state, TaskState::Review(_));
-                div()
-                    .id("ai-task")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .whitespace_nowrap()
-                    .max_w(px(320.))
-                    .text_color(theme.foreground)
-                    .child(div().flex_none().text_color(theme.caret).child("✦"))
-                    .child(div().min_w_0().truncate().child(text))
-                    // While it works, only "Stop" stops it; once done, the line opens the review.
-                    .when(!reviewing, |d| {
-                        d.child(
-                            div()
-                                .id("stop-ai-task")
-                                .flex_none()
-                                .cursor_pointer()
-                                .text_color(theme.muted)
-                                .hover(|s| s.text_color(theme.foreground))
-                                .child("Stop")
-                                .active(|s| s.opacity(0.7))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.stop_ai_task(&StopAiTask, window, cx)
-                                })),
-                        )
-                    })
-                    .when(reviewing, |d| {
-                        d.cursor_pointer().active(|s| s.opacity(0.7)).on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| this.review_ai_task(&ReviewAiTask, window, cx),
-                        ))
-                    })
-            }))
+            // (A task says what it's at in AI's bubble, not here too.)
             // AI's only mark: a dot, while it answers (or just after it failed). Its name shows
             // on hover; a click opens its settings.
             // A newer Null out: Update gets it, then Restart to Update.
@@ -13773,6 +14177,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_later))
             .on_action(cx.listener(Self::show_open_tabs))
             .on_action(cx.listener(Self::show_tab_menu))
+            .on_action(cx.listener(Self::use_antigravity))
+            .on_action(cx.listener(Self::toggle_ai_drawer))
             .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
             .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))
             .on_action(cx.listener(|this, _: &StopJoining, window, cx| {
@@ -13944,6 +14350,10 @@ impl Render for Workspace {
                     ),
             )
             .when(!self.focus_mode, |root| root.child(status))
+            // AI's bubble, over the bottom right corner (a pill, its card, or nothing).
+            .when(ai_provider != ProviderId::Off && !self.focus_mode, |root| {
+                root.child(div().absolute().right(px(16.)).bottom(px(40.)).child(self.ai_drawer.clone()))
+            })
             // Linux drawing the frame: edges to resize by (the root's positioned for them).
             .relative()
             .children(crate::window_frame::resize_edges(window))
@@ -14490,6 +14900,8 @@ mod tests {
                 child: Default::default(),
                 stop: Default::default(),
                 yours: HashSet::new(),
+                before: None,
+                asking: None,
                 _task: None,
             });
             w.open_file(file.clone(), window, cx);
@@ -14505,6 +14917,126 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
         assert!(workspace.read_with(cx, |w, _| w.ai_task.is_none()), "every change reviewed");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A task's changes decided one by one from AI's bubble, the file not open: each
+    /// shown line by line, kept or undone on disk; then the task's done.
+    #[gpui::test]
+    fn a_task_s_changes_decided_in_the_bubble(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("task-bubble-review");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        let (before, after) = ("one\ntwo\nthree\nfour\nfive\n", "ONE\ntwo\nthree\nfour\nFIVE\nsix\n");
+        std::fs::write(&file, after).unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update(cx, |w, cx| {
+            w.ai_task = Some(AiTaskRun {
+                title: "shout".into(),
+                state: TaskState::Review(vec![crate::ai_task::FileChange {
+                    path: file.clone(),
+                    kind: crate::ai_task::ChangeKind::Changed,
+                    added: 3,
+                    removed: 2,
+                    before: before.into(),
+                    after: after.into(),
+                    yours_too: false,
+                }]),
+                child: Default::default(),
+                stop: Default::default(),
+                yours: HashSet::new(),
+                before: None,
+                asking: None,
+                _task: None,
+            });
+            w.refresh_bubble_review(cx);
+            let rows = w.ai_drawer.read(cx).review.clone();
+            assert_eq!(rows.len(), 1);
+            let hunks: Vec<_> = rows[0].hunks.iter().map(|h| (h.line, h.old.clone(), h.new.clone())).collect();
+            assert_eq!(
+                hunks,
+                [
+                    (1, vec!["one".to_string()], vec!["ONE".to_string()]),
+                    (5, vec!["five".to_string()], vec!["FIVE".to_string(), "six".to_string()]),
+                ]
+            );
+            // The first kept, then the one left undone.
+            w.decide_change(&file, Some(0), true, cx);
+            assert_eq!(w.ai_drawer.read(cx).review[0].left(), 1);
+            w.decide_change(&file, Some(0), false, cx);
+        });
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\ntwo\nthree\nfour\nfive\n");
+        workspace.read_with(cx, |w, cx| {
+            assert!(w.ai_task.is_none(), "every change decided");
+            assert!(w.ai_drawer.read(cx).review.is_empty());
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A task at work: a file open shows what it changed as it changes it, only to watch
+    /// (the caret where it was, ⇥ the code's); when it's done, the review takes over.
+    #[gpui::test]
+    fn a_task_s_changes_show_in_open_files_as_it_works(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("task-live-changes");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| {
+            w.ai_task = Some(AiTaskRun {
+                title: "shout".into(),
+                state: TaskState::Running,
+                child: Default::default(),
+                stop: Default::default(),
+                yours: HashSet::new(),
+                before: Some(Arc::new(crate::ai_task::Snapshot::take(&dir))),
+                asking: None,
+                _task: None,
+            });
+            w.open_file(file.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |w, _| w.active_editor().cloned().unwrap());
+        editor.update(cx, |e, cx| e.set_caret_point((2, 1), cx));
+        // The task writes; the watcher says so.
+        std::fs::write(&file, "one\nTWO\nthree\n").unwrap();
+        workspace.update(cx, |w, cx| w.files_changed(vec![file.clone()], cx));
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.buffer.to_string(), "one\nTWO\nthree\n");
+            assert!(e.live_review() && e.review_left() == 1, "shown as it works");
+            assert_eq!(e.caret_point(), (2, 1), "the caret stays");
+        });
+        // ⇥ types, as in any file: nothing's decided while it works.
+        editor.update_in(cx, |e, window, cx| window.focus(&e.focus_handle(cx)));
+        cx.simulate_keystrokes("tab");
+        editor.update(cx, |e, cx| {
+            assert_ne!(e.buffer.to_string(), "one\nTWO\nthree\n", "⇥ the code's while it works");
+            assert!(e.live_review());
+            assert!(e.revert_to_disk(cx));
+        });
+        // Done: the review takes over, to decide.
+        workspace.update_in(cx, |w, window, cx| {
+            let changes = w.ai_task.as_ref().and_then(|r| r.before.clone()).unwrap().changes(&dir);
+            w.task_finished(Ok("Shouted.".into()), changes, cx);
+            w.show_task_changes(window, cx);
+        });
+        editor.read_with(cx, |e, _| assert!(e.in_review() && !e.live_review(), "to decide now"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -15899,10 +16431,12 @@ mod tests {
         workspace.update_in(cx, |w, window, cx| {
             w.ai_task = Some(AiTaskRun {
                 title: "t".into(),
-                state: TaskState::Running(None),
+                state: TaskState::Running,
                 child: Arc::default(),
                 stop: Arc::default(),
                 yours: HashSet::from([dir.join("b.txt")]),
+                before: None,
+                asking: None,
                 _task: None,
             });
             w.task_finished(Ok(String::new()), snapshot.changes(&dir), cx);
@@ -16210,12 +16744,12 @@ mod tests {
             std::fs::create_dir_all(dir.join("api")).unwrap();
             std::fs::create_dir_all(dir.join("web")).unwrap();
             std::fs::write(dir.join("notes.txt"), "").unwrap();
-            let run = |args: &[&str]| {
+            let run_once = |args: &[&str]| {
                 std::fs::remove_file(&calls).ok();
                 crate::tools::command("sh").arg(&script).args(args).current_dir(&dir).status().unwrap();
-                // (Started in the background: a moment to write it down; up to 5 s on a busy
-                // machine, where 1 s wasn't always enough.)
-                for _ in 0..250 {
+                // (Started in the background: a moment to write it down; up to 15 s on a busy
+                // machine, where 5 s wasn't always enough. Done as soon as it's there.)
+                for _ in 0..750 {
                     let n = std::fs::read_to_string(&calls).map(|c| c.lines().count()).unwrap_or(0);
                     if n >= if args.len() > 1 && args.iter().all(|a| dir.join(a).is_dir()) { 1 } else { args.len() } {
                         break;
@@ -16224,6 +16758,18 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 std::fs::read_to_string(&calls).unwrap_or_default()
+            };
+            // (A machine at its limit of processes can refuse the script's `&` without a
+            // word: tried again, a few times, before it counts.)
+            let run = |args: &[&str]| {
+                let mut got = run_once(args);
+                for _ in 0..2 {
+                    if !got.is_empty() {
+                        break;
+                    }
+                    got = run_once(args);
+                }
+                got
             };
             let together = run(&["api", "web"]);
             assert_eq!(together.lines().count(), 1, "{together}");

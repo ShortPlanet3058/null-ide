@@ -457,10 +457,17 @@ pub enum EditorEvent {
         position: lsp_types::Position,
         new_name: String,
     },
+    /// A change of a review was kept or undone (others may be left).
+    ReviewMoved,
     /// Every change of a review was kept or undone.
     Reviewed,
     /// A thread's Reply clicked (a pull request's review comments): its id.
     ReplyAsked(u64),
+    /// ⌘I's answer, to carry on in the AI drawer.
+    ContinueInDrawer {
+        question: String,
+        answer: String,
+    },
     /// Files dropped from the Finder on a Markdown file, at char offset `at`: the workspace
     /// puts links to them there.
     FilesDropped {
@@ -889,6 +896,9 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
 }
 
 /// Whether `path` is a Jupyter notebook's, by its name.
+/// How many changes (runs of lines) there are from `before` to `after`.
+pub use review::{hunks, kept, undone};
+
 /// A web page, which the browser shows (Preview in Browser).
 pub fn is_web_page(path: &Path) -> bool {
     path.extension()
@@ -5417,6 +5427,7 @@ impl Editor {
             }),
             tick: Some(tick),
             tasks: Default::default(),
+            code_actions: None,
         };
         let mut context = KeyContext::new_with_defaults();
         context.add("Editor");

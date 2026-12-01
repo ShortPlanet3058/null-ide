@@ -129,8 +129,11 @@ const PRESENCE: [(Presence, &str, &str); 3] = [
 
 /// Where answers come from, in three groups: a plan you already pay for, an API key
 /// (free tiers or paid), this computer.
-const SUBSCRIPTIONS: [(ProviderId, &str); 2] =
-    [(ProviderId::ClaudeCode, "Your Claude Pro or Max plan"), (ProviderId::Codex, "Your ChatGPT Plus or Pro plan")];
+const SUBSCRIPTIONS: [(ProviderId, &str); 3] = [
+    (ProviderId::ClaudeCode, "Your Claude Pro or Max plan"),
+    (ProviderId::Codex, "Your ChatGPT Plus or Pro plan"),
+    (ProviderId::Antigravity, "Your Google AI plan (see Google's terms)"),
+];
 const API_PROVIDERS: [(ProviderId, &str); 7] = [
     (ProviderId::OpenaiCompatible, "GPT models"),
     (ProviderId::Claude, "Claude models (Anthropic)"),
@@ -953,6 +956,16 @@ impl Welcome {
                     }))
                     .into_any_element(),
             )
+        } else if current.is_acp() {
+            let program = current.acp_agent(&settings.ai).map(|a| a.program).unwrap_or_default();
+            let mut text = match ai::find_cli(&program) {
+                Some(_) => format!("The {program} command is installed: you're set."),
+                None => ai::install_hint(current).unwrap_or_default().to_string(),
+            };
+            if current == ProviderId::Antigravity {
+                text.push_str(" Google's FAQ says using Antigravity from other apps isn't supported on personal plans; a Gemini API key avoids the question.");
+            }
+            Some(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(text).into_any_element())
         } else if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
             let program = if current == ProviderId::ClaudeCode { "claude" } else { "codex" };
             let text = match ai::find_cli(program) {

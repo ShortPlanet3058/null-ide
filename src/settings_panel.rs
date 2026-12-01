@@ -147,6 +147,9 @@ pub struct SettingsPanel {
     /// The models installed in Ollama (asked when it's the provider or where suggestions
     /// come from): offered first under the model fields.
     ollama_models: Vec<String>,
+    /// An agent's models (ACP's), as it says them: None while it's asked.
+    agent_models: Option<Result<Vec<(String, String)>, String>>,
+    _agent_task: Option<gpui::Task<()>>,
     _ollama_task: Option<gpui::Task<()>>,
     /// Waiting for new keys for shortcut `ix` (Keyboard): the next keystroke, caught before
     /// anything else sees it, becomes its shortcut.
@@ -237,6 +240,8 @@ impl SettingsPanel {
             suggestions_for: ProviderId::Off,
             suggestions_key: None,
             ollama_models: Vec::new(),
+            agent_models: None,
+            _agent_task: None,
             _ollama_task: None,
             _subscriptions: subscriptions,
         };
@@ -259,13 +264,34 @@ impl SettingsPanel {
                 .ok();
             }));
         }
+        // An agent's models: asked of it (it starts for a moment, in an empty folder).
+        if ai.provider.is_acp() {
+            let (id, settings) = (ai.provider, ai.clone());
+            self.agent_models = crate::ai::agent_models(id, &settings).map(Ok);
+            if self.agent_models.is_none() {
+                self._agent_task = Some(cx.spawn(async move |this, cx| {
+                    let models = cx
+                        .background_executor()
+                        .spawn(async move { crate::ai::load_agent_models(id, &settings) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        this.agent_models = Some(models);
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
+        }
         let provider = ai.provider;
         self.fields_for = provider;
         let saved = ai.providers.get(provider.key()).cloned().unwrap_or_default();
         let model = saved.model.unwrap_or_default();
         let address = saved.base_url.unwrap_or_default();
         let model_hint = provider.default_model().map_or("Model".to_string(), |m| format!("Model (default: {m})"));
-        let address_hint = provider.default_base_url().map_or("Address".to_string(), |u| format!("Address ({u})"));
+        let address_hint = match provider {
+            ProviderId::AcpAgent => "The agent's command: my-agent --acp".to_string(),
+            _ => provider.default_base_url().map_or("Address".to_string(), |u| format!("Address ({u})")),
+        };
         // Filling the fields saves them straight back, unchanged: `fields_for` is already this provider.
         self.model.update(cx, |input, cx| {
             input.set_placeholder(model_hint);
@@ -1222,8 +1248,9 @@ impl SettingsPanel {
         if !s.ai.enabled {
             return vec![Self::heading("AI", &theme), switch];
         }
-        let groups: [(&str, &[ProviderId]); 3] = [
+        let groups: [(&str, &[ProviderId]); 4] = [
             ("Your subscriptions", &[ProviderId::ClaudeCode, ProviderId::Codex]),
+            ("Agents (ACP)", &[ProviderId::Antigravity, ProviderId::AcpAgent]),
             (
                 "Free to start",
                 &[
@@ -1311,6 +1338,40 @@ impl SettingsPanel {
             return rows;
         }
         rows.push(Self::heading(&format!("{} options", current.label()), &theme));
+        // Google's terms, said where Antigravity is chosen (see the FAQ it links).
+        if current == ProviderId::Antigravity {
+            rows.push(Self::row(
+                "Google's terms",
+                Some(
+                    "Antigravity's docs invite any editor to run `agy acp`, but its FAQ says using it from other \
+                     apps isn't supported on personal plans, and Google has suspended accounts for it. Your account, \
+                     your call: a Gemini API key avoids the question.",
+                ),
+                div(),
+                &theme,
+            ));
+        }
+        if current.is_acp() && current != ProviderId::AcpAgent {
+            let program = current.acp_agent(&s.ai).map(|a| a.program).unwrap_or_default();
+            let (status, detail) = match ai::find_cli(&program) {
+                Some(path) => ("Installed".to_string(), path.display().to_string()),
+                None => ("Not installed".to_string(), ai::install_hint(current).unwrap_or_default().to_string()),
+            };
+            rows.push(Self::row(
+                &format!("The {program} command"),
+                Some(&detail),
+                div().text_size(px(ui::T_MD)).text_color(theme.muted).child(status),
+                &theme,
+            ));
+        }
+        if current == ProviderId::AcpAgent {
+            rows.push(Self::stacked_row(
+                "Command",
+                Some("What starts the agent's ACP side, run in the project (`my-agent --acp`)"),
+                Self::wide_field(&self.address, &theme),
+                &theme,
+            ));
+        }
         if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
             let program = if current == ProviderId::ClaudeCode { "claude" } else { "codex" };
             let (status, detail) = match ai::find_cli(program) {
@@ -1342,22 +1403,70 @@ impl SettingsPanel {
             ));
         }
         let model = s.ai.model(current);
-        rows.push(Self::stacked_row(
-            "Model",
-            Some(if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
-                "For edits, answers and tasks; when empty, the one chosen in the tool"
-            } else {
-                "For edits, answers and tasks; when empty, the first one below"
-            }),
-            div().flex().flex_col().gap(px(8.)).child(Self::wide_field(&self.model, &theme)).child(Self::model_chips(
-                "model",
-                self.chips_for(current, current.recommended()),
-                model,
-                &self.model,
+        // An agent's models, as it names them; its own default first.
+        if current.is_acp() {
+            let detail = match &self.agent_models {
+                None => "Asking it which it has…".to_string(),
+                Some(Err(why)) => why.clone(),
+                Some(Ok(_)) => "For answers and tasks; edits in the code too".to_string(),
+            };
+            let mut chips = vec![(String::new(), "Its default".to_string())];
+            if let Some(Ok(models)) = &self.agent_models {
+                chips.extend(models.iter().cloned());
+            }
+            let chosen = model.clone().unwrap_or_default();
+            let input = self.model.clone();
+            rows.push(Self::stacked_row(
+                "Model",
+                Some(&detail),
+                div().flex().flex_wrap().gap(px(6.)).children(chips.into_iter().enumerate().map(|(i, (id, name))| {
+                    let active = chosen == id;
+                    let input = input.clone();
+                    div()
+                        .id(("agent-model", i))
+                        .flex()
+                        .items_center()
+                        .h(px(ui::CONTROL))
+                        .px(px(10.))
+                        .rounded(px(ui::R_CONTROL))
+                        .border_1()
+                        .text_size(px(ui::T_SM))
+                        .cursor_pointer()
+                        .when(active, |d| {
+                            d.border_color(theme.caret).bg(theme.accent_soft).text_color(theme.foreground)
+                        })
+                        .when(!active, |d| {
+                            d.border_color(theme.line_strong)
+                                .text_color(theme.muted)
+                                .hover(|d| d.text_color(theme.foreground).bg(ui::hover_on_raised(&theme)))
+                        })
+                        .child(name)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(move |_, _, cx| input.update(cx, |input, cx| input.set_text(&id, cx)))
+                })),
                 &theme,
-            )),
-            &theme,
-        ));
+            ));
+        }
+        if !current.is_acp() {
+            rows.push(Self::stacked_row(
+                "Model",
+                Some(if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
+                    "For edits, answers and tasks; when empty, the one chosen in the tool"
+                } else {
+                    "For edits, answers and tasks; when empty, the first one below"
+                }),
+                div().flex().flex_col().gap(px(8.)).child(Self::wide_field(&self.model, &theme)).child(
+                    Self::model_chips(
+                        "model",
+                        self.chips_for(current, current.recommended()),
+                        model,
+                        &self.model,
+                        &theme,
+                    ),
+                ),
+                &theme,
+            ));
+        }
         if !current.efforts().is_empty() {
             let effort = s.ai.effort(current);
             let options = current.efforts().iter().map(|e| (*e, e.label().to_string())).collect();

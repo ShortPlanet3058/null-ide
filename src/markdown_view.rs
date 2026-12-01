@@ -673,9 +673,9 @@ fn list(lines: &[&str], start: usize, first: Marker) -> (Block, usize) {
                 content.push(String::new());
             } else if indent >= marker.content {
                 content.push(line[marker.content.min(indent)..].to_string());
-            } else if list_marker(line).is_some()
-                || indent < marker.content && content.last().is_some_and(|l| l.is_empty())
-            {
+            } else if starts_block(line) || indent < marker.content && content.last().is_some_and(|l| l.is_empty()) {
+                // (Only text follows lazily: a heading, a quote, a fence, a rule or another
+                // list starts after the item, as it does after a paragraph.)
                 break;
             } else {
                 content.push(line.trim().to_string());
@@ -1437,7 +1437,12 @@ pub struct Style {
     pub tick: Option<Ticker>,
     /// Boxes drawn so far, to number them.
     pub tasks: std::cell::Cell<usize>,
+    /// Under each code block, what can be done with it (the AI drawer's Apply and Copy):
+    /// made from its language and its text.
+    pub code_actions: Option<CodeActions>,
 }
+
+pub type CodeActions = Rc<dyn Fn(&str, &str) -> AnyElement>;
 
 /// The source lines of the task list's boxes (`- [ ] milk`), top to bottom, as the preview
 /// draws them: not in front matter or code, and inside quotes too.
@@ -1574,8 +1579,15 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 3 => 17.,
                 _ => 15.,
             };
+            // More room above than under: a heading goes with what follows it, whatever
+            // comes before (a list ending right above it too).
             let heading = div()
-                .pt(px(if *level <= 2 { 8. } else { 4. }))
+                .pt(px(match level {
+                    1 => 12.,
+                    2 => 18.,
+                    3 => 12.,
+                    _ => 8.,
+                }))
                 .text_size(px(size))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(px(size * 1.3))
@@ -1656,7 +1668,7 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 .collect();
             highlights
                 .retain(|(r, _)| r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-            div()
+            let code = div()
                 .id(("code", id))
                 .px(px(14.))
                 .py(px(10.))
@@ -1667,8 +1679,13 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .whitespace_nowrap()
-                .child(StyledText::new(text.clone()).with_highlights(highlights))
-                .into_any_element()
+                .child(StyledText::new(text.clone()).with_highlights(highlights));
+            match (&style.code_actions, block) {
+                (Some(actions), Block::Code { language, .. }) => {
+                    div().flex().flex_col().gap(px(6.)).child(code).child(actions(language, text)).into_any_element()
+                }
+                _ => code.into_any_element(),
+            }
         }
         Block::Quote(blocks) => div()
             .pl(px(14.))
@@ -1723,19 +1740,26 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                     }
                     (None, None) => div().mt(px(9.)).size(px(5.)).rounded_full().bg(theme.muted).into_any_element(),
                 };
-                div().flex().gap(px(10.)).child(div().w(px(18.)).flex_none().flex().justify_end().child(mark)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .when(item.task == Some(true), |d| d.text_color(theme.muted))
-                        .children(item.blocks.iter().map(|b| {
-                            let color = if item.task == Some(true) { theme.muted } else { color };
-                            render_block(b, style, counter, color)
-                        })),
-                )
+                // The mark in the margin, the item's blocks the full width beside it: text
+                // that wraps is measured at the width it's drawn at (in a row beside the mark,
+                // it was measured as one line, and what came after the list ran into it).
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .pl(px(28.))
+                    .child(div().absolute().left_0().top_0().w(px(18.)).flex().justify_end().child(mark))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .when(item.task == Some(true), |d| d.text_color(theme.muted))
+                            .children(item.blocks.iter().map(|b| {
+                                let color = if item.task == Some(true) { theme.muted } else { color };
+                                render_block(b, style, counter, color)
+                            })),
+                    )
             }))
             .into_any_element(),
         Block::Table { head, align, rows } => {
@@ -2173,6 +2197,19 @@ mod tests {
         // (U+3000, as a line of Japanese starts: text, not indentation.)
         let blocks = parse("- item\n\u{3000}続き\n");
         assert_eq!(blocks.len(), 1);
+    }
+
+    /// A heading (or a quote, a fence) right under a list, no blank line between: after
+    /// the list, not in its last item. Plain text there still goes on the item.
+    #[test]
+    fn a_heading_right_after_a_list_ends_it() {
+        let blocks = parse("- one\n- two\n## Next\n1. a\n");
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert!(matches!(blocks[1], Block::Heading(2, _)), "{blocks:?}");
+        for after in ["> quoted", "```", "---"] {
+            assert!(parse(&format!("- one\n{after}\n")).len() > 1, "{after}");
+        }
+        assert_eq!(parse("- one\ngoes on\n").len(), 1);
     }
 
     #[test]
