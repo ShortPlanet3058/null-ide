@@ -29,6 +29,7 @@ mod editor;
 mod element;
 mod emmet;
 mod encoding;
+mod extensions;
 mod features;
 mod file_icons;
 mod file_style;
@@ -754,6 +755,8 @@ fn main() {
         // An update put in place at the last quit leaves its files.
         std::thread::spawn(updates::tidy);
         settings::init(cx);
+        // Extensions installed, read before what they bring is asked for (keys, themes).
+        extensions::reload(&cx.global::<settings::Settings>().disabled_extensions);
         find_bar::init(cx);
         keymap::register(cx.global::<settings::Settings>().keymap, cx);
         // ⌘Q with no window focused still asks about unsaved changes, in the main window.

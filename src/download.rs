@@ -84,7 +84,7 @@ pub fn install(asset: &Asset, dir: &Path, name: &str) -> Result<(), String> {
     std::fs::rename(&staging, dir).map_err(|e| format!("Couldn't move into {}: {e}", dir.display()))
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
         .timeout_recv_body(Some(std::time::Duration::from_secs(600)))

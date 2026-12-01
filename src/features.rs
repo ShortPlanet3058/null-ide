@@ -91,6 +91,7 @@ pub const ALL: &[Feature] = &[
     feature!("Null", "Settings", "everything else that can be set", w::OpenSettings),
     feature!("Null", "Keyboard shortcuts", "all keys, and yours", w::ShowKeyboardShortcuts),
     feature!("Null", "Import from VS Code", "your settings and keys", w::ImportVsCodeSettings),
+    feature!("Null", "Extensions", "themes, languages and language servers made by others", w::ShowExtensions),
     feature!("Null", "What's new", "in this version", w::WhatsNew),
 ];
 

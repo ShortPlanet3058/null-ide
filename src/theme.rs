@@ -590,8 +590,20 @@ pub mod own {
         Some(crate::settings::Settings::path()?.parent()?.join("themes"))
     }
 
-    /// The themes of your own, by name, in order.
+    /// The themes of your own and those extensions bring, by name, in order.
     pub fn names() -> Vec<String> {
+        let mut names = files();
+        for (name, _) in crate::extensions::themes() {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.sort_by_key(|n| n.to_lowercase());
+        names
+    }
+
+    /// The theme files of your own, by name.
+    fn files() -> Vec<String> {
         let Some(entries) = folder().and_then(|f| std::fs::read_dir(f).ok()) else { return Vec::new() };
         let mut names: Vec<String> = entries
             .filter_map(|e| {
@@ -665,14 +677,19 @@ pub mod own {
         Ok((theme, problems))
     }
 
-    /// The theme of your own called `name`, and what in it couldn't be read.
+    /// The theme of your own called `name` (else an extension's), and what in it couldn't
+    /// be read.
     pub fn load(name: &str) -> Result<(Theme, Vec<String>), String> {
         // A name, not a way out of the themes folder.
-        if name.contains(['/', '\\']) || name.starts_with('.') {
-            return Err(format!("\"{name}\" isn't a theme's name"));
-        }
-        let path = folder().ok_or("no settings folder")?.join(format!("{name}.json"));
-        let text = std::fs::read_to_string(&path).map_err(|_| format!("there's no theme file {name}.json"))?;
+        let path = if name.contains(['/', '\\']) || name.starts_with('.') {
+            None
+        } else {
+            folder().map(|f| f.join(format!("{name}.json"))).filter(|p| p.is_file())
+        };
+        let path = path
+            .or_else(|| crate::extensions::themes().into_iter().find(|(n, _)| n == name).map(|(_, p)| p))
+            .ok_or_else(|| format!("there's no theme called {name}"))?;
+        let text = std::fs::read_to_string(&path).map_err(|_| format!("there's no theme file for {name}"))?;
         read(&text)
     }
 

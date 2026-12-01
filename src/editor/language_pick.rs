@@ -57,7 +57,7 @@ pub fn by_name(name: &str) -> Option<Kind> {
         .iter()
         .find(|l| l.name == name)
         .map(Kind::Grammar)
-        .or_else(|| crate::basic_syntax::all().iter().find(|b| b.name == name).map(Kind::Basic))
+        .or_else(|| crate::basic_syntax::all().into_iter().find(|b| b.name == name).map(Kind::Basic))
 }
 
 /// Every language's name, A to Z, Plain Text last.
@@ -65,7 +65,7 @@ pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = crate::languages::all()
         .iter()
         .map(|l| l.name)
-        .chain(crate::basic_syntax::all().iter().map(|b| b.name))
+        .chain(crate::basic_syntax::all().into_iter().map(|b| b.name))
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();

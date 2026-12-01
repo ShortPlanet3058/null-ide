@@ -40,6 +40,7 @@ actions!(
         CloseFolder,
         ShowAllCommands,
         ShowFeatures,
+        ShowExtensions,
         ShowKeyboardShortcuts,
         CloseTab,
         ToggleSidebar,
@@ -6072,6 +6073,7 @@ impl Workspace {
             commands.push((View, label.into(), Box::new(TogglePinTab)));
         }
         commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
+        commands.push((App, "Extensions…".into(), Box::new(ShowExtensions)));
         if !self.tabs.is_empty() {
             commands.push((View, "Tab Menu…".into(), Box::new(ShowTabMenu)));
         }
@@ -14213,6 +14215,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_terminal))
             .on_action(cx.listener(Self::close_terminal))
             .on_action(cx.listener(Self::show_features))
+            .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| {
+                this.open_settings_at(Some(Section::Extensions), window, cx)
+            }))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::set_suggestions_key))
             .on_action(cx.listener(Self::show_ai_usage))

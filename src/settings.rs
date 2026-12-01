@@ -511,6 +511,9 @@ pub struct Settings {
     /// Your own shortcuts over those: a key and the command it runs, or null for none.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Option<String>>,
+    /// Extensions installed but turned off, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disabled_extensions: Vec<String>,
     /// Your own tasks for ⌘⇧B, in every project: a name and the command it runs.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tasks: std::collections::BTreeMap<String, String>,
@@ -600,6 +603,7 @@ impl Default for Settings {
             keep_unsaved: true,
             keymap: Default::default(),
             keys: Default::default(),
+            disabled_extensions: Vec::new(),
             tasks: Default::default(),
             languages: Default::default(),
             welcomed: false,
@@ -1359,12 +1363,27 @@ fn json_members(text: &str) -> Option<(usize, Vec<Member>)> {
     (space(i + 1) == b.len()).then_some((open, members))
 }
 
+/// Extensions installed or removed: read again, their shortcuts bound, the windows drawn
+/// again (their themes, languages). Returns what couldn't be read.
+pub fn extensions_changed(cx: &mut App) -> Vec<String> {
+    let failed = crate::extensions::reload(&cx.global::<Settings>().disabled_extensions);
+    crate::keymap::register(cx.global::<Settings>().keymap, cx);
+    crate::menus::set(cx);
+    cx.refresh_windows();
+    failed
+}
+
 fn apply(settings: Settings, cx: &mut App) {
     let old = cx.global::<Settings>();
     let theme_changed =
         settings.shown_theme(cx) != old.shown_theme(cx) || settings.shown_own_theme(cx) != old.shown_own_theme(cx);
     let fonts_changed = settings.code_font != old.code_font || settings.ui_font != old.ui_font;
-    let keymap = (settings.keymap != old.keymap || settings.keys != old.keys).then_some(settings.keymap);
+    let extensions_changed = settings.disabled_extensions != old.disabled_extensions;
+    if extensions_changed {
+        crate::extensions::reload(&settings.disabled_extensions);
+    }
+    let keymap =
+        (settings.keymap != old.keymap || settings.keys != old.keys || extensions_changed).then_some(settings.keymap);
     if theme_changed {
         cx.set_global(settings.theme_now(cx));
     }

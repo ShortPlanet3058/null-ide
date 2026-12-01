@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Extensions: themes, languages, language servers, snippets and shortcuts made by
+  others, in Settings → Extensions (⌘K, "Extensions…"). Install from the catalog, a
+  GitHub link, a .zip's address or a folder; turn each off or remove it there. They're
+  data only: nothing of theirs runs inside Null. How to make one: docs/extensions.md.
+
 - Finding what Null does:
   - Markdown, SVG and web pages say they have a preview, top right: Preview (Edit in
     it), To the Side; a web page opens in your browser and loads again on every save
