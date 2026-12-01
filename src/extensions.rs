@@ -880,10 +880,10 @@ mod tests {
         std::fs::remove_dir_all(&source).ok();
     }
 
-    /// The example the guide points at (docs/extensions/zig) reads whole.
+    /// Null's Zig extension (extensions/zig), the guide's example of data only, reads whole.
     #[test]
     fn the_example_in_the_docs_is_one() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/zig");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/zig");
         let extension = read(&dir).unwrap();
         assert!(extension.problems.is_empty(), "{:?}", extension.problems);
         assert_eq!(extension.brings(), "a theme, a language, a language server, a snippet file");
@@ -891,10 +891,10 @@ mod tests {
         assert_eq!(snippets.len(), 2);
     }
 
-    /// The example with code (docs/extensions/encode): its commands run, sandboxed.
+    /// Null's Encode extension (extensions/encode), the example with code: its commands run, sandboxed.
     #[test]
     fn the_example_with_code_runs() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/encode");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/encode");
         let extension = read(&dir).unwrap();
         assert!(extension.problems.is_empty(), "{:?}", extension.problems);
         assert_eq!(extension.brings(), "4 commands");

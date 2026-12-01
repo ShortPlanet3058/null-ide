@@ -134,7 +134,7 @@ mod tests {
     use gpui::TestAppContext;
     use std::path::{Path, PathBuf};
 
-    /// Encode (docs/extensions/encode) run from ⌘K's action: the selection replaced and
+    /// Encode (extensions/encode) run from ⌘K's action: the selection replaced and
     /// still selected, undone in one step.
     #[gpui::test]
     fn an_extension_s_command_replaces_the_selection(cx: &mut TestAppContext) {
@@ -144,7 +144,7 @@ mod tests {
             cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
             crate::keymap::register(crate::keymap::Keymap::Null, cx);
         });
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/encode");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions/encode");
         crate::extensions::use_for_test(vec![crate::extensions::read(&dir).unwrap()]);
         let text = "say hello there\n";
         let (e, cx) =

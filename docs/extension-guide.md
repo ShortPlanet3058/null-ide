@@ -181,5 +181,5 @@ To have it listed in the catalog in Settings and on
 [The full reference](extensions.md) covers everything else an extension can bring:
 languages Null doesn't know, language servers, snippets, shortcuts, the interface in
 another language, and what a command can answer. Three complete extensions are worth a
-look: [Zig](extensions/zig), [Encode](extensions/encode) and
+look: [Zig](../extensions/zig), [Encode](../extensions/encode) and
 [Français](../extensions/french).
