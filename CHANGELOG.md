@@ -9,7 +9,9 @@
   - ⌘K with nothing typed lists what the open file can do, then Everything Null Can
     Do…: every feature, grouped, with its keys, Return to do it (also in Help).
 - The Markdown preview reads the HTML READMEs are written with, pictures keep their
-  shape, table cells wrap, and the keys scroll it.
+  shape, table cells wrap, and the keys scroll it. A list item that wraps no longer
+  runs into what follows the list, and a heading right under a list is a heading again,
+  not part of its last item.
 - PDF files open as their pages, zoomable.
 - Terminals: their +, split and close always in sight; ⌘T, ⌘W, ⌘⇧[ ] in one.
 - Tabs: a highlight that slides to the tab shown, closed ones shrinking away, a list of
