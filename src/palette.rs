@@ -957,7 +957,12 @@ impl Palette {
         let mut found: Vec<(i32, Item, Vec<usize>)> = Quick::ALL
             .into_iter()
             .filter(listed)
-            .filter_map(|q| fuzzy::score(q.label(), query).map(|(s, h)| (s + 8 - below(&h), Item::Quick(q), h)))
+            .filter_map(|q| {
+                // (In the interface's language; its English name finds it too.)
+                fuzzy::score(&crate::i18n::t(q.label()), query)
+                    .map(|(s, h)| (s + 8 - below(&h), Item::Quick(q), h))
+                    .or_else(|| fuzzy::score(q.label(), query).map(|(s, _)| (s + 4, Item::Quick(q), Vec::new())))
+            })
             .collect();
         for (i, c) in self.commands.iter().enumerate() {
             // A command a quick setting stands in for: its own name finds that setting
@@ -1281,7 +1286,7 @@ impl Palette {
                         .min_w(px(64.))
                         .text_center()
                         .text_color(theme.foreground)
-                        .child(settings.line_spacing.label()),
+                        .child(crate::i18n::t(settings.line_spacing.label())),
                 )
                 .children(more)
                 .into_any_element(),
@@ -1362,7 +1367,7 @@ impl Palette {
                 )
             }
             Item::Quick(quick) => {
-                let label = quick.label().to_string();
+                let label = crate::i18n::t(quick.label()).to_string();
                 let marked = highlights_in(&label, 0);
                 // Its control says what it is: no marker needed.
                 (
