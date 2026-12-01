@@ -261,6 +261,9 @@ fn reply(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8], head_onl
         stream.write_all(body).ok();
     }
     stream.flush().ok();
+    // Done sending, said before closing (Windows otherwise may reset the connection
+    // while the answer is still being read).
+    stream.shutdown(std::net::Shutdown::Write).ok();
     // (What's left of the request isn't read: the connection closes.)
     let mut rest = [0u8; 1];
     stream.set_nonblocking(true).ok();
@@ -323,9 +326,18 @@ mod tests {
     fn get(port: u16, path: &str, host: &str) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        answer
+        // (Windows can reset the connection as it closes: what arrived before is the answer.)
+        let mut answer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => answer.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !answer.is_empty() => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        String::from_utf8(answer).unwrap()
     }
 
     #[test]
