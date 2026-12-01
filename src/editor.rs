@@ -3437,11 +3437,7 @@ impl Editor {
         if let Err(c) = crate::encoding::encode(&self.buffer.to_string(), encoding) {
             let message = crate::i18n::t_with(
                 "{0} can't hold “{c}”: the file stays {1}.",
-                &[
-                    ("0", &(encoding.label()).to_string()),
-                    ("c", &c.to_string()),
-                    ("1", &(self.encoding.label()).to_string()),
-                ],
+                &[("0", (encoding.label())), ("c", &c.to_string()), ("1", (self.encoding.label()))],
             );
             return self.show_notice(self.selection.head, message, cx);
         }
@@ -3474,9 +3470,8 @@ impl Editor {
             return Err("Save or undo the changes first: this reads the file again.".into());
         }
         let bytes = crate::project_fs::read(&path).map_err(|_| "The file couldn't be read.".to_string())?;
-        let text = crate::encoding::decode_exactly(&bytes, encoding).ok_or_else(|| {
-            crate::i18n::t_with("This file isn't {0} text.", &[("0", &(encoding.label()).to_string())])
-        })?;
+        let text = crate::encoding::decode_exactly(&bytes, encoding)
+            .ok_or_else(|| crate::i18n::t_with("This file isn't {0} text.", &[("0", (encoding.label()))]))?;
         // Text after all: shown, and written, as text is (its line endings, its indentation).
         if self.preview.take().is_some() {
             self.binary = None;
@@ -3627,7 +3622,7 @@ impl Editor {
                 let encoding = self.encoding.label();
                 cx.emit(EditorEvent::SaveFailed(crate::i18n::t_with(
                     "Couldn't save {name}: {encoding} has no “{c}”. Click {encoding} below to save it as UTF-8.",
-                    &[("name", &name.to_string()), ("encoding", &encoding.to_string()), ("c", &c.to_string())],
+                    &[("name", &name.to_string()), ("encoding", encoding), ("c", &c.to_string())],
                 )));
                 return false;
             }

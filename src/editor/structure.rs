@@ -522,11 +522,7 @@ impl Editor {
         let lines = self.selected_lines();
         if lines.len() < 2 {
             let at = self.selection.head;
-            return self.show_notice(
-                at,
-                crate::i18n::t_with("Select the lines to {verb}.", &[("verb", &verb.to_string())]),
-                cx,
-            );
+            return self.show_notice(at, crate::i18n::t_with("Select the lines to {verb}.", &[("verb", verb)]), cx);
         }
         let texts = change(self.line_texts(&lines));
         let first = lines.start;

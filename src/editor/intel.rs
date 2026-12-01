@@ -331,33 +331,28 @@ impl Editor {
         let label = LspStore::language_label(self.path.as_ref()?).unwrap_or("Code");
         match self.readiness(cx)? {
             Readiness::Ready { .. } => None,
-            Readiness::Starting => {
-                Some(crate::i18n::t_with("Starting {label} support…", &[("label", &label.to_string())]))
-            }
+            Readiness::Starting => Some(crate::i18n::t_with("Starting {label} support…", &[("label", label)])),
             Readiness::Indexing { percent } => {
                 let percent = percent.map(|p| format!(" ({p}%)")).unwrap_or_default();
                 Some(crate::i18n::t_with(
                     "{label} support is still reading this project{percent}. Info shows up here once it's done.",
-                    &[("label", &label.to_string()), ("percent", &percent.to_string())],
+                    &[("label", label), ("percent", &percent.to_string())],
                 ))
             }
             Readiness::Missing { server } => Some(crate::i18n::t_with(
                 "{label} needs {0}: install it from the status bar to get info here.",
-                &[("label", &label.to_string()), ("0", &server.name.to_string())],
+                &[("label", label), ("0", server.name)],
             )),
-            Readiness::Installing { server } => {
-                Some(crate::i18n::t_with("Installing {0}…", &[("0", &server.name.to_string())]))
+            Readiness::Installing { server } => Some(crate::i18n::t_with("Installing {0}…", &[("0", server.name)])),
+            Readiness::InstallFailed { server } => {
+                Some(crate::i18n::t_with("Installing {0} failed: see the status bar.", &[("0", server.name)]))
             }
-            Readiness::InstallFailed { server } => Some(crate::i18n::t_with(
-                "Installing {0} failed: see the status bar.",
-                &[("0", &server.name.to_string())],
-            )),
             Readiness::Unavailable { program } => {
-                Some(crate::i18n::t_with("{program} didn't start.", &[("program", &program.to_string())]))
+                Some(crate::i18n::t_with("{program} didn't start.", &[("program", program)]))
             }
             Readiness::Untrusted => Some(crate::i18n::t_with(
                 "Safe mode: {label} support runs this folder's own code. Trust the folder from the status bar to turn it on.",
-                &[("label", &label.to_string())],
+                &[("label", label)],
             )),
         }
     }
@@ -623,10 +618,7 @@ impl Editor {
                     found,
                     offset,
                     none,
-                    &crate::i18n::t_with(
-                        "{many} of {word}",
-                        &[("many", &many.to_string()), ("word", &word.to_string())],
-                    ),
+                    &crate::i18n::t_with("{many} of {word}", &[("many", many), ("word", &word.to_string())]),
                     cx,
                 );
             })

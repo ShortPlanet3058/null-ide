@@ -1273,7 +1273,7 @@ impl Workspace {
             cx.subscribe(&lsp, |this, _, event, cx| match event {
                 crate::lsp_store::LspEvent::Installed(result) => {
                     let message = match result {
-                        Ok(name) => crate::i18n::t_with("{name} is installed", &[("name", &name.to_string())]),
+                        Ok(name) => crate::i18n::t_with("{name} is installed", &[("name", name)]),
                         Err(reason) => reason.clone(),
                     };
                     this.show_notice(message, cx);
@@ -2204,7 +2204,7 @@ impl Workspace {
             let message = match git::revert(&root, path, status) {
                 Ok(()) => crate::i18n::t_with(
                     "Restored {0}.",
-                    &[("0", &(path.file_name().unwrap_or_default().to_string_lossy()).to_string())],
+                    &[("0", (path.file_name().unwrap_or_default().to_string_lossy()).as_ref())],
                 ),
                 Err(error) => crate::i18n::t_with("Couldn't restore it: {error}", &[("error", &error.to_string())]),
             };
@@ -3170,7 +3170,7 @@ impl Workspace {
         let detail = if status == git::FileStatus::Added {
             crate::i18n::t_with(
                 "It's new since the last commit: it goes to the {0}.",
-                &[("0", &crate::i18n::t(crate::fs_ops::TRASH).to_string())],
+                &[("0", crate::i18n::t(crate::fs_ops::TRASH).as_ref())],
             )
         } else {
             "It goes back to how it was at the last commit.".to_string()
@@ -3232,7 +3232,7 @@ impl Workspace {
             &crate::i18n::t_with("Discard every change in {files}?", &[("files", &files.to_string())]),
             Some(&crate::i18n::t_with(
                 "They go back to the last commit. New files go to the {0}.",
-                &[("0", &crate::i18n::t(crate::fs_ops::TRASH).to_string())],
+                &[("0", crate::i18n::t(crate::fs_ops::TRASH).as_ref())],
             )),
             &["Discard", "Cancel"],
             cx,
@@ -5374,7 +5374,7 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Info,
-            &crate::i18n::t_with("Null {0}", &[("0", &(env!("CARGO_PKG_VERSION")).to_string())]),
+            &crate::i18n::t_with("Null {0}", &[("0", env!("CARGO_PKG_VERSION"))]),
             Some(&detail),
             &["OK"],
             cx,
@@ -5799,10 +5799,7 @@ impl Workspace {
         let settings = cx.global::<Settings>();
         let current = |on: bool| if on { " (current)" } else { "" };
         let ai_label = |id: ProviderId| {
-            crate::i18n::t_with(
-                "Use {0}{1}",
-                &[("0", &(id.label()).to_string()), ("1", &(current(settings.ai.provider == id)).to_string())],
-            )
+            crate::i18n::t_with("Use {0}{1}", &[("0", (id.label())), ("1", (current(settings.ai.provider == id)))])
         };
         let theme_label = |name: ThemeName| {
             format!("{} Theme{}", name.label(), current(settings.theme == name && settings.own_theme.is_none()))
@@ -5881,7 +5878,7 @@ impl Workspace {
             (File, "Rename File…".into(), Box::new(RenameFile)),
             (
                 File,
-                crate::i18n::t_with("Move File to {0}…", &[("0", &crate::i18n::t(crate::fs_ops::TRASH).to_string())]),
+                crate::i18n::t_with("Move File to {0}…", &[("0", crate::i18n::t(crate::fs_ops::TRASH).as_ref())]),
                 Box::new(TrashFile),
             ),
             (File, "Copy Path".into(), Box::new(CopyFilePath)),
@@ -6015,7 +6012,7 @@ impl Workspace {
         {
             commands.push((
                 App,
-                crate::i18n::t_with("Install {0} Language Server", &[("0", &server.label.to_string())]),
+                crate::i18n::t_with("Install {0} Language Server", &[("0", server.label)]),
                 Box::new(InstallLanguageServer),
             ));
         }
@@ -6127,7 +6124,7 @@ impl Workspace {
                     File,
                     crate::i18n::t_with(
                         "Save Automatically After a Pause{0}",
-                        &[("0", &(current(settings.auto_save == AutoSave::AfterPause)).to_string())],
+                        &[("0", (current(settings.auto_save == AutoSave::AfterPause)))],
                     ),
                     Box::new(AutoSaveAfterPause),
                 ),
@@ -6135,7 +6132,7 @@ impl Workspace {
                     File,
                     crate::i18n::t_with(
                         "Save Automatically When Leaving a File{0}",
-                        &[("0", &(current(settings.auto_save == AutoSave::WhenLeaving)).to_string())],
+                        &[("0", (current(settings.auto_save == AutoSave::WhenLeaving)))],
                     ),
                     Box::new(AutoSaveWhenLeaving),
                 ),
@@ -6143,7 +6140,7 @@ impl Workspace {
                     File,
                     crate::i18n::t_with(
                         "Don't Save Automatically{0}",
-                        &[("0", &(current(settings.auto_save == AutoSave::Off)).to_string())],
+                        &[("0", (current(settings.auto_save == AutoSave::Off)))],
                     ),
                     Box::new(AutoSaveOff),
                 ),
@@ -6255,13 +6252,13 @@ impl Workspace {
         if let Some(editor) = self.active_editor().filter(|e| e.read(cx).path().is_some()) {
             let now = editor.read(cx).encoding;
             for encoding in crate::encoding::Encoding::ALL {
-                let label = crate::i18n::t_with("Encoding: Reopen as {0}", &[("0", &(encoding.label()).to_string())]);
+                let label = crate::i18n::t_with("Encoding: Reopen as {0}", &[("0", (encoding.label()))]);
                 commands.push((File, label, Box::new(crate::editor::ReopenWithEncoding { encoding })));
             }
             for encoding in crate::encoding::Encoding::ALL {
                 let label = crate::i18n::t_with(
                     "Encoding: Save as {0}{1}",
-                    &[("0", &(encoding.label()).to_string()), ("1", &(current(encoding == now)).to_string())],
+                    &[("0", (encoding.label())), ("1", (current(encoding == now)))],
                 );
                 commands.push((File, label, Box::new(crate::editor::SaveWithEncoding { encoding })));
             }
@@ -6273,10 +6270,8 @@ impl Workspace {
             let mut names: Vec<&'static str> = crate::editor::language_names().into_iter().collect();
             names.sort_by_key(|name| *name != now);
             for name in names {
-                let label = crate::i18n::t_with(
-                    "Language: {name}{0}",
-                    &[("name", &name.to_string()), ("0", &(current(name == now)).to_string())],
-                );
+                let label =
+                    crate::i18n::t_with("Language: {name}{0}", &[("name", name), ("0", (current(name == now)))]);
                 commands.push((View, label, Box::new(crate::editor::SetLanguage { name })));
             }
         }
@@ -7409,7 +7404,7 @@ impl Workspace {
             let message = match crate::ai_task::undo(&change) {
                 Ok(()) => crate::i18n::t_with(
                     "Restored {0}.",
-                    &[("0", &(change.path.file_name().unwrap_or_default().to_string_lossy()).to_string())],
+                    &[("0", (change.path.file_name().unwrap_or_default().to_string_lossy()).as_ref())],
                 ),
                 Err(error) => crate::i18n::t_with("Couldn't restore it: {error}", &[("error", &error.to_string())]),
             };
@@ -7912,7 +7907,7 @@ impl Workspace {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &crate::i18n::t_with("Stop {0}?", &[("0", &(joining_name(state.kind)).to_string())]),
+            &crate::i18n::t_with("Stop {0}?", &[("0", (joining_name(state.kind)))]),
             Some("Everything goes back to how it was before, including conflicts already resolved."),
             &["Stop", "Cancel"],
             cx,
@@ -7925,10 +7920,7 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { git::stop_joining(&root, state.kind) }).await;
             this.update(cx, |this, cx| {
                 let notice = match result {
-                    Ok(()) => crate::i18n::t_with(
-                        "Stopped {0}: back as before.",
-                        &[("0", &(joining_name(state.kind)).to_string())],
-                    ),
+                    Ok(()) => crate::i18n::t_with("Stopped {0}: back as before.", &[("0", (joining_name(state.kind)))]),
                     Err(error) => error,
                 };
                 this.show_notice(notice, cx);
@@ -8349,7 +8341,7 @@ impl Workspace {
         let (_, changed) = crate::vscode_import::changes(&own, &written, &here);
         if changed.is_empty() {
             return self.show_notice(
-                crate::i18n::t_with("Null already has your {editor} settings.", &[("editor", &editor.to_string())]),
+                crate::i18n::t_with("Null already has your {editor} settings.", &[("editor", editor)]),
                 cx,
             );
         }
@@ -8363,7 +8355,7 @@ impl Workspace {
             PromptLevel::Info,
             &crate::i18n::t_with(
                 "Bring over {count} from {editor}?",
-                &[("count", &count.to_string()), ("editor", &editor.to_string())],
+                &[("count", &count.to_string()), ("editor", editor)],
             ),
             Some(&changed.join("\n")),
             &["Bring Over", "Cancel"],
@@ -8378,7 +8370,7 @@ impl Workspace {
                 let said = if saved {
                     crate::i18n::t_with(
                         "{count} brought over from {editor}",
-                        &[("count", &count.to_string()), ("editor", &editor.to_string())],
+                        &[("count", &count.to_string()), ("editor", editor)],
                     )
                 } else {
                     "Your settings.json can't be read: nothing brought over".to_string()
@@ -8946,10 +8938,7 @@ impl Workspace {
     fn use_own_theme(&mut self, name: &str, cx: &mut Context<Self>) {
         match crate::theme::own::load(name) {
             Err(why) => self.show_notice(
-                crate::i18n::t_with(
-                    "Couldn't use {name}: {why}",
-                    &[("name", &name.to_string()), ("why", &why.to_string())],
-                ),
+                crate::i18n::t_with("Couldn't use {name}: {why}", &[("name", name), ("why", &why.to_string())]),
                 cx,
             ),
             Ok((_, problems)) => {
@@ -9219,10 +9208,7 @@ impl Workspace {
             _ => hint,
         };
         self.show_notice(
-            crate::i18n::t_with(
-                "AI answers now come from {0}.{hint}",
-                &[("0", &(provider.label()).to_string()), ("hint", &hint.to_string())],
-            ),
+            crate::i18n::t_with("AI answers now come from {0}.{hint}", &[("0", (provider.label())), ("hint", hint)]),
             cx,
         );
     }
@@ -9581,7 +9567,7 @@ impl Workspace {
         if crate::whats_new::to_tell().is_some() {
             let message = crate::i18n::t_with(
                 "Null {0} is installed: click to see what's new.",
-                &[("0", &(crate::updates::current()).to_string())],
+                &[("0", (crate::updates::current()))],
             );
             self.show_notice_to_click(message, Box::new(WhatsNew), cx);
         }
@@ -9664,10 +9650,9 @@ impl Workspace {
                         "Null {version} is out: get it at null-ide.com.",
                         &[("version", &version.to_string())],
                     ),
-                    Ok(None) => crate::i18n::t_with(
-                        "Null {0} is the latest version.",
-                        &[("0", &(crate::updates::current()).to_string())],
-                    ),
+                    Ok(None) => {
+                        crate::i18n::t_with("Null {0} is the latest version.", &[("0", (crate::updates::current()))])
+                    }
                     Err(error) => error,
                 };
                 this.show_notice(message, cx);
@@ -9773,7 +9758,7 @@ impl Workspace {
         self.show_notice(
             crate::i18n::t_with(
                 "{tool} is too slow for suggestions as you type: choose where they come from.",
-                &[("tool", &tool.to_string())],
+                &[("tool", tool)],
             ),
             cx,
         );
@@ -9848,7 +9833,7 @@ impl Workspace {
         if !provider.uses_api_key() {
             let message = match provider {
                 ProviderId::Off => "Choose a provider first with “AI: Use …”.".to_string(),
-                _ => crate::i18n::t_with("{0} doesn't use an API key.", &[("0", &(provider.label()).to_string())]),
+                _ => crate::i18n::t_with("{0} doesn't use an API key.", &[("0", (provider.label()))]),
             };
             return self.show_notice(message, cx);
         }
@@ -12011,10 +11996,7 @@ impl Workspace {
                     Err(why) => self.show_notice(why, cx),
                 }
             }
-            _ => self.show_notice(
-                crate::i18n::t_with("Not a command here: {command}", &[("command", &command.to_string())]),
-                cx,
-            ),
+            _ => self.show_notice(crate::i18n::t_with("Not a command here: {command}", &[("command", command)]), cx),
         }
     }
 
@@ -12106,9 +12088,9 @@ impl Workspace {
             Readiness::Missing { server } | Readiness::InstallFailed { server } => {
                 let failed = matches!(readiness, Readiness::InstallFailed { .. });
                 let text = if failed {
-                    crate::i18n::t_with("Couldn't install {0}", &[("0", &server.name.to_string())])
+                    crate::i18n::t_with("Couldn't install {0}", &[("0", server.name)])
                 } else {
-                    crate::i18n::t_with("No {0} language server", &[("0", &server.label.to_string())])
+                    crate::i18n::t_with("No {0} language server", &[("0", server.label)])
                 };
                 Some(
                     div()
@@ -12130,7 +12112,7 @@ impl Workspace {
                 )
             }
             Readiness::Installing { server } => {
-                Some(item(theme.muted, crate::i18n::t_with("Installing {0}…", &[("0", &server.name.to_string())])))
+                Some(item(theme.muted, crate::i18n::t_with("Installing {0}…", &[("0", server.name)])))
             }
             // A folder not trusted yet: its code doesn't run until it is (see `trust`).
             Readiness::Untrusted => Some(
@@ -12152,7 +12134,7 @@ impl Workspace {
             Readiness::Unavailable { program } => Some(
                 div()
                     .text_color(theme.faint)
-                    .child(crate::i18n::t_with("{program} didn't start", &[("program", &program.to_string())]))
+                    .child(crate::i18n::t_with("{program} didn't start", &[("program", program)]))
                     .into_any_element(),
             ),
             Readiness::Ready { checking } => {

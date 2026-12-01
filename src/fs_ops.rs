@@ -22,7 +22,7 @@ pub fn create_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name, true)?;
     let path = dir.join(name.trim());
     if crate::project_fs::exists(&path) {
-        return Err(crate::i18n::t_with("{0} already exists", &[("0", &(name.trim()).to_string())]));
+        return Err(crate::i18n::t_with("{0} already exists", &[("0", (name.trim()))]));
     }
     if let Some(parent) = path.parent() {
         crate::project_fs::create_dir_all(parent)
@@ -35,7 +35,7 @@ pub fn create_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
                 Ok(path)
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(crate::i18n::t_with("{0} already exists", &[("0", &(name.trim()).to_string())]))
+                Err(crate::i18n::t_with("{0} already exists", &[("0", (name.trim()))]))
             }
             Err(e) => Err(crate::i18n::t_with("Couldn't create the file: {e}", &[("e", &e.to_string())])),
         };
@@ -52,7 +52,7 @@ pub fn create_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name, true)?;
     let path = dir.join(name.trim());
     if crate::project_fs::exists(&path) {
-        return Err(crate::i18n::t_with("{0} already exists", &[("0", &(name.trim()).to_string())]));
+        return Err(crate::i18n::t_with("{0} already exists", &[("0", (name.trim()))]));
     }
     crate::project_fs::create_dir_all(&path)
         .map_err(|e| crate::i18n::t_with("Couldn't create the folder: {e}", &[("e", &e.to_string())]))?;
@@ -80,7 +80,7 @@ pub fn move_target(path: &Path, dir: &Path) -> Result<PathBuf, String> {
     if target != path && crate::project_fs::exists(&target) {
         return Err(crate::i18n::t_with(
             "{0} already has a {1}",
-            &[("0", &(folder_name(dir)).to_string()), ("1", &(name.to_string_lossy()).to_string())],
+            &[("0", &(folder_name(dir)).to_string()), ("1", (name.to_string_lossy()).as_ref())],
         ));
     }
     Ok(target)
@@ -113,7 +113,7 @@ pub fn rename_target(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     // On case-insensitive disks "readme" and "README" are the same file: changing case is
     // fine. On case-sensitive ones they can be two files, and the other one must stay.
     if target != path && crate::project_fs::exists(&target) && !same_file(path, &target) {
-        return Err(crate::i18n::t_with("{0} already exists", &[("0", &(new_name.trim()).to_string())]));
+        return Err(crate::i18n::t_with("{0} already exists", &[("0", (new_name.trim()))]));
     }
     Ok(target)
 }
@@ -139,7 +139,7 @@ pub fn copy_into(path: &Path, dir: &Path) -> Result<PathBuf, String> {
     copy_recursively(path, &target).map_err(|e| {
         crate::i18n::t_with(
             "Couldn't copy {0}: {e}",
-            &[("0", &(name.to_string_lossy()).to_string()), ("e", &e.to_string())],
+            &[("0", (name.to_string_lossy()).as_ref()), ("e", &e.to_string())],
         )
     })?;
     Ok(target)

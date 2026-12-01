@@ -326,12 +326,12 @@ impl SettingsPanel {
         let address = saved.base_url.unwrap_or_default();
         let model_hint = provider
             .default_model()
-            .map_or("Model".to_string(), |m| crate::i18n::t_with("Model (default: {m})", &[("m", &m.to_string())]));
+            .map_or("Model".to_string(), |m| crate::i18n::t_with("Model (default: {m})", &[("m", m)]));
         let address_hint = match provider {
             ProviderId::AcpAgent => "The agent's command: my-agent --acp".to_string(),
             _ => provider
                 .default_base_url()
-                .map_or("Address".to_string(), |u| crate::i18n::t_with("Address ({u})", &[("u", &u.to_string())])),
+                .map_or("Address".to_string(), |u| crate::i18n::t_with("Address ({u})", &[("u", u)])),
         };
         // Filling the fields saves them straight back, unchanged: `fields_for` is already this provider.
         self.model.update(cx, |input, cx| {
@@ -1626,7 +1626,7 @@ impl SettingsPanel {
             let names = crate::i18n::t_with(
                 "AI provider {title} {0}",
                 &[
-                    ("title", &title.to_string()),
+                    ("title", title),
                     ("0", &(ids.iter().map(|id| id.label()).collect::<Vec<_>>().join(" ")).to_string()),
                 ],
             );
@@ -1688,7 +1688,7 @@ impl SettingsPanel {
         if current == ProviderId::Off {
             return rows;
         }
-        rows.push(Self::heading(&crate::i18n::t_with("{0} options", &[("0", &(current.label()).to_string())]), &theme));
+        rows.push(Self::heading(&crate::i18n::t_with("{0} options", &[("0", (current.label()))]), &theme));
         // Google's terms, said where Antigravity is chosen (see the FAQ it links).
         if current == ProviderId::Antigravity {
             rows.push(Self::row(
@@ -1730,7 +1730,7 @@ impl SettingsPanel {
                 None => ("Not installed".to_string(), ai::install_hint(current).unwrap_or_default().to_string()),
             };
             rows.push(Self::row(
-                &crate::i18n::t_with("The {program} command", &[("program", &program.to_string())]),
+                &crate::i18n::t_with("The {program} command", &[("program", program)]),
                 Some(&detail),
                 div().text_size(px(ui::T_MD)).text_color(theme.muted).child(status),
                 &theme,
@@ -1742,7 +1742,7 @@ impl SettingsPanel {
                 Some(true) => (
                     crate::i18n::t_with(
                         "Kept in {0}{get}",
-                        &[("0", &(crate::ai::KEY_STORE).to_string()), ("get", &get.to_string())],
+                        &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
                     ),
                     "Change…",
                 ),
@@ -1751,7 +1751,7 @@ impl SettingsPanel {
                 None => (
                     crate::i18n::t_with(
                         "Kept in {0}{get}",
-                        &[("0", &(crate::ai::KEY_STORE).to_string()), ("get", &get.to_string())],
+                        &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
                     ),
                     "Set API Key…",
                 ),
@@ -1899,14 +1899,14 @@ impl SettingsPanel {
                         Some(true) => (
                             crate::i18n::t_with(
                                 "Kept in {0}{get}",
-                                &[("0", &(crate::ai::KEY_STORE).to_string()), ("get", &get.to_string())],
+                                &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
                             ),
                             "Change…",
                         ),
                         _ => (crate::i18n::t_with("Not set yet{get}", &[("get", &get.to_string())]), "Set API Key…"),
                     };
                     rows.push(Self::row(
-                        &crate::i18n::t_with("{0} key for suggestions", &[("0", &(source.label()).to_string())]),
+                        &crate::i18n::t_with("{0} key for suggestions", &[("0", (source.label()))]),
                         Some(&status),
                         Self::button("suggestions-key", label, &theme).active(|s| s.opacity(0.7)).on_click(
                             cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -2065,15 +2065,13 @@ impl SettingsPanel {
         let f_key = pressed.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=20).contains(&n)));
         // (On a Mac ⌥ with a letter types too: ⌥Z an Â.)
         if crate::user_keys::types_something(&typed) {
-            self.key_note = Some((
-                ix,
-                crate::i18n::t_with("That key types: {0}", &[("0", &(crate::user_keys::ADD_TO_TYPING).to_string())]),
-            ));
+            self.key_note =
+                Some((ix, crate::i18n::t_with("That key types: {0}", &[("0", (crate::user_keys::ADD_TO_TYPING))])));
             return;
         }
         if !(m.platform || m.control || m.alt || f_key) {
             let add = if cfg!(target_os = "macos") { "add ⌘, ⌃ or ⌥" } else { "add Ctrl or Alt" };
-            self.key_note = Some((ix, crate::i18n::t_with("That key has a use: {add}", &[("add", &add.to_string())])));
+            self.key_note = Some((ix, crate::i18n::t_with("That key has a use: {add}", &[("add", add)])));
             return;
         }
         let shown = gpui::KeyBinding::new(&typed, gpui::NoAction, None);
@@ -2092,7 +2090,7 @@ impl SettingsPanel {
             match before {
                 Some(other) => crate::i18n::t_with(
                     "{shown} now, no longer {other}",
-                    &[("shown", &shown.to_string()), ("other", &other.to_string())],
+                    &[("shown", &shown.to_string()), ("other", other.as_ref())],
                 ),
                 None => crate::i18n::t_with("{shown} now", &[("shown", &shown.to_string())]),
             },

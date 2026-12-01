@@ -1450,9 +1450,7 @@ impl Palette {
             ),
             Item::ServerTyped => (
                 div().text_size(px(ui::T_MD)).text_color(accent).child("›").into_any_element(),
-                div()
-                    .child(crate::i18n::t_with("Connect to {0}", &[("0", &(self.query.trim()).to_string())]))
-                    .into_any_element(),
+                div().child(crate::i18n::t_with("Connect to {0}", &[("0", (self.query.trim()))])).into_any_element(),
                 Some(div().text_color(dim).child("with your SSH keys").into_any_element()),
             ),
             Item::RunTyped => (

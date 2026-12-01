@@ -537,10 +537,7 @@ impl Welcome {
                             .text_color(theme.muted)
                             .cursor_pointer()
                             .hover(|d| d.text_color(theme.foreground))
-                            .child(crate::i18n::t_with(
-                                "Start with my {editor} settings",
-                                &[("editor", &editor.to_string())],
-                            ))
+                            .child(crate::i18n::t_with("Start with my {editor} settings", &[("editor", editor)]))
                             .active(|s| s.opacity(0.7))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 if let Ok(written) = crate::settings::read_project(&path) {
@@ -949,10 +946,7 @@ impl Welcome {
         // What the provider picked needs: its key, or its command installed.
         let needs: Option<AnyElement> = if current.uses_api_key() {
             let found = ai::known_key(current) == Some(true);
-            let get = current
-                .key_url()
-                .map(|u| crate::i18n::t_with("Get one at {u}", &[("u", &u.to_string())]))
-                .unwrap_or_default();
+            let get = current.key_url().map(|u| crate::i18n::t_with("Get one at {u}", &[("u", u)])).unwrap_or_default();
             Some(
                 div()
                     .flex()
@@ -974,7 +968,7 @@ impl Welcome {
                     .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(if found {
                         crate::i18n::t_with(
                             "A key is already set. {get}. Kept in {0}, never in a file.",
-                            &[("get", &get.to_string()), ("0", &(crate::ai::KEY_STORE).to_string())],
+                            &[("get", &get.to_string()), ("0", (crate::ai::KEY_STORE))],
                         )
                     } else {
                         format!("{get}. Kept in {}, never in a file.", crate::ai::KEY_STORE)
@@ -997,10 +991,9 @@ impl Welcome {
         } else if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
             let program = if current == ProviderId::ClaudeCode { "claude" } else { "codex" };
             let text = match ai::find_cli(program) {
-                Some(_) => crate::i18n::t_with(
-                    "The {program} command is installed: you're set.",
-                    &[("program", &program.to_string())],
-                ),
+                Some(_) => {
+                    crate::i18n::t_with("The {program} command is installed: you're set.", &[("program", program)])
+                }
                 None => ai::install_hint(current).unwrap_or_default().to_string(),
             };
             Some(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(text).into_any_element())

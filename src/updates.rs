@@ -324,7 +324,7 @@ pub fn get(progress: impl Fn(u8)) -> Result<String, String> {
     let manifest = latest(&agent)?.ok_or("No update is published.")?;
     let version = manifest.version.clone();
     if !newer(current(), &version) {
-        return Err(crate::i18n::t_with("Null {0} is the latest version.", &[("0", &(current()).to_string())]));
+        return Err(crate::i18n::t_with("Null {0} is the latest version.", &[("0", (current()))]));
     }
     let name = how.package();
     let digest = manifest.files.get(name).ok_or("The new version has no package for this system.")?.to_lowercase();

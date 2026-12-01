@@ -429,7 +429,7 @@ impl Editor {
             let label = crate::lsp_store::LspStore::language_label(&path).unwrap_or("This language");
             let message = crate::i18n::t_with(
                 "{label} support formats whole files only: with nothing selected, it formats this one.",
-                &[("label", &label.to_string())],
+                &[("label", label)],
             );
             return self.show_notice(at, message, cx);
         }

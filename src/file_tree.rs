@@ -1421,7 +1421,7 @@ impl FileTree {
         if let Some(twice) = paths.iter().filter_map(|p| p.file_name()).find(|name| !names.insert(*name)) {
             let message = crate::i18n::t_with(
                 "Two of these are called {0}: they can't share a folder",
-                &[("0", &(twice.to_string_lossy()).to_string())],
+                &[("0", (twice.to_string_lossy()).as_ref())],
             );
             return cx.emit(FileTreeEvent::Notice(message));
         }
@@ -1542,21 +1542,21 @@ impl FileTree {
                     } else {
                         "Move the file “{1}” to the {2}?"
                     },
-                    &[("1", &entry.name.to_string()), ("2", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                    &[("1", entry.name.as_ref()), ("2", crate::i18n::t(fs_ops::TRASH).as_ref())],
                 ),
                 crate::i18n::t_with(
                     "You can restore it from the {0}.",
-                    &[("0", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                    &[("0", crate::i18n::t(fs_ops::TRASH).as_ref())],
                 ),
             ),
             several => (
                 crate::i18n::t_with(
                     "Move these {0} items to the {1}?",
-                    &[("0", &(several.len()).to_string()), ("1", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                    &[("0", &(several.len()).to_string()), ("1", crate::i18n::t(fs_ops::TRASH).as_ref())],
                 ),
                 crate::i18n::t_with(
                     "You can restore them from the {0}.",
-                    &[("0", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                    &[("0", crate::i18n::t(fs_ops::TRASH).as_ref())],
                 ),
             ),
         };
@@ -1600,10 +1600,10 @@ impl FileTree {
         // One line says it all (a second would replace the first).
         let mut notice = match moved {
             0 => String::new(),
-            1 => crate::i18n::t_with("Moved 1 item to the {0}", &[("0", &crate::i18n::t(fs_ops::TRASH).to_string())]),
+            1 => crate::i18n::t_with("Moved 1 item to the {0}", &[("0", crate::i18n::t(fs_ops::TRASH).as_ref())]),
             n => crate::i18n::t_with(
                 "Moved {n} items to the {0}",
-                &[("n", &n.to_string()), ("0", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                &[("n", &n.to_string()), ("0", crate::i18n::t(fs_ops::TRASH).as_ref())],
             ),
         };
         if !problems.is_empty() {
@@ -1634,7 +1634,7 @@ impl FileTree {
                 cx.emit(FileTreeEvent::Trashed(entry.path.clone()));
                 cx.emit(FileTreeEvent::Notice(crate::i18n::t_with(
                     "Moved {0} to the {1}.",
-                    &[("0", &entry.name.to_string()), ("1", &crate::i18n::t(fs_ops::TRASH).to_string())],
+                    &[("0", entry.name.as_ref()), ("1", crate::i18n::t(fs_ops::TRASH).as_ref())],
                 )));
                 cx.notify();
             }

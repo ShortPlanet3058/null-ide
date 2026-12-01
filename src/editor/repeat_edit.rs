@@ -167,10 +167,7 @@ impl Editor {
         };
         Some((
             self.buffer.point(repeat.at.start).0,
-            crate::i18n::t_with(
-                "{key} same change in {places}",
-                &[("key", &key.to_string()), ("places", &places.to_string())],
-            ),
+            crate::i18n::t_with("{key} same change in {places}", &[("key", key), ("places", &places.to_string())]),
         ))
     }
 
