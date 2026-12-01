@@ -1,0 +1,31 @@
+[
+  {
+    "id": "zig",
+    "name": "Zig",
+    "description": "Zig's colours, snippets and its language server (zls)",
+    "version": "0.1.0",
+    "author": "Null",
+    "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/docs/extensions/zig",
+    "download": "https://null-ide.com/extensions/zig-0.1.0.zip",
+    "sha256": "7c42ee21ed8164a1265a5905e5ae66d1647467d6db6c87a8969abf8097f39898",
+    "brings": [
+      "languages",
+      "themes",
+      "snippets",
+      "servers"
+    ]
+  },
+  {
+    "id": "encode",
+    "name": "Encode",
+    "description": "Base64 and URL encoding of the selection",
+    "version": "0.1.0",
+    "author": "Null",
+    "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/docs/extensions/encode",
+    "download": "https://null-ide.com/extensions/encode-0.1.0.zip",
+    "sha256": "ca28853fec7b08a5a70f32ae4a3d55d28e8f2fc7eac04661670a2608c761d83c",
+    "brings": [
+      "commands"
+    ]
+  }
+]
