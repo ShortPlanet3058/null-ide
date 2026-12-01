@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- Extensions: themes, languages, language servers, snippets and shortcuts made by
-  others, in Settings → Extensions (⌘K, "Extensions…"). Install from the catalog, a
-  GitHub link, a .zip's address or a folder; turn each off or remove it there. They're
-  data only: nothing of theirs runs inside Null. How to make one: docs/extensions.md.
+- Extensions: themes, languages, language servers, snippets, shortcuts and commands
+  made by others, in Settings → Extensions (⌘K, "Extensions…"). Install from the
+  catalog, a GitHub link, a .zip's address or a folder; turn each off or remove it
+  there. An extension's commands are WebAssembly, listed in ⌘K: each one is given the
+  selection or the file and gives text back, with nothing else of the computer in reach
+  (no files, no network, no programs), and is stopped if it runs too long. How to make
+  one: docs/extensions.md.
 
 - Finding what Null does:
   - Markdown, SVG and web pages say they have a preview, top right: Preview (Edit in

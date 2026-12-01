@@ -1,6 +1,5 @@
-//! Extensions: what people add to Null without it being rebuilt. For now, packs: data
-//! only, no code of theirs runs inside Null. A pack is a folder with an `extension.json`
-//! saying what it brings:
+//! Extensions: what people add to Null without it being rebuilt. An extension is a folder
+//! with an `extension.json` saying what it brings:
 //!
 //! - themes (the format of a theme of your own, `themes/<name>.json`),
 //! - snippets (VS Code's format: `<language>.json`, or `*.code-snippets`),
@@ -8,7 +7,9 @@
 //!   Null's own such languages are),
 //! - language servers (a program, the files it serves, and how to get it: downloaded and
 //!   checked against its checksum, from npm, from Go, or installed by you),
-//! - keys (as `"keys"` in settings: yours still win).
+//! - keys (as `"keys"` in settings: yours still win),
+//! - commands, as WebAssembly: given the selection or the file, they give text back, with
+//!   nothing else of the computer in reach (see `extension_code`).
 //!
 //! Installed into Null's own folder (`extensions/<id>`), from a folder, an archive or a
 //! GitHub repository; each turned off or on in Settings → Extensions.
@@ -39,8 +40,44 @@ pub struct Extension {
     /// The id servers use for a language, by file extension (`zig` → `zig`).
     pub language_ids: Vec<(String, String)>,
     pub keys: BTreeMap<String, Option<String>>,
+    /// Its commands, and the code they run (none without commands).
+    pub commands: Vec<Command>,
+    pub code: Option<crate::extension_code::Code>,
     /// What in it couldn't be used, said for people.
     pub problems: Vec<String>,
+}
+
+/// A command an extension's code runs, listed in ⌘K.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Command {
+    /// As its code knows it (`align-table`).
+    pub id: String,
+    /// As ⌘K lists it ("Align Table").
+    pub title: String,
+    #[serde(default)]
+    pub takes: Takes,
+    /// The files it's for, by extension (`md`): every file when none.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// What a command is given.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Takes {
+    /// The selection, or the whole file when nothing's selected.
+    #[default]
+    Selection,
+    /// Always the whole file.
+    File,
+}
+
+impl Command {
+    /// Whether it's for a file called `name`.
+    pub fn for_file(&self, name: &str) -> bool {
+        let extension = Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase());
+        self.files.is_empty() || extension.is_some_and(|e| self.files.iter().any(|f| f.eq_ignore_ascii_case(&e)))
+    }
 }
 
 impl Extension {
@@ -56,6 +93,7 @@ impl Extension {
             count(self.languages.len(), "language", "languages"),
             count(self.servers.len(), "language server", "language servers"),
             count(self.snippets.len(), "snippet file", "snippet files"),
+            count(self.commands.len(), "command", "commands"),
             (!self.keys.is_empty()).then(|| "shortcuts".to_string()),
         ]
         .into_iter()
@@ -89,6 +127,11 @@ struct Manifest {
     servers: Vec<ServerSpec>,
     #[serde(default)]
     keys: BTreeMap<String, Option<String>>,
+    /// Its WebAssembly module, and the commands it runs.
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    commands: Vec<Command>,
     /// Whatever else it says: told, not used.
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
@@ -264,6 +307,38 @@ pub fn read(dir: &Path) -> Result<Extension, String> {
             Err(e) => problems.push(e),
         }
     }
+    let mut code = None;
+    let mut commands = Vec::new();
+    match (&manifest.code, manifest.commands.is_empty()) {
+        (Some(_), true) => problems.push("its code has no commands listed".into()),
+        (None, false) => problems.push("its commands have no code to run (\"code\")".into()),
+        (Some(name), false) => {
+            match inside(dir, name) {
+                Some(path) if path.is_file() => {
+                    let read = crate::extension_code::Code::read(&path);
+                    match read.problem() {
+                        Some(problem) => problems.push(problem.to_string()),
+                        None => code = Some(read),
+                    }
+                }
+                Some(_) => problems.push(format!("its code {name} isn't there")),
+                None => problems.push(format!("its code {name} is outside its folder")),
+            }
+            for command in manifest.commands {
+                if command.id.is_empty() || command.title.trim().is_empty() {
+                    problems.push("a command needs an id and a title".into());
+                } else if commands.iter().any(|c: &Command| c.id == command.id) {
+                    problems.push(format!("two commands are called \"{}\"", command.id));
+                } else {
+                    commands.push(command);
+                }
+            }
+            if code.is_none() {
+                commands.clear();
+            }
+        }
+        (None, true) => {}
+    }
     Ok(Extension {
         id: manifest.id,
         name: manifest.name,
@@ -278,6 +353,8 @@ pub fn read(dir: &Path) -> Result<Extension, String> {
         servers,
         language_ids,
         keys: manifest.keys,
+        commands,
+        code,
         problems,
     })
 }
@@ -368,6 +445,12 @@ pub fn installed() -> &'static [Extension] {
     *LOADED.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Uses `extensions` as if read from Null's folder (tests).
+#[cfg(test)]
+pub fn use_for_test(extensions: Vec<Extension>) {
+    *LOADED.write().unwrap_or_else(|e| e.into_inner()) = Box::leak(extensions.into_boxed_slice());
+}
+
 /// The extensions in use.
 pub fn enabled() -> Vec<&'static Extension> {
     installed().iter().filter(|e| e.enabled).collect()
@@ -421,6 +504,38 @@ pub fn servers() -> Vec<&'static Server> {
 pub fn language_id(extension: &str) -> Option<&'static str> {
     let extension = extension.to_lowercase();
     enabled().iter().flat_map(|e| e.language_ids.iter()).find(|(x, _)| *x == extension).map(|(_, id)| id.as_str())
+}
+
+/// The commands extensions bring, with their extension, for a file called `name` (every
+/// command when `None`).
+pub fn commands(name: Option<&str>) -> Vec<(&'static Extension, &'static Command)> {
+    enabled()
+        .into_iter()
+        .flat_map(|e| e.commands.iter().map(move |c| (e, c)))
+        .filter(|(_, c)| name.is_none_or(|n| c.for_file(n)))
+        .collect()
+}
+
+/// The extension `id`, in use, and its command `command`.
+pub fn command(id: &str, command: &str) -> Option<(&'static Extension, &'static Command)> {
+    let extension = enabled().into_iter().find(|e| e.id == id)?;
+    Some((extension, extension.commands.iter().find(|c| c.id == command)?))
+}
+
+/// The command a shortcut names: "Tables: Align Table" as ⌘K lists it, its title alone,
+/// or `tables.align-table`. Its extension's id and its own.
+pub fn command_named(name: &str) -> Option<(String, String)> {
+    let plain =
+        |t: &str| t.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    let wanted = plain(name);
+    commands(None)
+        .into_iter()
+        .find(|(e, c)| {
+            [format!("{}{}", e.name, c.title), c.title.clone(), format!("{}{}", e.id, c.id)]
+                .iter()
+                .any(|n| plain(n) == wanted)
+        })
+        .map(|(e, c)| (e.id.clone(), c.id.clone()))
 }
 
 /// Shortcuts extensions bring (yours over them, in settings).
@@ -633,7 +748,7 @@ mod tests {
             "install": { "yours": "brew install zls" }
         }],
         "keys": { "cmd-k z": "toggle focus mode" },
-        "commands": []
+        "panels": []
     }"#;
 
     #[test]
@@ -655,7 +770,7 @@ mod tests {
         assert_eq!(extension.servers[0].program, "zls");
         assert_eq!(extension.language_ids, [("zig".to_string(), "zig".to_string())]);
         assert_eq!(extension.brings(), "a theme, a language, a language server, a snippet file, shortcuts");
-        assert_eq!(extension.problems, ["\"commands\" isn't something an extension can bring"]);
+        assert_eq!(extension.problems, ["\"panels\" isn't something an extension can bring"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -735,6 +850,58 @@ mod tests {
         assert_eq!(extension.brings(), "a theme, a language, a language server, a snippet file");
         let snippets = crate::snippets::parse(&std::fs::read_to_string(&extension.snippets[0]).unwrap());
         assert_eq!(snippets.len(), 2);
+    }
+
+    /// The example with code (docs/extensions/encode): its commands run, sandboxed.
+    #[test]
+    fn the_example_with_code_runs() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/extensions/encode");
+        let extension = read(&dir).unwrap();
+        assert!(extension.problems.is_empty(), "{:?}", extension.problems);
+        assert_eq!(extension.brings(), "4 commands");
+        let code = extension.code.as_ref().unwrap();
+        let run = |command: &str, text: &str| {
+            let request = crate::extension_code::Request {
+                command,
+                text,
+                selection: true,
+                file: Some("a.txt"),
+                language: "Plain Text",
+            };
+            code.run(&request).unwrap()
+        };
+        assert_eq!(run("base64-encode", "héllo").text.as_deref(), Some("aMOpbGxv"));
+        assert_eq!(run("base64-decode", "aMOpbGxv").text.as_deref(), Some("héllo"));
+        assert_eq!(run("url-encode", "a b&c").text.as_deref(), Some("a%20b%26c"));
+        assert!(run("base64-decode", "not base64!").error.is_some());
+    }
+
+    #[test]
+    fn commands_without_code_and_code_outside_are_said() {
+        let dir = std::env::temp_dir().join(format!("null-ext-code-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |manifest: &str| {
+            std::fs::write(dir.join("extension.json"), manifest).unwrap();
+            read(&dir).unwrap()
+        };
+        let base = r#""id": "x", "name": "X", "version": "1""#;
+        let e = write(&format!(r#"{{ {base}, "commands": [{{ "id": "go", "title": "Go" }}] }}"#));
+        assert!(e.commands.is_empty() && e.problems[0].contains("no code"), "{:?}", e.problems);
+        let e = write(&format!(r#"{{ {base}, "code": "../x.wasm", "commands": [{{ "id": "go", "title": "Go" }}] }}"#));
+        assert!(e.commands.is_empty() && e.problems[0].contains("outside"), "{:?}", e.problems);
+        std::fs::write(dir.join("bad.wasm"), b"\0asm nonsense").unwrap();
+        let e = write(&format!(r#"{{ {base}, "code": "bad.wasm", "commands": [{{ "id": "go", "title": "Go" }}] }}"#));
+        assert!(e.commands.is_empty() && e.problems[0].contains("isn't WebAssembly"), "{:?}", e.problems);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_command_knows_its_files() {
+        let command = Command { id: "a".into(), title: "A".into(), takes: Takes::Selection, files: vec!["md".into()] };
+        assert!(command.for_file("notes.MD"));
+        assert!(!command.for_file("main.rs"));
+        assert!(!command.for_file("Makefile"));
+        assert!(Command { files: vec![], ..command }.for_file("Makefile"));
     }
 
     #[test]

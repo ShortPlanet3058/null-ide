@@ -1,9 +1,10 @@
 # Making an extension for Null
 
-An extension adds themes, languages, language servers, snippets or shortcuts to Null
-without Null being rebuilt. For now extensions are **packs**: data only. Nothing in an
-extension runs inside Null. A language server it names runs as its own program, the same
-way Null's built-in servers do.
+An extension adds themes, languages, language servers, snippets, shortcuts or commands to
+Null without Null being rebuilt. Most of it is data. Commands are code, as WebAssembly,
+run inside Null with nothing of the computer in reach: a command is given the selection
+or the file, and gives text back. A language server an extension names runs as its own
+program, the same way Null's built-in servers do.
 
 People install extensions from **Settings → Extensions** (⌘K, then "Extensions…"). They
 can install one from the catalog, from a GitHub repository, from a `.zip` file's web
@@ -21,7 +22,8 @@ zig/
   snippets/zig.code-snippets
 ```
 
-[`docs/extensions/zig`](extensions/zig) is a complete example. To try your own while you
+[`docs/extensions/zig`](extensions/zig) is a complete example, and
+[`docs/extensions/encode`](extensions/encode) one with commands. To try your own while you
 make it, use **From a Folder…** in Settings → Extensions, and choose the folder again
 after each change.
 
@@ -39,6 +41,7 @@ You can write comments in it (`//`), as in Null's settings file.
 | `languages` | | Languages Null has no grammar for. See below. |
 | `servers` | | Language servers. See below. |
 | `keys` | | Shortcuts, written as `"keys"` in settings: `{ "cmd-k z": "toggle focus mode" }`. A person's own shortcuts override them. |
+| `code`, `commands` | | A WebAssembly file, and the commands it runs. See below. |
 
 Files must be inside the extension's folder. A path that leads outside it (`../`) isn't used.
 Settings → Extensions lists anything in the file that Null can't use, next to the
@@ -111,6 +114,74 @@ system, and only when the person clicks **Install** in Settings → Language ser
   on the PATH and shows your text until then.
 
 A server from an extension comes first for the files it serves, ahead of Null's own.
+
+### Commands
+
+```json
+"code": "encode.wasm",
+"commands": [
+  { "id": "base64-encode", "title": "Base64 Encode" },
+  { "id": "sort-imports", "title": "Sort Imports", "takes": "file", "files": ["py"] }
+]
+```
+
+Each command is listed in ⌘K as the extension's name and its title ("Encode: Base64
+Encode"), and can be given a shortcut by that name (`"cmd-k b": "Encode: Base64 Encode"`).
+
+- `takes`: `"selection"` (the default) gives the command the selection, or the whole
+  file when nothing is selected. `"file"` always gives it the whole file.
+- `files`: the file extensions it's for. It's listed for every file when there are none.
+
+What the command gives back replaces the text it was given, as one change that ⌘Z
+undoes. A file edited while the command runs is left as it is.
+
+#### What the code is given, and what it isn't
+
+The code runs in an interpreter inside Null, checked before it runs. Each time a
+command runs, its module starts afresh: nothing is kept from one run to the next. It
+may **import nothing**. It can't read or write files, reach the network, run programs or
+know anything about the computer, and a module that asks for any of that (WASI, say)
+isn't run. It's stopped after about a second's worth of work, or if it wants more than
+256 MB of memory.
+
+#### What the module exports
+
+- `memory`.
+- `null_alloc(len: i32) -> i32`: the address of room for `len` bytes. Null writes the
+  request there.
+- `null_run(at: i32, len: i32) -> i64`: runs the request (`len` bytes of JSON at `at`)
+  and returns where its answer is, as `address << 32 | length`.
+
+The request:
+
+```json
+{ "command": "base64-encode", "text": "hello", "selection": true,
+  "file": "notes.md", "language": "Markdown" }
+```
+
+`selection` says whether `text` is the selection or the whole file. `file` is the
+file's name, without its folder (`null` for a file never saved).
+
+The answer has any of these:
+
+```json
+{ "text": "aGVsbG8=", "message": "Shown by the caret", "error": "Why it couldn't" }
+```
+
+#### In Rust
+
+[`docs/extensions/encode`](extensions/encode) is a whole extension in Rust. Its
+`src/lib.rs` ends with the part every extension needs, to copy as it is. Build it with:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/encode.wasm .
+```
+
+Any language that builds a WebAssembly module without imports works the same way, for
+example Zig (`-target wasm32-freestanding`), C with clang (`--target=wasm32
+-nostdlib`), or AssemblyScript.
 
 ## Publishing
 

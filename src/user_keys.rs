@@ -112,6 +112,10 @@ pub fn bindings(
             None => Box::new(NoAction),
             Some(name) => match command_named(name, known).and_then(|full| cx.build_action(full, None).ok()) {
                 Some(action) => action,
+                // An extension's command ("Tables: Align Table").
+                None if let Some((extension, command)) = crate::extensions::command_named(name) => {
+                    Box::new(crate::editor::RunExtensionCommand { extension, command })
+                }
                 None => {
                     problems.push(format!("\"{keystrokes}\": no command called \"{name}\""));
                     continue;

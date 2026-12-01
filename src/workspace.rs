@@ -6074,6 +6074,14 @@ impl Workspace {
         }
         commands.push((App, "Everything Null Can Do…".into(), Box::new(ShowFeatures)));
         commands.push((App, "Extensions…".into(), Box::new(ShowExtensions)));
+        // Extensions' own commands, for the file open.
+        if let Some(editor) = self.active_editor().map(|e| e.read(cx)) {
+            for (extension, command) in crate::extensions::commands(Some(&editor.file_name())) {
+                let action =
+                    crate::editor::RunExtensionCommand { extension: extension.id.clone(), command: command.id.clone() };
+                commands.push((Edit, format!("{}: {}", extension.name, command.title), Box::new(action)));
+            }
+        }
         if !self.tabs.is_empty() {
             commands.push((View, "Tab Menu…".into(), Box::new(ShowTabMenu)));
         }

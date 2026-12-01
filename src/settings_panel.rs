@@ -1273,7 +1273,7 @@ impl SettingsPanel {
                 .pt(px(6.))
                 .text_size(px(ui::T_SM))
                 .text_color(theme.muted)
-                .child("Themes, languages, language servers, snippets and shortcuts made by others. They bring data only: nothing of theirs runs inside Null.")
+                .child("Themes, languages, language servers, snippets, shortcuts and commands made by others. A command is given only the text it works on: no files, no network, no programs.")
                 .into_any_element(),
         ];
         if let Some(busy) = &self.extension_busy {
