@@ -22,9 +22,9 @@ use crate::welcome::{Welcome, WelcomeEvent};
 use gpui::AnimationExt as _;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window, WindowControlArea, actions, div, prelude::*, relative, svg,
-    uniform_list,
+    MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, PromptLevel, ScrollStrategy,
+    SharedString, Subscription, Task, UniformListScrollHandle, Window, WindowControlArea, actions, div, prelude::*,
+    relative, svg, uniform_list,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -179,6 +179,10 @@ actions!(
         /// The Tests panel's Run All and Run Failed, from the keys.
         RunAllTests,
         RunFailedTests,
+        TestsDown,
+        TestsUp,
+        TestsOpen,
+        TestsRun,
         /// A merge (rebase, …) under way: the banner's Stop and Commit (Continue).
         StopJoining,
         FinishJoining,
@@ -310,6 +314,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", EvaluateInDebugger, Some("DebugConsole")),
         KeyBinding::new("escape", LeaveSearch, Some("ProjectSearch")),
         KeyBinding::new("enter", ConfirmTerminalName, Some("TerminalName")),
+        // The Tests list, while it has the keys itself: arrows through it, Return to the
+        // file or test, Space to run it (Tab still goes through its rows and ▶ buttons).
+        KeyBinding::new("down", TestsDown, Some("TestsList")),
+        KeyBinding::new("up", TestsUp, Some("TestsList")),
+        KeyBinding::new("enter", TestsOpen, Some("TestsList")),
+        KeyBinding::new("space", TestsRun, Some("TestsList")),
         KeyBinding::new("escape", CancelTerminalName, Some("TerminalName")),
         KeyBinding::new("f8", NextProblem, ctx),
         KeyBinding::new("shift-f8", PreviousProblem, ctx),
@@ -960,6 +970,8 @@ pub struct Workspace {
     /// The tests run from the list, and the command running them.
     tests_running: Option<(String, Vec<(PathBuf, String)>)>,
     tests_scroll: UniformListScrollHandle,
+    /// The Tests list's row the arrows are on.
+    tests_cursor: usize,
     /// The outline last read: whose (an editor), at which revision of its text.
     outline: Option<(gpui::EntityId, u64, std::rc::Rc<Vec<crate::outline::Item>>)>,
     /// When the outline was last worked out, and the redraw asked for once typing pauses
@@ -1350,6 +1362,7 @@ impl Workspace {
             results_waiting: Vec::new(),
             tests_running: None,
             tests_scroll: UniformListScrollHandle::new(),
+            tests_cursor: 0,
             outline: None,
             outline_at: Instant::now(),
             outline_later: None,
@@ -8242,7 +8255,61 @@ impl Workspace {
         }
     }
 
-    fn render_tests(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Tests list's rows: each file, then each of its tests.
+    fn test_rows(&self) -> Vec<(usize, Option<usize>)> {
+        self.tests
+            .iter()
+            .flat_map(|files| files.iter())
+            .enumerate()
+            .flat_map(|(f, file)| std::iter::once((f, None)).chain((0..file.tests.len()).map(move |t| (f, Some(t)))))
+            .collect()
+    }
+
+    fn tests_down(&mut self, _: &TestsDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_tests_cursor(1, cx);
+    }
+
+    fn tests_up(&mut self, _: &TestsUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_tests_cursor(-1, cx);
+    }
+
+    fn move_tests_cursor(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.test_rows().len();
+        if count == 0 {
+            return;
+        }
+        self.tests_cursor = self.tests_cursor.min(count - 1).saturating_add_signed(by).min(count - 1);
+        self.tests_scroll.scroll_to_item(self.tests_cursor, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// Return on a row: the file opened, or the test gone to.
+    fn tests_open(&mut self, _: &TestsOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&(f, t)) = self.test_rows().get(self.tests_cursor) else { return };
+        let Some(file) = self.tests.as_ref().and_then(|files| files.get(f)).cloned() else { return };
+        match t.and_then(|t| file.tests.get(t)) {
+            None => self.open_file(file.path.clone(), window, cx),
+            Some(test) => {
+                let at = lsp_types::Position::new(test.line as u32, 0);
+                self.go_to(file.path.clone(), lsp_types::Range::new(at, at), window, cx)
+            }
+        }
+    }
+
+    /// Space on a row: the file's tests run, or the test.
+    fn tests_run(&mut self, _: &TestsRun, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&(f, t)) = self.test_rows().get(self.tests_cursor) else { return };
+        let Some(file) = self.tests.as_ref().and_then(|files| files.get(f)).cloned() else { return };
+        let (command, which) = match t.and_then(|t| file.tests.get(t)) {
+            None => (file.command.clone(), file.tests.iter().map(|t| (file.path.clone(), t.id.clone())).collect()),
+            Some(test) => (Some(test.command.clone()), vec![(file.path.clone(), test.id.clone())]),
+        };
+        if let Some(command) = command {
+            self.run_tests(command, which, window, cx);
+        }
+    }
+
+    fn render_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let quiet = |text: &'static str| ui::empty_state(text, &theme).into_any_element();
         let Some(files) = self.tests.clone() else { return quiet("Looking for tests…") };
@@ -8298,12 +8365,11 @@ impl Workspace {
                     }),
                 ))
             });
-        // A row for each file, then one for each of its tests.
-        let rows: Vec<(usize, Option<usize>)> = files
-            .iter()
-            .enumerate()
-            .flat_map(|(f, file)| std::iter::once((f, None)).chain((0..file.tests.len()).map(move |t| (f, Some(t)))))
-            .collect();
+        // A row for each file, then one for each of its tests; the arrows' row lit while
+        // the list itself has the keys.
+        let rows = self.test_rows();
+        let keys_here = self.tests_focus.is_focused(window);
+        let cursor = keys_here.then_some(self.tests_cursor.min(rows.len().saturating_sub(1)));
         let roots = self.roots.clone();
         let status = self.test_status.clone();
         let list = uniform_list(
@@ -8434,6 +8500,7 @@ impl Workspace {
                                     )
                             }
                         };
+                        let line = line.when(cursor == Some(ix), |d| d.bg(theme.accent_soft));
                         div().w_full().px(px(6.)).child(line).into_any_element()
                     })
                     .collect()
@@ -8445,6 +8512,11 @@ impl Workspace {
         .pt(px(2.));
         ui::controls(div())
             .track_focus(&self.tests_focus)
+            .when(keys_here, |d| d.key_context("TestsList"))
+            .on_action(cx.listener(Self::tests_down))
+            .on_action(cx.listener(Self::tests_up))
+            .on_action(cx.listener(Self::tests_open))
+            .on_action(cx.listener(Self::tests_run))
             .size_full()
             .flex()
             .flex_col()
@@ -13051,7 +13123,7 @@ impl Render for Workspace {
         } else if self.sidebar_git && sidebar_width > 0.5 {
             div().flex_1().min_h_0().child(self.git_view.clone())
         } else if self.sidebar_tests && sidebar_width > 0.5 {
-            div().flex_1().min_h_0().child(self.render_tests(cx))
+            div().flex_1().min_h_0().child(self.render_tests(window, cx))
         } else {
             // The files, a field above them to search in them (it becomes the search).
             if sidebar_width > 0.5 {
@@ -17953,6 +18025,38 @@ esac
         // One you named "qa 2" keeps it; another "qa" takes the next number free.
         let labels = Workspace::distinct_labels(vec!["qa".into(), "qa".into(), "qa 2".into()]);
         assert_eq!(labels, ["qa", "qa 3", "qa 2"]);
+    }
+
+    /// The Tests list by keys: arrows through its rows, Return to the test.
+    #[gpui::test]
+    fn the_tests_list_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("tests-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        let code = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {}\n    #[test]\n    fn takes() {}\n}\n";
+        std::fs::write(dir.join("src/cart.rs"), code).unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| w.show_tests(&ShowTests, window, cx));
+        cx.run_until_parked();
+        // The file's row, then adds, then takes; up past the top stays there.
+        cx.simulate_keystrokes("up down down down down");
+        assert_eq!(workspace.read_with(cx, |w, _| w.tests_cursor), 2);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (name, line) = workspace.read_with(cx, |w, cx| {
+            let editor = w.active_editor().unwrap().read(cx);
+            (editor.file_name(), editor.caret_point().0)
+        });
+        assert_eq!((name.as_str(), line), ("cart.rs", 5));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The Tests view finds the project's tests; a run's output says how each did, those
