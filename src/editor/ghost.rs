@@ -501,6 +501,7 @@ impl Editor {
             effort: provider.efforts().iter().copied().find(|e| *e != ai::Effort::Auto),
             temperature: None,
             root: None,
+            thread: None,
         };
         let block = before.trim().is_empty() || before.trim_end().ends_with([':', '{', '(', '[']);
         SuggestionRequest {
@@ -564,6 +565,7 @@ impl Editor {
                         answer.push_str(&chunk);
                         false
                     }
+                    AiEvent::Step(_) | AiEvent::Ran(_) | AiEvent::Wanted(_) => false,
                     AiEvent::Done => true,
                     AiEvent::Failed(message) => {
                         if request.use_fill {

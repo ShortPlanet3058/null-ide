@@ -147,6 +147,9 @@ pub struct SettingsPanel {
     /// The models installed in Ollama (asked when it's the provider or where suggestions
     /// come from): offered first under the model fields.
     ollama_models: Vec<String>,
+    /// An agent's models (ACP's), as it says them: None while it's asked.
+    agent_models: Option<Result<Vec<(String, String)>, String>>,
+    _agent_task: Option<gpui::Task<()>>,
     _ollama_task: Option<gpui::Task<()>>,
     /// Waiting for new keys for shortcut `ix` (Keyboard): the next keystroke, caught before
     /// anything else sees it, becomes its shortcut.
@@ -237,6 +240,8 @@ impl SettingsPanel {
             suggestions_for: ProviderId::Off,
             suggestions_key: None,
             ollama_models: Vec::new(),
+            agent_models: None,
+            _agent_task: None,
             _ollama_task: None,
             _subscriptions: subscriptions,
         };
@@ -258,6 +263,24 @@ impl SettingsPanel {
                 })
                 .ok();
             }));
+        }
+        // An agent's models: asked of it (it starts for a moment, in an empty folder).
+        if ai.provider.is_acp() {
+            let (id, settings) = (ai.provider, ai.clone());
+            self.agent_models = crate::ai::agent_models(id, &settings).map(Ok);
+            if self.agent_models.is_none() {
+                self._agent_task = Some(cx.spawn(async move |this, cx| {
+                    let models = cx
+                        .background_executor()
+                        .spawn(async move { crate::ai::load_agent_models(id, &settings) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        this.agent_models = Some(models);
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
         }
         let provider = ai.provider;
         self.fields_for = provider;
@@ -1380,7 +1403,50 @@ impl SettingsPanel {
             ));
         }
         let model = s.ai.model(current);
-        // (An ACP agent's model is chosen in the agent.)
+        // An agent's models, as it names them; its own default first.
+        if current.is_acp() {
+            let detail = match &self.agent_models {
+                None => "Asking it which it has…".to_string(),
+                Some(Err(why)) => why.clone(),
+                Some(Ok(_)) => "For answers and tasks; edits in the code too".to_string(),
+            };
+            let mut chips = vec![(String::new(), "Its default".to_string())];
+            if let Some(Ok(models)) = &self.agent_models {
+                chips.extend(models.iter().cloned());
+            }
+            let chosen = model.clone().unwrap_or_default();
+            let input = self.model.clone();
+            rows.push(Self::stacked_row(
+                "Model",
+                Some(&detail),
+                div().flex().flex_wrap().gap(px(6.)).children(chips.into_iter().enumerate().map(|(i, (id, name))| {
+                    let active = chosen == id;
+                    let input = input.clone();
+                    div()
+                        .id(("agent-model", i))
+                        .flex()
+                        .items_center()
+                        .h(px(ui::CONTROL))
+                        .px(px(10.))
+                        .rounded(px(ui::R_CONTROL))
+                        .border_1()
+                        .text_size(px(ui::T_SM))
+                        .cursor_pointer()
+                        .when(active, |d| {
+                            d.border_color(theme.caret).bg(theme.accent_soft).text_color(theme.foreground)
+                        })
+                        .when(!active, |d| {
+                            d.border_color(theme.line_strong)
+                                .text_color(theme.muted)
+                                .hover(|d| d.text_color(theme.foreground).bg(ui::hover_on_raised(&theme)))
+                        })
+                        .child(name)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(move |_, _, cx| input.update(cx, |input, cx| input.set_text(&id, cx)))
+                })),
+                &theme,
+            ));
+        }
         if !current.is_acp() {
             rows.push(Self::stacked_row(
                 "Model",

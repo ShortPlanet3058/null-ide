@@ -1,6 +1,7 @@
 //! AI tasks with the API providers: a small loop where the model works through a few
 //! tools Null runs for it, inside the project and nowhere else. List files, read one,
-//! search, edit (replace an exact piece of text) or write one. No shell. Every change is
+//! search, edit (replace an exact piece of text) or write one, and run a command: that one
+//! only once the person says yes, each time (there's no sandbox here). Every change is
 //! still reviewed afterwards, like Claude Code's or Codex's.
 
 use crate::ai::{AiSettings, Effort, ProviderId, TaskEvent};
@@ -14,9 +15,10 @@ const MAX_STEPS: usize = 40;
 const MAX_RESULT: usize = 60_000;
 
 const SYSTEM: &str = "You are working on the person's project from inside their code editor, Null, \
-    through tools: list_files, read_file, search, edit_file and write_file. Paths are relative to \
-    the project's root. Read before you change; prefer edit_file for changes inside a file and \
-    write_file for new files. Keep changes focused on the task. Every change will be reviewed in \
+    through tools: list_files, read_file, search, edit_file, write_file and run_command. Paths are \
+    relative to the project's root. Read before you change; prefer edit_file for changes inside a \
+    file and write_file for new files. run_command is for building and testing (the person is asked \
+    each time): never to read or change files. Keep changes focused on the task. Every change will be reviewed in \
     the editor before it's kept, so don't ask for confirmation. When done, answer without calling \
     a tool, in one or two sentences saying what you changed.";
 
@@ -52,6 +54,11 @@ fn tools() -> Vec<(&'static str, &'static str, Value)> {
             "write_file",
             "Write a whole file (creating it, and its folders, when missing).",
             json!({ "type": "object", "properties": { "path": path, "content": { "type": "string" } }, "required": ["path", "content"] }),
+        ),
+        (
+            "run_command",
+            "Run a shell command in the project's root, once the person allows it; returns what it printed. For builds and tests.",
+            json!({ "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] }),
         ),
     ]
 }
@@ -105,8 +112,96 @@ fn cut(mut text: String) -> String {
     text
 }
 
+/// How long a command may run before it's stopped.
+const COMMAND_TIME: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Asks whether `command` may run (in the bubble), waits for the answer, runs it in
+/// `root` if so: what it printed, or why not.
+fn run_command(
+    root: &Path,
+    command: &str,
+    stop: &AtomicBool,
+    on_event: &mut dyn FnMut(TaskEvent),
+) -> Result<String, String> {
+    if command.trim().is_empty() {
+        return Err("No command given.".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let tx = std::sync::Mutex::new(tx);
+    on_event(TaskEvent::Asks(crate::ai::Asking {
+        title: "Run a command".into(),
+        detail: crate::acp::Detail { command: Some(command.to_string()), diffs: Vec::new() },
+        options: crate::ai::yes_or_no(),
+        answer: std::sync::Arc::new(move |option| {
+            tx.lock().unwrap_or_else(|e| e.into_inner()).send(option).ok();
+        }),
+    }));
+    let answer = loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".into());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(answer) => break answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break None,
+        }
+    };
+    if answer.as_deref() != Some("allow") {
+        return Ok("The person chose not to run it. Carry on without it, or say what you'd need it for.".into());
+    }
+    on_event(TaskEvent::Ran(command.to_string()));
+    let mut shell = if cfg!(windows) {
+        let mut c = crate::tools::command("cmd");
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = crate::tools::command("sh");
+        c.args(["-c", command]);
+        c
+    };
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut shell, 0);
+    // (What it prints, into a file: a pipe left unread would stall a chatty command.)
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let out = std::env::temp_dir().join(format!("null-command-{}-{stamp}.txt", std::process::id()));
+    let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+    let mut child = shell
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(file.try_clone().map_err(|e| e.to_string())?)
+        .stderr(file)
+        .spawn()
+        .map_err(|e| format!("Couldn't run it: {e}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break Some(status);
+        }
+        if stop.load(Ordering::Relaxed) || started.elapsed() > COMMAND_TIME {
+            crate::tools::kill_tree(&mut child);
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let printed = String::from_utf8_lossy(&std::fs::read(&out).unwrap_or_default()).into_owned();
+    std::fs::remove_file(&out).ok();
+    let printed = if printed.trim().is_empty() { "(It printed nothing.)".to_string() } else { printed };
+    Ok(match status {
+        Some(status) if status.success() => printed,
+        Some(status) => format!("{printed}\n(It failed: {status}.)"),
+        None if stop.load(Ordering::Relaxed) => return Err("Stopped.".into()),
+        None => format!("{printed}\n(Stopped after {} seconds.)", COMMAND_TIME.as_secs()),
+    })
+}
+
 /// Runs one tool call; the text goes back to the model (errors too, so it can adjust).
-pub fn run_tool(root: &Path, name: &str, input: &Value, on_event: &mut dyn FnMut(TaskEvent)) -> String {
+pub fn run_tool(
+    root: &Path,
+    name: &str,
+    input: &Value,
+    stop: &AtomicBool,
+    on_event: &mut dyn FnMut(TaskEvent),
+) -> String {
     let arg = |key: &str| input[key].as_str().unwrap_or_default().to_string();
     let target = |key: &str| inside(root, &arg(key)).ok_or_else(|| "That path is outside the project.".to_string());
     let result: Result<String, String> = (|| match name {
@@ -180,6 +275,7 @@ pub fn run_tool(root: &Path, name: &str, input: &Value, on_event: &mut dyn FnMut
             crate::fs_ops::write_file(&path, arg("content").as_bytes()).map_err(|e| e.to_string())?;
             Ok("Done.".into())
         }
+        "run_command" => run_command(root, &arg("command"), stop, on_event),
         other => Err(format!("There's no tool called {other}.")),
     })();
     // Text hidden in characters that show nothing (instructions slipped into a file): left
@@ -305,7 +401,7 @@ fn openai_loop(
                 Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
                 other => other.clone(),
             };
-            let result = run_tool(root, name, &input, on_event);
+            let result = run_tool(root, name, &input, stop, on_event);
             messages.push(json!({ "role": "tool", "tool_call_id": call["id"], "content": result }));
         }
     }
@@ -417,7 +513,7 @@ fn claude_loop(
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }
-            let result = run_tool(root, call["name"].as_str().unwrap_or_default(), &call["input"], on_event);
+            let result = run_tool(root, call["name"].as_str().unwrap_or_default(), &call["input"], stop, on_event);
             results.push(json!({ "type": "tool_result", "tool_use_id": call["id"], "content": result }));
         }
         messages.push(json!({ "role": "assistant", "content": content }));
@@ -540,6 +636,38 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// A command runs only once the person says yes, in the project, its output back.
+    #[test]
+    fn a_command_runs_once_allowed() {
+        let root = crate::tools::test_dir("agent-command");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("here.txt"), "").unwrap();
+        let stop = AtomicBool::new(false);
+        let command = if cfg!(windows) { "dir /b" } else { "ls" };
+        let run = |answer: Option<&str>| {
+            let mut asked = None;
+            let mut ran = Vec::new();
+            let answer = answer.map(str::to_string);
+            let out = run_tool(&root, "run_command", &json!({ "command": command }), &stop, &mut |e| match e {
+                TaskEvent::Asks(asking) => {
+                    asked = asking.detail.command.clone();
+                    (asking.answer)(answer.clone());
+                }
+                TaskEvent::Ran(c) => ran.push(c),
+                TaskEvent::Step(_) => {}
+            });
+            (out, asked, ran)
+        };
+        let (out, asked, ran) = run(Some("allow"));
+        assert_eq!(asked.as_deref(), Some(command));
+        assert_eq!(ran, [command]);
+        assert!(out.contains("here.txt"), "{out}");
+        let (out, _, ran) = run(Some("deny"));
+        assert!(ran.is_empty() && out.contains("chose not to run it"), "{out}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn the_loop_runs_tools_until_the_model_answers() {
         let root = crate::tools::test_dir("agent-loop");
@@ -560,7 +688,7 @@ mod tests {
         assert_eq!(summary, "Renamed total to sum.");
         assert_eq!(std::fs::read_to_string(root.join("a.rs")).unwrap(), "fn sum() {}\n");
         let bodies = server.join().unwrap();
-        assert_eq!(bodies[0]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(bodies[0]["tools"].as_array().unwrap().len(), 6);
         // The second request carries the tool's result back.
         let last = bodies[1]["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(
@@ -585,7 +713,8 @@ mod tests {
                 seen.push(file.to_string())
             }
         };
-        let run = |name: &str, input: Value, on: &mut dyn FnMut(TaskEvent)| run_tool(&root, name, &input, on);
+        let stop = AtomicBool::new(false);
+        let run = |name: &str, input: Value, on: &mut dyn FnMut(TaskEvent)| run_tool(&root, name, &input, &stop, on);
         assert_eq!(run("list_files", json!({}), &mut on_event), "src/a.rs");
         assert!(run("search", json!({ "pattern": "fn t" }), &mut on_event).starts_with("src/a.rs:1:"));
         assert_eq!(

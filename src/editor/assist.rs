@@ -347,13 +347,17 @@ impl Editor {
     fn next_model(&mut self, cx: &mut Context<Self>) {
         let ai = cx.global::<Settings>().ai.clone();
         let id = ai.active();
-        let models: Vec<&str> = id.recommended().iter().map(|r| r.model).collect();
+        // (An agent's: those it said it has.)
+        let models: Vec<String> = match crate::ai::agent_models(id, &ai) {
+            Some(models) => models.into_iter().map(|(m, _)| m).collect(),
+            None => id.recommended().iter().map(|r| r.model.to_string()).collect(),
+        };
         if models.is_empty() {
             return;
         }
         let now = ai.model(id).unwrap_or_default();
         let at = models.iter().position(|m| *m == now).map_or(0, |i| (i + 1) % models.len());
-        let next = models[at].to_string();
+        let next = models[at].clone();
         crate::settings::update(cx, |s| s.ai.providers.entry(id.key().into()).or_default().model = Some(next));
         cx.notify();
     }
@@ -429,6 +433,7 @@ impl Editor {
                         })
                         .ok();
                     }
+                    AiEvent::Step(_) | AiEvent::Ran(_) | AiEvent::Wanted(_) => {}
                     AiEvent::Done => {
                         let text = std::mem::take(&mut text);
                         let instruction = instruction.clone();
@@ -506,7 +511,7 @@ impl Editor {
         // (A file without a last line break, code added at its end: one first.)
         if lines.is_empty() && lines.start == self.buffer.len_lines() {
             let end = self.buffer.len_chars();
-            if end > 0 && self.buffer.slice(end - 1..end).to_string() != "\n" {
+            if end > 0 && self.buffer.slice(end - 1..end) != "\n" {
                 text.insert(0, '\n');
             }
         }
@@ -664,6 +669,7 @@ impl Editor {
                                 note.answer.push_str(&text);
                                 false
                             }
+                            AiEvent::Step(_) | AiEvent::Ran(_) | AiEvent::Wanted(_) => false,
                             AiEvent::Done => true,
                             AiEvent::Failed(message) => {
                                 note.failed = Some(message);
@@ -1051,7 +1057,7 @@ impl Editor {
                     let model_label = if model.is_empty() {
                         ai.active().label().to_string()
                     } else {
-                        format!("{} · {}", ai.active().label(), model.rsplit('/').next().unwrap_or(&model))
+                        format!("{} · {}", ai.active().label(), crate::ai::model_name(ai.active(), &ai, &model))
                     };
                     let switch_keys = crate::palette::shortcut(&SwitchAskChange, cx).unwrap_or_else(|| "⇧⇥".into());
                     // Everything sized from the code's line (the rows it takes are lines): the

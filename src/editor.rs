@@ -457,6 +457,8 @@ pub enum EditorEvent {
         position: lsp_types::Position,
         new_name: String,
     },
+    /// A change of a review was kept or undone (others may be left).
+    ReviewMoved,
     /// Every change of a review was kept or undone.
     Reviewed,
     /// A thread's Reply clicked (a pull request's review comments): its id.
@@ -895,9 +897,7 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
 
 /// Whether `path` is a Jupyter notebook's, by its name.
 /// How many changes (runs of lines) there are from `before` to `after`.
-pub fn changes_between(before: &str, after: &str) -> usize {
-    review::hunks(before, after).len()
-}
+pub use review::{hunks, kept, undone};
 
 /// A web page, which the browser shows (Preview in Browser).
 pub fn is_web_page(path: &Path) -> bool {

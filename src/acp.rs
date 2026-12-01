@@ -22,20 +22,41 @@ pub enum AcpEvent {
     Text(String),
     /// Some of its thinking (shown quieter).
     Thought(String),
-    /// A step begun (reading, editing, running…): its id, what it says it does, its kind.
-    Step { id: String, title: String, kind: String },
+    /// A step begun (reading, editing, running…): its id, what it says it does, its kind,
+    /// and the command line when it runs one.
+    Step { id: String, title: String, kind: String, command: Option<String> },
     /// A step's state changed: "in_progress", "completed", "failed" (and a new title).
     StepState { id: String, status: String, title: Option<String> },
     /// Its plan, each entry and its state ("pending", "in_progress", "completed").
     Plan(Vec<(String, String)>),
-    /// May it do this? `request` answers it (see [`Session::answer_permission`]).
-    Permission { request: Value, title: String, options: Vec<PermissionOption> },
+    /// May it do this? `request` answers it (see [`Session::answer_permission`]). What it
+    /// would run, or the change it would make, when it says.
+    Permission { request: Value, title: String, options: Vec<PermissionOption>, detail: Detail },
     /// A file it wrote (in the project).
     Wrote(PathBuf),
     /// The prompt's turn ended: why ("end_turn", "cancelled", "max_tokens"…).
     Done(String),
     /// Something went wrong, said for people.
     Failed(String),
+}
+
+/// What a step or a question is about, beyond its title.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detail {
+    /// A command line it runs.
+    pub command: Option<String>,
+    /// Changes to files: the path, the text there before (empty: a new file), after.
+    pub diffs: Vec<(PathBuf, String, String)>,
+}
+
+/// One of the agent's settings (its model, how much it thinks, how freely it acts): what
+/// it's set to and what it can be.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConfigOption {
+    pub id: String,
+    pub current: String,
+    /// Each value and its name.
+    pub values: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,18 +67,25 @@ pub struct PermissionOption {
     pub kind: String,
 }
 
+/// Where the answer to a request goes.
+type Answer = std::sync::mpsc::Sender<Result<Value, String>>;
+
 /// A running agent and its one session in `root`.
 pub struct Session {
     child: Mutex<Child>,
     stdin: Arc<Mutex<ChildStdin>>,
     next_id: Mutex<u64>,
     /// Requests sent, waiting for their answer.
-    pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>>,
+    pending: Arc<Mutex<HashMap<u64, Answer>>>,
     session_id: Mutex<Option<String>>,
     pub root: PathBuf,
     /// Who hears what the agent says now (each question or task its own).
     listener: Mutex<Option<futures::channel::mpsc::UnboundedSender<AcpEvent>>>,
     pub label: &'static str,
+    /// Its settings, as the last session opened said them.
+    options: Mutex<Vec<ConfigOption>>,
+    /// The conversation the session holds (see [`Session::thread`]); None while unused.
+    thread: Mutex<Option<u64>>,
 }
 
 /// The program and arguments that start an agent's ACP side.
@@ -82,7 +110,7 @@ impl Agent {
 }
 
 impl Session {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     /// Starts `agent` in `root`, says hello, opens a session. Blocking (seconds at most,
     /// unless the agent hangs): run it off the window's thread. `events` hears what it says.
     pub fn start(
@@ -120,6 +148,8 @@ impl Session {
             root: root.to_path_buf(),
             listener: Mutex::new(None),
             label: agent.label,
+            options: Mutex::default(),
+            thread: Mutex::default(),
         });
         let reader = session.clone();
         std::thread::Builder::new()
@@ -154,7 +184,64 @@ impl Session {
         })?;
         let id = made["sessionId"].as_str().ok_or("The agent opened no session")?.to_string();
         *self.session_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        *self.options.lock().unwrap_or_else(|e| e.into_inner()) = config_options(&made);
+        *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
+    }
+
+    /// The agent's settings (model, thinking, mode), as its session says them.
+    pub fn options(&self) -> Vec<ConfigOption> {
+        self.options.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Sets one of them ("model", "thought_level", "mode") for this session, if the agent
+    /// has it and it isn't so already. Older agents' `session/set_model` and
+    /// `session/set_mode` when the general way is refused.
+    pub fn set_option(&self, option: &str, value: &str) -> Result<(), String> {
+        let id = self.id().ok_or("No session")?;
+        let known = self.options();
+        let Some(had) = known.iter().find(|o| o.id == option) else { return Ok(()) };
+        if had.current == value {
+            return Ok(());
+        }
+        if !had.values.iter().any(|(v, _)| v == value) {
+            return Err(format!("{} has no {option} “{value}”.", self.label));
+        }
+        let set = self
+            .request("session/set_config_option", json!({ "sessionId": id, "configId": option, "value": value }))
+            .or_else(|e| match option {
+                "model" => self.request("session/set_model", json!({ "sessionId": id, "modelId": value })),
+                "mode" => self.request("session/set_mode", json!({ "sessionId": id, "modeId": value })),
+                _ => Err(e),
+            })?;
+        let mut options = self.options.lock().unwrap_or_else(|e| e.into_inner());
+        // (The answer may carry them all again; else the one set.)
+        let told = config_options(&set);
+        if !told.is_empty() {
+            *options = told;
+        } else if let Some(o) = options.iter_mut().find(|o| o.id == option) {
+            o.current = value.to_string();
+        }
+        Ok(())
+    }
+
+    /// Which conversation the session holds: a question carrying on the same one is asked
+    /// in it (the agent remembers the rest), another starts a new session. A session opened
+    /// and not used yet takes whichever comes. True when `thread` can carry on here.
+    pub fn take_for(&self, thread: u64) -> bool {
+        let mut held = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        match *held {
+            Some(t) => t == thread,
+            None => {
+                *held = Some(thread);
+                true
+            }
+        }
+    }
+
+    /// Whether a session is open and nothing was asked in it yet.
+    pub fn unused(&self) -> bool {
+        self.id().is_some() && self.thread.lock().unwrap_or_else(|e| e.into_inner()).is_none()
     }
 
     /// Whether the agent's program still runs.
@@ -203,6 +290,7 @@ impl Session {
     }
 
     fn send(&self, message: &Value) {
+        trace("→", &message.to_string());
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(stdin, "{message}");
         let _ = stdin.flush();
@@ -212,6 +300,7 @@ impl Session {
     fn read(self: Arc<Self>, out: impl BufRead) {
         for line in out.lines() {
             let Ok(line) = line else { break };
+            trace("←", &line);
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
             let method = message["method"].as_str();
             match (method, message.get("id")) {
@@ -259,7 +348,8 @@ impl Session {
                         kind: o["kind"].as_str().unwrap_or_default().to_string(),
                     })
                     .collect();
-                vec![AcpEvent::Permission { request: id.clone(), title, options }]
+                let detail = detail_of(&params["toolCall"]);
+                vec![AcpEvent::Permission { request: id.clone(), title, options, detail }]
             }
             "fs/read_text_file" => {
                 let Some(id) = id else { return Vec::new() };
@@ -353,6 +443,88 @@ impl Drop for Session {
     }
 }
 
+/// With `NULL_ACP_LOG=<file>`: every line to and from agents, written down there (to see
+/// what an agent says and asks; nothing of it is kept otherwise).
+fn trace(way: &str, line: &str) {
+    if let Some(path) = std::env::var_os("NULL_ACP_LOG")
+        && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(file, "{way} {line}");
+    }
+}
+
+/// A `session/new` (or a setting's) answer's settings: `configOptions`, else the older
+/// `models` and `modes`.
+fn config_options(made: &Value) -> Vec<ConfigOption> {
+    let values = |list: &Value, id: &str, name: &str| -> Vec<(String, String)> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                let value = v[id].as_str()?.to_string();
+                let name = v[name].as_str().map_or_else(|| value.clone(), str::to_string);
+                Some((value, name))
+            })
+            .collect()
+    };
+    let mut out: Vec<ConfigOption> = made["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            Some(ConfigOption {
+                id: o["id"].as_str()?.to_string(),
+                current: o["currentValue"].as_str().unwrap_or_default().to_string(),
+                values: values(&o["options"], "value", "name"),
+            })
+        })
+        .collect();
+    if !out.iter().any(|o| o.id == "model") && made["models"].is_object() {
+        out.push(ConfigOption {
+            id: "model".into(),
+            current: made["models"]["currentModelId"].as_str().unwrap_or_default().to_string(),
+            values: values(&made["models"]["availableModels"], "modelId", "name"),
+        });
+    }
+    if !out.iter().any(|o| o.id == "mode") && made["modes"].is_object() {
+        out.push(ConfigOption {
+            id: "mode".into(),
+            current: made["modes"]["currentModeId"].as_str().unwrap_or_default().to_string(),
+            values: values(&made["modes"]["availableModes"], "id", "name"),
+        });
+    }
+    out
+}
+
+/// A tool call's command line (when it runs one) and the changes it makes (when it says).
+fn detail_of(call: &Value) -> Detail {
+    let input = &call["rawInput"];
+    let command = ["CommandLine", "command", "commandLine", "cmd"]
+        .iter()
+        .find_map(|k| match &input[k] {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(parts) => Some(parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+            _ => None,
+        })
+        .or_else(|| (call["kind"] == "execute").then(|| call["title"].as_str().map(str::to_string)).flatten())
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    let diffs = call["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["type"] == "diff")
+        .filter_map(|c| {
+            Some((
+                PathBuf::from(c["path"].as_str()?),
+                c["oldText"].as_str().unwrap_or_default().to_string(),
+                c["newText"].as_str().unwrap_or_default().to_string(),
+            ))
+        })
+        .collect();
+    Detail { command, diffs }
+}
+
 /// A file's text from `line` (1-based), `limit` lines of it.
 fn lines_of(text: &str, line: Option<u64>, limit: Option<u64>) -> String {
     if line.is_none() && limit.is_none() {
@@ -373,6 +545,7 @@ fn updates(update: &Value) -> Vec<AcpEvent> {
             id: update["toolCallId"].as_str().unwrap_or_default().to_string(),
             title: update["title"].as_str().unwrap_or("A step").to_string(),
             kind: update["kind"].as_str().unwrap_or("other").to_string(),
+            command: detail_of(update).command,
         }],
         Some("tool_call_update") => vec![AcpEvent::StepState {
             id: update["toolCallId"].as_str().unwrap_or_default().to_string(),
@@ -407,10 +580,41 @@ mod tests {
         let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read main.rs", "kind": "read" });
         assert_eq!(
             updates(&call),
-            [AcpEvent::Step { id: "t1".into(), title: "Read main.rs".into(), kind: "read".into() }]
+            [AcpEvent::Step { id: "t1".into(), title: "Read main.rs".into(), kind: "read".into(), command: None }]
         );
+        let run = json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "kind": "execute", "title": "ls",
+            "rawInput": { "CommandLine": "ls -la", "WaitMsBeforeAsync": 5000 } });
+        assert!(matches!(&updates(&run)[0], AcpEvent::Step { command: Some(c), .. } if c == "ls -la"));
         let plan = json!({ "sessionUpdate": "plan", "entries": [{ "content": "Write tests", "status": "pending" }] });
         assert_eq!(updates(&plan), [AcpEvent::Plan(vec![("Write tests".into(), "pending".into())])]);
+    }
+
+    /// As Antigravity says them (cut down from what it sent).
+    #[test]
+    fn its_settings_and_what_it_asks_about() {
+        let made = json!({
+            "sessionId": "s",
+            "models": { "currentModelId": "neon-high", "availableModels": [{ "modelId": "neon-high", "name": "Neon (High)" }] },
+            "modes": { "currentModeId": "default", "availableModes": [{ "id": "default", "name": "Default" }, { "id": "auto", "name": "Auto" }] },
+            "configOptions": [
+                { "id": "model", "currentValue": "neon", "options": [{ "value": "neon", "name": "Neon" }, { "value": "carbon", "name": "Carbon" }] },
+                { "id": "thought_level", "currentValue": "high", "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] }
+            ]
+        });
+        let options = config_options(&made);
+        assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["model", "thought_level", "mode"]);
+        assert_eq!(options[0].values[1], ("carbon".to_string(), "Carbon".to_string()));
+        assert_eq!(options[2].current, "default");
+        let older = config_options(&json!({ "models": made["models"].clone() }));
+        assert_eq!(older[0].values, [("neon-high".to_string(), "Neon (High)".to_string())]);
+        let edit = json!({ "kind": "edit", "title": "File notes.txt",
+            "content": [{ "type": "diff", "path": "/p/notes.txt", "oldText": "one", "newText": "one\ntwo" }] });
+        assert_eq!(
+            detail_of(&edit),
+            Detail { command: None, diffs: vec![("/p/notes.txt".into(), "one".into(), "one\ntwo".into())] }
+        );
+        let run = json!({ "kind": "execute", "title": "Run", "rawInput": { "command": ["cargo", "test"] } });
+        assert_eq!(detail_of(&run).command.as_deref(), Some("cargo test"));
     }
 
     #[test]
@@ -513,5 +717,91 @@ mod live_tests {
         session.stop();
         std::fs::remove_dir_all(&dir).ok();
         assert!(text.to_lowercase().contains("pong"), "{text}");
+    }
+
+    /// What Antigravity does with a small job: run with NULL_ACP_LOG to see every line.
+    /// Its permissions are answered with the first option (allow once).
+    #[test]
+    #[ignore]
+    fn antigravity_does_a_small_job() {
+        let dir = crate::tools::test_dir("acp-live-job");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "one\n").unwrap();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let session = Session::launch(&Agent::antigravity(), &dir).expect("agy started");
+        session.listen(tx);
+        session.renew().expect("a session");
+        let asking = session.clone();
+        let done = std::thread::spawn(move || {
+            asking.prompt("Add a line \"two\" to notes.txt, then run `ls` in a terminal and tell me what it printed.")
+        });
+        let answering = session.clone();
+        let seen = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for event in futures::executor::block_on_stream(rx) {
+                if let AcpEvent::Permission { request, options, .. } = &event {
+                    answering.answer_permission(request, options.first().map(|o| o.id.as_str()));
+                }
+                seen.push(format!("{event:?}"));
+            }
+            seen
+        });
+        let reason = done.join().unwrap();
+        println!("stop: {reason:?}");
+        println!("notes.txt: {:?}", std::fs::read_to_string(dir.join("notes.txt")));
+        session.listen(futures::channel::mpsc::unbounded().0);
+        session.stop();
+        let _ = seen;
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Its settings, set (a quicker model, little thinking, the mode asked for), then a
+    /// job asked: what it does then, and how long each part takes. `NULL_ACP_MODE` picks
+    /// the mode (plan by default).
+    #[test]
+    #[ignore]
+    fn antigravity_settings_and_modes() {
+        let dir = crate::tools::test_dir("acp-live-modes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "one\n").unwrap();
+        let started = std::time::Instant::now();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let session = Session::launch(&Agent::antigravity(), &dir).expect("agy started");
+        println!("launched: {:?}", started.elapsed());
+        session.listen(tx);
+        session.renew().expect("a session");
+        println!("session: {:?}", started.elapsed());
+        for option in session.options() {
+            println!("{} = {} of {:?}", option.id, option.current, option.values);
+        }
+        let mode = std::env::var("NULL_ACP_MODE").unwrap_or_else(|_| "plan".into());
+        println!("model: {:?}", session.set_option("model", "gemini-4-carbon"));
+        println!("thinking: {:?}", session.set_option("thought_level", "low"));
+        println!("mode: {:?}", session.set_option("mode", &mode));
+        println!("set: {:?}", started.elapsed());
+        let asking = session.clone();
+        let done = std::thread::spawn(move || {
+            asking.prompt("Add a line \"two\" to notes.txt, then run `ls` and tell me what it printed.")
+        });
+        let answering = session.clone();
+        let seen = std::thread::spawn(move || {
+            for event in futures::executor::block_on_stream(rx) {
+                if let AcpEvent::Permission { request, options, .. } = &event {
+                    let no = options.iter().find(|o| o.kind.starts_with("reject")).map(|o| o.id.as_str());
+                    answering.answer_permission(request, no);
+                }
+                println!("{:?} {event:?}", started.elapsed());
+            }
+        });
+        let reason = done.join().unwrap();
+        println!("stop: {reason:?} at {:?}", started.elapsed());
+        println!("notes.txt: {:?}", std::fs::read_to_string(dir.join("notes.txt")));
+        // A short follow-up in the same session: how long it takes once going.
+        let again = std::time::Instant::now();
+        println!("follow-up: {:?} in {:?}", session.prompt("Reply with exactly one word: pong"), again.elapsed());
+        session.listen(futures::channel::mpsc::unbounded().0);
+        session.stop();
+        let _ = seen;
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

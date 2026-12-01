@@ -26,12 +26,20 @@
     request and the model under the field (a click for the next one); an answer goes
     on in AI's bubble when there's more to say.
   - AI's bubble (⌥⌘I), in the bottom right corner, never a panel: folded, a pill
-    saying what AI is at; open, a card as big as what it holds (Markdown, code with
-    Apply and Copy, @ for files), or a task's steps, what it asks before acting, then
-    its files to review one change at a time (⇥ keep, Esc undo), as git stages them.
+    saying what AI is at; open, a card as big as what it holds (bigger on demand), its
+    scrolling its own: Markdown, code with Apply and Copy, @ for files, what an agent
+    looked at on the way. A question changes nothing: when it wanted to, Do It as a
+    Task.
+  - Tasks: their steps, the commands they run shown as commands, what they ask before
+    acting (the command, or the change line by line; ⌘↵ allows), then every change,
+    line by line, old struck through over new, each kept or undone right there, or in
+    the code (⇥ keep, Esc undo), as git stages them.
+  - Commands in a sandbox: Claude Code's (macOS, Linux) and Codex's run without asking
+    while they stay in the project; Antigravity works on its own and asks before
+    anything it can't take back; with an API, each command is asked about first.
   - Antigravity (its agy command) and any agent speaking ACP (the Agent Client Protocol) as
-    where answers come from: your own program, signed in there. Antigravity says
-    Google's terms where it's chosen.
+    where answers come from: your own program, signed in there, its model and thinking
+    chosen in Settings. Antigravity says Google's terms where it's chosen.
 
 ## 0.2.4
 

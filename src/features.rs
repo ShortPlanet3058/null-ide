@@ -70,7 +70,12 @@ pub const ALL: &[Feature] = &[
     feature!("AI", "Change code with AI", "describe it; keep or undo each change", e::InlineAssist),
     feature!("AI", "Ask AI", "a question, the code staying in sight", w::AskAi),
     feature!("AI", "AI's bubble", "a question or a task, in the corner, Esc to fold it", w::ToggleAiDrawer),
-    feature!("AI", "A task for AI", "a bigger job, its steps shown, reviewed change by change", w::NewAiTask),
+    feature!(
+        "AI",
+        "A task for AI",
+        "a bigger job: its steps and commands shown, each change reviewed line by line",
+        w::NewAiTask
+    ),
     feature!("AI", "Turn AI on or off", "nothing of it shows while it's off", w::ToggleAi),
     // Layout.
     feature!("Layout", "Open on the other side", "two files side by side", w::OpenOnOtherSide),

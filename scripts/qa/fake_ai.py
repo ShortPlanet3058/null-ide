@@ -54,9 +54,11 @@ def answer(system: str, user: str) -> str:
 
 def agent_step(messages):
     """Null's task agent asks with tools: list the files, read the first Rust or text one,
-    write it back with its numbers grown, then say so. One step per request, worked out
-    from what the earlier ones did."""
+    (when the task says "test": run a command, which Null asks the person about), write it
+    back with its numbers grown, then say so. One step per request, worked out from what
+    the earlier ones did."""
     results = [m.get("content", "") for m in messages if m.get("role") == "tool"]
+    runs = any("test" in (m.get("content") or "") for m in messages if m.get("role") == "user")
     calls = [c for m in messages if m.get("role") == "assistant" for c in m.get("tool_calls") or []]
 
     def call(name, arguments):
@@ -76,7 +78,9 @@ def agent_step(messages):
         files = [f for f in listed if f.endswith((".rs", ".py"))] or [f for f in listed if f.endswith((".txt", ".md"))]
         return call("read_file", {"path": files[0] if files else "README.md"})
     path = json.loads(calls[1]["function"]["arguments"]).get("path", "")
-    if len(results) == 2:
+    if runs and len(results) == 2:
+        return call("run_command", {"command": "ls -1"})
+    if len(results) == (3 if runs else 2):
         grown = re.sub(r"\b(\d+)\b", lambda m: str(int(m.group(1)) * 10), results[1])
         return call("write_file", {"path": path, "content": grown})
     return {"role": "assistant", "content": f"Grew the numbers in {path}. {NOTE}"}

@@ -101,8 +101,9 @@ impl ProviderId {
         use Effort::*;
         match self {
             ProviderId::Off | ProviderId::Ollama | ProviderId::Mistral => &[],
-            // (Chosen in the agent itself.)
-            ProviderId::Antigravity | ProviderId::AcpAgent => &[],
+            // (Another agent's thinking, if it has any, is chosen in it.)
+            ProviderId::AcpAgent => &[],
+            ProviderId::Antigravity => &[Auto, Low, Medium, High],
             // Nemotron's thinking is on or off.
             ProviderId::Nvidia => &[Off, Medium],
             // Opus 5.5 always thinks a little; "low" is the least.
@@ -664,6 +665,9 @@ pub struct Prompt {
     pub temperature: Option<f32>,
     /// Where an agent works (the project): an ACP agent's session starts there.
     pub root: Option<std::path::PathBuf>,
+    /// The conversation this carries on, for agents that remember one (ACP's): asked in
+    /// the same session, `user` being then only the new question.
+    pub thread: Option<u64>,
 }
 
 impl Prompt {
@@ -675,6 +679,13 @@ impl Prompt {
 
 pub enum AiEvent {
     Text(String),
+    /// An agent answering looked at something on the way ("Read src/a.rs").
+    Step(String),
+    /// An agent answering ran a command (in its sandbox), as typed.
+    Ran(String),
+    /// An agent answering wanted to change files or run something, and wasn't let (a
+    /// question isn't a job): what it wanted.
+    Wanted(String),
     Done,
     Failed(String),
 }
@@ -741,10 +752,17 @@ fn stream_with(
         .name("ai-request".into())
         .spawn(move || {
             let working = shown.then(Working::start);
-            let text_tx = tx.clone();
-            let result = ask(&settings, &prompt, &mut |text| {
-                text_tx.unbounded_send(AiEvent::Text(text.to_string())).ok();
-            });
+            let (text_tx, other_tx) = (tx.clone(), tx.clone());
+            let result = ask_with(
+                &settings,
+                &prompt,
+                &mut |text| {
+                    text_tx.unbounded_send(AiEvent::Text(text.to_string())).ok();
+                },
+                &mut |event| {
+                    other_tx.unbounded_send(event).ok();
+                },
+            );
             drop(working);
             if shown
                 && result.is_err()
@@ -777,7 +795,18 @@ pub fn strip_code_fence(text: &str) -> String {
 
 /// Asks the configured provider and calls `on_text` as the answer arrives.
 /// Blocking: run it off the UI thread. Errors are written for people, not logs.
+#[cfg(test)]
 pub fn ask(settings: &AiSettings, prompt: &Prompt, on_text: &mut dyn FnMut(&str)) -> Result<(), String> {
+    ask_with(settings, prompt, on_text, &mut |_| {})
+}
+
+/// [`ask`], an agent's steps on the way told to `on_other`.
+fn ask_with(
+    settings: &AiSettings,
+    prompt: &Prompt,
+    on_text: &mut dyn FnMut(&str),
+    on_other: &mut dyn FnMut(AiEvent),
+) -> Result<(), String> {
     // Text hidden in characters that show nothing isn't the person's to give the model.
     let prompt = &Prompt {
         system: crate::editor::invisible::without_hidden(&prompt.system).0,
@@ -787,16 +816,26 @@ pub fn ask(settings: &AiSettings, prompt: &Prompt, on_text: &mut dyn FnMut(&str)
     };
     let started = std::time::Instant::now();
     let mut first = None;
-    let result = ask_inner(settings, prompt, &mut |text| {
-        first.get_or_insert_with(|| started.elapsed());
-        on_text(text)
-    });
+    let result = ask_inner(
+        settings,
+        prompt,
+        &mut |text| {
+            first.get_or_insert_with(|| started.elapsed());
+            on_text(text)
+        },
+        on_other,
+    );
     let model = prompt.model.clone().or_else(|| settings.model(settings.active()));
     log_request(settings, "ask", model.as_deref(), started, first, &result);
     result
 }
 
-fn ask_inner(settings: &AiSettings, prompt: &Prompt, on_text: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn ask_inner(
+    settings: &AiSettings,
+    prompt: &Prompt,
+    on_text: &mut dyn FnMut(&str),
+    on_other: &mut dyn FnMut(AiEvent),
+) -> Result<(), String> {
     let id = settings.active();
     within_limit(settings.monthly_token_limit)?;
     let effort = prompt.effort.filter(|e| id.efforts().contains(e)).unwrap_or(settings.effort(id));
@@ -813,7 +852,7 @@ fn ask_inner(settings: &AiSettings, prompt: &Prompt, on_text: &mut dyn FnMut(&st
         }
         ProviderId::ClaudeCode => claude_code(model, effort, prompt, on_text),
         ProviderId::Codex => codex(model, effort, prompt, on_text),
-        id if id.is_acp() => acp_ask(id, settings, prompt, on_text),
+        id if id.is_acp() => acp_ask(id, settings, prompt, on_text, on_other),
         _ => {
             let base = settings.base_url(id).unwrap_or_default();
             let model = model.ok_or_else(|| format!("Choose a model for {} in Settings → AI.", id.label()))?;
@@ -1419,32 +1458,158 @@ fn codex(model: Option<String>, effort: Effort, prompt: &Prompt, on_text: &mut d
 pub enum TaskEvent {
     /// What it did, in a few words ("Read src/a.rs", "Changed src/a.rs"): a step to show.
     Step(String),
-    /// An ACP agent asks whether it may do something: answered through `session`.
-    Asks {
-        session: std::sync::Arc<crate::acp::Session>,
-        request: Value,
-        title: String,
-        options: Vec<crate::acp::PermissionOption>,
-    },
+    /// A command it ran (in its sandbox), as typed.
+    Ran(String),
+    /// It asks whether it may do something (go outside its sandbox, run this): answered
+    /// through `answer`.
+    Asks(Asking),
 }
 
-/// ACP agents started, by program and folder: kept between questions (starting one takes
-/// seconds), each question its own session.
-static AGENTS: std::sync::Mutex<Vec<(String, std::path::PathBuf, std::sync::Arc<crate::acp::Session>)>> =
+/// What a task asks before acting, and where the answer goes.
+pub struct Asking {
+    pub title: String,
+    /// The command it would run, the changes it would make, when it says.
+    pub detail: crate::acp::Detail,
+    pub options: Vec<crate::acp::PermissionOption>,
+    /// Takes the option picked (None: no).
+    pub answer: std::sync::Arc<dyn Fn(Option<String>) + Send + Sync>,
+}
+
+/// Allow once or refuse: the options for a question Null asks itself (a built-in task's
+/// command).
+pub fn yes_or_no() -> Vec<crate::acp::PermissionOption> {
+    let option = |id: &str, name: &str, kind: &str| crate::acp::PermissionOption {
+        id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+    };
+    vec![option("allow", "Run It", "allow_once"), option("deny", "Don't", "reject_once")]
+}
+
+/// What an agent is started for: questions, or tasks. Each its own (a question asked
+/// while a task works doesn't end the task's session).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Purpose {
+    Ask,
+    Task,
+}
+
+/// ACP agents started, by program, folder and purpose: kept between questions (starting
+/// one takes seconds).
+#[allow(clippy::type_complexity)]
+static AGENTS: std::sync::Mutex<Vec<(String, std::path::PathBuf, Purpose, std::sync::Arc<crate::acp::Session>)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn acp_session(
     agent: &crate::acp::Agent,
     root: &std::path::Path,
+    purpose: Purpose,
 ) -> Result<std::sync::Arc<crate::acp::Session>, String> {
     let mut agents = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
     agents.retain(|(.., s)| s.alive());
-    if let Some((.., session)) = agents.iter().find(|(p, r, _)| *p == agent.program && r == root) {
+    if let Some((.., session)) = agents.iter().find(|(p, r, u, _)| *p == agent.program && r == root && *u == purpose) {
         return Ok(session.clone());
     }
     let session = crate::acp::Session::launch(agent, root)?;
-    agents.push((agent.program.clone(), root.to_path_buf(), session.clone()));
+    agents.push((agent.program.clone(), root.to_path_buf(), purpose, session.clone()));
     Ok(session)
+}
+
+/// Settings agents gave, by program: their models, for Settings to offer.
+static AGENT_OPTIONS: std::sync::Mutex<Vec<(String, Vec<crate::acp::ConfigOption>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn remember_options(agent: &crate::acp::Agent, session: &crate::acp::Session) {
+    let options = session.options();
+    if options.is_empty() {
+        return;
+    }
+    let mut known = AGENT_OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    known.retain(|(p, _)| *p != agent.program);
+    known.push((agent.program.clone(), options));
+}
+
+/// The models an ACP agent offers (each its id and name), as it said them last; None
+/// when it hasn't been asked yet (see [`load_agent_models`]).
+pub fn agent_models(id: ProviderId, settings: &AiSettings) -> Option<Vec<(String, String)>> {
+    let agent = id.acp_agent(settings)?;
+    let known = AGENT_OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, options) = known.iter().find(|(p, _)| *p == agent.program)?;
+    Some(options.iter().find(|o| o.id == "model").map(|o| o.values.clone()).unwrap_or_default())
+}
+
+/// A model as people know it: an agent's name for it ("Gemini 4 Carbon"), else its id
+/// without the maker in front ("gpt-oss-120b").
+pub fn model_name(id: ProviderId, settings: &AiSettings, model: &str) -> String {
+    agent_models(id, settings)
+        .and_then(|models| models.into_iter().find(|(m, _)| m == model).map(|(_, name)| name))
+        .unwrap_or_else(|| model.rsplit('/').next().unwrap_or(model).to_string())
+}
+
+/// Asks the agent which models it offers: started on its own in an empty folder (nothing
+/// of a project's read), then stopped. Blocking (seconds): off the window's thread.
+pub fn load_agent_models(id: ProviderId, settings: &AiSettings) -> Result<Vec<(String, String)>, String> {
+    if let Some(models) = agent_models(id, settings) {
+        return Ok(models);
+    }
+    let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
+    let empty = std::env::temp_dir().join(format!("null-agent-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    let asked = crate::acp::Session::launch(&agent, &empty).and_then(|session| {
+        session.renew()?;
+        remember_options(&agent, &session);
+        Ok(())
+    });
+    std::fs::remove_dir(&empty).ok();
+    asked?;
+    agent_models(id, settings).ok_or_else(|| format!("{} offers no models to choose from.", agent.label))
+}
+
+/// An ACP agent's session for questions, opened ahead (starting the agent and opening a
+/// session take a few seconds): the next question is asked at once. Blocking.
+pub fn warm_up(settings: &AiSettings, root: &std::path::Path) -> Result<(), String> {
+    let id = settings.active();
+    let Some(agent) = id.acp_agent(settings) else { return Ok(()) };
+    let session = acp_session(&agent, root, Purpose::Ask)?;
+    if !session.unused() {
+        session.renew()?;
+    }
+    remember_options(&agent, &session);
+    acp_settings(&session, id, settings, Purpose::Ask);
+    Ok(())
+}
+
+/// The model and thinking chosen in Settings, and the mode for `purpose`, set in the
+/// agent's session (what it doesn't have is left as it is). Questions: its usual mode,
+/// asking before it changes or runs anything (refused: a question changes nothing; its
+/// plan mode writes a plan first, slower). Tasks: it works on its own in its sandbox,
+/// asking before anything it can't take back.
+fn acp_settings(session: &crate::acp::Session, id: ProviderId, settings: &AiSettings, purpose: Purpose) {
+    if let Some(model) = settings.model(id) {
+        // (A model it no longer has: its own default instead.)
+        session.set_option("model", &model).ok();
+    }
+    let level = match settings.effort(id) {
+        Effort::Low => Some("low"),
+        Effort::Medium => Some("medium"),
+        Effort::High => Some("high"),
+        Effort::Auto | Effort::Off => None,
+    };
+    if let Some(level) = level {
+        session.set_option("thought_level", level).ok();
+    }
+    let modes: &[&str] = match purpose {
+        Purpose::Ask => &["default", "ask"],
+        Purpose::Task => &["auto", "accept-edits", "acceptEdits"],
+    };
+    let offered = session.options();
+    if let Some(mode) = offered
+        .iter()
+        .find(|o| o.id == "mode")
+        .and_then(|o| modes.iter().find(|m| o.values.iter().any(|(v, _)| v == *m)))
+    {
+        session.set_option("mode", mode).ok();
+    }
 }
 
 /// What's sent to an agent, in one text (it has no separate system part).
@@ -1456,44 +1621,107 @@ fn acp_text(prompt: &Prompt) -> String {
         .join("\n\n")
 }
 
-/// A question to an ACP agent: its answer as it comes. (Asking only: anything it would do
-/// is refused.)
+/// A step's title, as said by the agent, made short: paths from the project's root, and
+/// its "File …" saying what was done with the file (by the step's `kind`).
+fn acp_title(title: &str, kind: &str, root: &std::path::Path) -> String {
+    let real = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut title = title.to_string();
+    // ("File ../../../var/…/notes.txt": a path it went up to from elsewhere.)
+    if let Some(at) = title.find("../") {
+        let path = &title[at..];
+        let name = path.trim_start_matches("../");
+        let name = std::path::Path::new(name);
+        let shown = name
+            .strip_prefix(real.strip_prefix("/").unwrap_or(&real))
+            .or_else(|_| name.strip_prefix(root.strip_prefix("/").unwrap_or(root)))
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| name.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        title = format!("{}{shown}", &title[..at]);
+    }
+    // Paths written whole: from the root.
+    for root in [real.as_path(), root] {
+        let shown = format!("{}/", root.display());
+        title = title.replace(&shown, "");
+    }
+    let done = match kind {
+        "edit" => "Changed ",
+        "delete" => "Deleted ",
+        "move" => "Moved ",
+        "" => "",
+        _ => "Read ",
+    };
+    match title.strip_prefix("File ") {
+        Some(path) => format!("{done}{path}"),
+        None => title,
+    }
+}
+
+/// A question to an ACP agent: its answer as it comes, its steps on the way. Anything it
+/// asks to change or run is refused, and said (see [`AiEvent::Wanted`]).
 fn acp_ask(
     id: ProviderId,
     settings: &AiSettings,
     prompt: &Prompt,
     on_text: &mut dyn FnMut(&str),
+    on_other: &mut dyn FnMut(AiEvent),
 ) -> Result<(), String> {
+    use crate::acp::AcpEvent;
     let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
     let root = prompt.root.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let session = acp_session(&agent, &root)?;
-    session.renew()?;
+    let session = acp_session(&agent, &root, Purpose::Ask)?;
+    // The conversation carried on in its session; else a new one (unless one waits,
+    // opened ahead).
+    let carry_on = match prompt.thread {
+        Some(thread) => session.take_for(thread),
+        None => false,
+    };
+    if !carry_on {
+        session.renew()?;
+        if let Some(thread) = prompt.thread {
+            session.take_for(thread);
+        }
+    }
+    remember_options(&agent, &session);
+    acp_settings(&session, id, settings, Purpose::Ask);
     let (tx, rx) = futures::channel::mpsc::unbounded();
     session.listen(tx.clone());
     let (asking, text) = (session.clone(), acp_text(prompt));
     std::thread::spawn(move || {
         let end = match asking.prompt(&text) {
-            Ok(reason) => crate::acp::AcpEvent::Done(reason),
-            Err(e) => crate::acp::AcpEvent::Failed(e),
+            Ok(reason) => AcpEvent::Done(reason),
+            Err(e) => AcpEvent::Failed(e),
         };
         tx.unbounded_send(end).ok();
     });
     for event in futures::executor::block_on_stream(rx) {
         match event {
-            crate::acp::AcpEvent::Text(text) => on_text(&text),
-            crate::acp::AcpEvent::Permission { request, options, .. } => {
+            AcpEvent::Text(text) => on_text(&text),
+            AcpEvent::Step { title, command: Some(command), .. } if !title.is_empty() => {
+                on_other(AiEvent::Ran(command))
+            }
+            AcpEvent::Step { title, kind, .. } => on_other(AiEvent::Step(acp_title(&title, &kind, &root))),
+            AcpEvent::Permission { request, options, title, detail } => {
                 let no = options.iter().find(|o| o.kind.starts_with("reject")).map(|o| o.id.clone());
                 session.answer_permission(&request, no.as_deref());
+                let wanted = match (&detail.command, detail.diffs.first()) {
+                    (Some(command), _) => format!("run `{command}`"),
+                    (None, Some((path, ..))) => {
+                        format!("change {}", path.strip_prefix(&root).unwrap_or(path).display())
+                    }
+                    (None, None) => acp_title(&title, "", &root),
+                };
+                on_other(AiEvent::Wanted(wanted));
             }
-            crate::acp::AcpEvent::Done(_) => return Ok(()),
-            crate::acp::AcpEvent::Failed(why) => return Err(why),
+            AcpEvent::Done(_) => return Ok(()),
+            AcpEvent::Failed(why) => return Err(why),
             _ => {}
         }
     }
     Err(format!("{} stopped.", agent.label))
 }
 
-/// A task for an ACP agent: its steps, what it asks (answered by the person), its files.
+/// A task for an ACP agent: its steps and commands, what it asks (answered by the
+/// person), its files.
 fn acp_task(
     id: ProviderId,
     settings: &AiSettings,
@@ -1504,15 +1732,17 @@ fn acp_task(
 ) -> Result<String, String> {
     use crate::acp::AcpEvent;
     let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
-    let session = acp_session(&agent, root)?;
+    let session = acp_session(&agent, root, Purpose::Task)?;
     session.renew()?;
+    remember_options(&agent, &session);
+    acp_settings(&session, id, settings, Purpose::Task);
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
     session.listen(tx.clone());
     let working = session.clone();
     let text = format!(
         "You are working on the person's project from inside their code editor, Null. Make the change they ask for \
-         by editing the project's files. Every change is reviewed in the editor afterwards. When done, say in one or \
-         two sentences what you changed.\n\n{task}"
+         by editing the project's files. Every change is reviewed in the editor afterwards, line by line. When done, \
+         say in one or two sentences what you changed.\n\n{task}"
     );
     std::thread::spawn(move || {
         let end = match working.prompt(&text) {
@@ -1532,12 +1762,21 @@ fn acp_task(
         match rx.try_recv() {
             Ok(event) => match event {
                 AcpEvent::Text(text) => said.push_str(&text),
-                AcpEvent::Step { title, .. } => on_event(TaskEvent::Step(title)),
+                AcpEvent::Step { command: Some(command), .. } => on_event(TaskEvent::Ran(command)),
+                AcpEvent::Step { title, kind, .. } => on_event(TaskEvent::Step(acp_title(&title, &kind, root))),
                 AcpEvent::Wrote(path) => {
                     on_event(TaskEvent::Step(format!("Wrote {}", relative(&path))));
                 }
-                AcpEvent::Permission { request, title, options } => {
-                    on_event(TaskEvent::Asks { session: session.clone(), request, title, options })
+                AcpEvent::Permission { request, title, options, detail } => {
+                    let session = session.clone();
+                    on_event(TaskEvent::Asks(Asking {
+                        title: acp_title(&title, "", root),
+                        detail,
+                        options,
+                        answer: std::sync::Arc::new(move |option| {
+                            session.answer_permission(&request, option.as_deref())
+                        }),
+                    }))
                 }
                 AcpEvent::Done(reason) if reason == "cancelled" => return Err("Stopped.".into()),
                 AcpEvent::Done(_) => return Ok(said),
@@ -1548,6 +1787,22 @@ fn acp_task(
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
         }
     }
+}
+
+/// A command as Codex says it ran it, without the shell it wrapped it in
+/// (`bash -lc 'cargo test'` → `cargo test`).
+fn codex_command(command: &str) -> String {
+    for shell in ["bash -lc ", "/bin/bash -lc ", "zsh -lc ", "/bin/zsh -lc ", "sh -c ", "/bin/sh -c "] {
+        if let Some(rest) = command.strip_prefix(shell) {
+            let rest = rest.trim();
+            let unquoted = rest
+                .strip_prefix('\'')
+                .and_then(|r| r.strip_suffix('\''))
+                .or_else(|| rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')));
+            return unquoted.unwrap_or(rest).to_string();
+        }
+    }
+    command.to_string()
 }
 
 /// Whether the provider can carry out a task: Claude Code and Codex by themselves, the
@@ -1579,7 +1834,8 @@ pub fn run_task(
     let effort = settings.effort(id);
     let system = "You are working on the person's project from inside their code editor, Null. Make the change \
                   they ask for by editing the project's files directly. Keep changes focused on the task. Every \
-                  change will be reviewed in the editor before it's kept, so don't ask for confirmation. When done, \
+                  change will be reviewed in the editor, line by line, before it's kept, so don't ask for \
+                  confirmation. Commands run in a sandbox: inside the project, without the network. When done, \
                   say in one or two sentences what you changed.";
     let relative = |path: &str| -> String {
         let p = std::path::Path::new(path);
@@ -1587,6 +1843,10 @@ pub fn run_task(
     };
     let (program, args, input) = match id {
         ProviderId::ClaudeCode => {
+            // Commands in Claude Code's sandbox (macOS and Linux): run without asking while
+            // they stay in it (the project, no network); anything else isn't run (nobody can
+            // be asked here). Not allowed by name, so without a sandbox none run.
+            let disallowed = if cfg!(windows) { "Bash,WebFetch,WebSearch,mcp__*" } else { "WebFetch,WebSearch,mcp__*" };
             let mut args: Vec<String> = [
                 "-p",
                 "--no-session-persistence",
@@ -1595,7 +1855,7 @@ pub fn run_task(
                 "--allowedTools",
                 "Read,Edit,MultiEdit,Write,Glob,Grep,LS",
                 "--disallowedTools",
-                "Bash,WebFetch,WebSearch,mcp__*",
+                disallowed,
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -1605,6 +1865,13 @@ pub fn run_task(
             .iter()
             .map(|s| s.to_string())
             .collect();
+            if !cfg!(windows) {
+                args.extend([
+                    "--settings".into(),
+                    r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}"#
+                        .into(),
+                ]);
+            }
             if let Some(model) = model {
                 args.extend(["--model".into(), model]);
             }
@@ -1647,6 +1914,7 @@ pub fn run_task(
     });
     *child.lock().unwrap_or_else(|e| e.into_inner()) = Some(process);
     let mut summary = String::new();
+    let mut ran = std::collections::HashSet::new();
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
         match program {
@@ -1655,6 +1923,12 @@ pub fn run_task(
                 Some("assistant") => {
                     for part in event["message"]["content"].as_array().into_iter().flatten() {
                         if part["type"] != "tool_use" {
+                            continue;
+                        }
+                        if part["name"] == "Bash"
+                            && let Some(command) = part["input"]["command"].as_str()
+                        {
+                            on_event(TaskEvent::Ran(command.to_string()));
                             continue;
                         }
                         let path = part["input"]["file_path"].as_str().or(part["input"]["path"].as_str());
@@ -1682,7 +1956,15 @@ pub fn run_task(
             _ => {
                 let item = &event["item"];
                 let kind = item["type"].as_str().unwrap_or_default();
-                if kind.contains("file") || kind.contains("patch") {
+                if kind.contains("command") {
+                    // (Said when it starts, else when it ends: once.)
+                    let id = item["id"].as_str().unwrap_or_default().to_string();
+                    if let Some(command) = item["command"].as_str()
+                        && ran.insert(id)
+                    {
+                        on_event(TaskEvent::Ran(codex_command(command)));
+                    }
+                } else if kind.contains("file") || kind.contains("patch") {
                     for change in item["changes"].as_array().into_iter().flatten() {
                         if let Some(path) = change["path"].as_str() {
                             on_event(TaskEvent::Step(format!("Changed {}", relative(path))));
@@ -2040,6 +2322,18 @@ mod request_tests {
 
 #[cfg(test)]
 mod tests {
+
+    /// Antigravity's titles ("File ../../../var/…/notes.txt"), as shown.
+    #[test]
+    fn an_agents_step_titles_made_short() {
+        let root = std::path::Path::new("/var/folders/x/T/proj");
+        let title = "File ../../../../../../../../../var/folders/x/T/proj/src/notes.txt";
+        assert_eq!(acp_title(title, "read", root), "Read src/notes.txt");
+        assert_eq!(acp_title(title, "edit", root), "Changed src/notes.txt");
+        assert_eq!(acp_title("File notes.txt", "", root), "notes.txt");
+        assert_eq!(acp_title("Searched /var/folders/x/T/proj/src for fn", "search", root), "Searched src for fn");
+        assert_eq!(codex_command("bash -lc 'cargo test'"), "cargo test");
+    }
     use super::*;
 
     /// AI is off until turned on; a file from when it was on by default (a provider, no

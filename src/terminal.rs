@@ -1161,6 +1161,7 @@ impl TerminalView {
             while let Some(event) = events.next().await {
                 match event {
                     crate::ai::AiEvent::Text(chunk) => answer.push_str(&chunk),
+                    crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                     crate::ai::AiEvent::Done => break,
                     crate::ai::AiEvent::Failed(error) => {
                         failed = Some(error);
@@ -1221,6 +1222,7 @@ impl TerminalView {
                     let Some(TerminalAi::Explaining { answer, done, .. }) = &mut this.ai else { return false };
                     match event {
                         crate::ai::AiEvent::Text(chunk) => answer.push_str(&chunk),
+                        crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                         crate::ai::AiEvent::Done => *done = true,
                         crate::ai::AiEvent::Failed(error) => {
                             *answer = format!("Couldn't ask: {error}");
