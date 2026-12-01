@@ -1290,7 +1290,7 @@ impl Editor {
                     if let Some(failed) = &note.failed {
                         body.push(div().text_color(theme.error).child(failed.clone()).into_any_element());
                     } else if note.answer.trim().is_empty() {
-                        body.push(div().text_color(theme.muted).child("Thinking…").into_any_element());
+                        body.push(div().text_color(theme.muted).child(crate::i18n::t("Thinking…")).into_any_element());
                     } else {
                         body.extend(answer(&note.answer));
                     }
@@ -1325,7 +1325,7 @@ impl Editor {
                                         .text_color(theme.muted)
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme.foreground))
-                                        .child("Keep as note")
+                                        .child(crate::i18n::t("Keep as note"))
                                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                             this.keep_answer_as_note(cx)
                                         })),
@@ -1339,7 +1339,7 @@ impl Editor {
                                         .text_color(theme.muted)
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme.foreground))
-                                        .child("Continue in ✦")
+                                        .child(crate::i18n::t("Continue in ✦"))
                                         .on_click(
                                             cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.answer_to_drawer(cx)),
                                         ),
@@ -1430,7 +1430,7 @@ impl Editor {
                                             .text_color(theme.faint)
                                             .cursor_pointer()
                                             .hover(|s| s.text_color(theme.muted))
-                                            .child("Reply…")
+                                            .child(crate::i18n::t("Reply…"))
                                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
                                                 cx.emit(EditorEvent::ReplyAsked(id))
                                             })),

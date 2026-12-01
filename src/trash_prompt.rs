@@ -118,7 +118,7 @@ impl Render for TrashPrompt {
                             .text_color(theme.muted)
                             .hover(|d| d.text_color(theme.foreground))
                             .child(ui::checkbox(self.dont_ask, false, theme))
-                            .child("Don't ask again")
+                            .child(crate::i18n::t("Don't ask again"))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle(&ToggleDontAsk, window, cx))),
                     )
                     .child(

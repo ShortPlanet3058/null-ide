@@ -753,7 +753,7 @@ impl Render for GitHubPage {
             .cursor_pointer()
             .when(self.showing == Showing::Conversation, |r| r.bg(theme.hairline))
             .when(self.showing != Showing::Conversation, |r| r.hover(|s| s.bg(ui::hover(&theme))))
-            .child(div().flex_1().child("Conversation"))
+            .child(div().flex_1().child(crate::i18n::t("Conversation")))
             .child(div().text_size(px(ui::T_XS)).text_color(theme.muted).child(match conversation.len() {
                 0 => String::new(),
                 n => n.to_string(),

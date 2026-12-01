@@ -114,7 +114,11 @@ impl SwitchTrack for Div {
 
 /// A heading over a group of rows, in small capitals.
 pub fn section_heading(text: &str, theme: &Theme) -> Div {
-    div().text_size(px(T_XS)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted).child(text.to_uppercase())
+    div()
+        .text_size(px(T_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.muted)
+        .child(crate::i18n::t(text.to_string()).to_uppercase())
 }
 
 /// The keys that run `action` now (this keymap's, or the person's own), else `fallback`:
@@ -174,7 +178,7 @@ pub fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, th
         // (Strong enough to show on raised surfaces too, where buttons often sit.)
         .hover(|d| d.bg(hover_on_raised(theme)))
         .active(|d| d.opacity(0.7))
-        .child(label.into())
+        .child(crate::i18n::t(label))
 }
 
 /// The one main action of a place, in the accent; dimmed and inert when it can't be done.
@@ -194,7 +198,7 @@ pub fn primary_button(
         .items_center()
         .rounded(px(R_CONTROL))
         .text_size(px(T_SM))
-        .child(label.into());
+        .child(crate::i18n::t(label));
     if enabled {
         button
             .bg(theme.caret)
@@ -217,7 +221,7 @@ pub fn link(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, them
         .cursor_pointer()
         .hover(|d| d.text_color(theme.foreground))
         .active(|d| d.opacity(0.7))
-        .child(label.into())
+        .child(crate::i18n::t(label))
 }
 
 /// A small square button holding an icon (close, add…), with what it does on hover.
@@ -275,7 +279,7 @@ pub fn sidebar_heading(text: &str, theme: &Theme) -> Div {
 
 /// What a list says when it has nothing to show.
 pub fn empty_state(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().px(px(INSET)).pt(px(12.)).text_size(px(T_SM)).text_color(theme.muted).child(text.into())
+    div().px(px(INSET)).pt(px(12.)).text_size(px(T_SM)).text_color(theme.muted).child(crate::i18n::t(text))
 }
 
 /// A raised card (a branch, a pull request) on the sidebar or a page, framed so it shows on
@@ -393,7 +397,7 @@ pub fn tip(
     label: impl Into<SharedString>,
     action: Option<Box<dyn gpui::Action>>,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
-    let label = label.into();
+    let label = crate::i18n::t(label);
     move |_, cx| {
         let keys = action.as_ref().and_then(|a| crate::palette::shortcut(a.as_ref(), cx));
         cx.new(|_| Tip { label: label.clone(), keys }).into()

@@ -1073,7 +1073,7 @@ impl GitView {
                 .text_color(if on { theme.foreground } else { theme.muted })
                 .when(on, |t| t.border_b_1().border_color(theme.line_strong))
                 .when(!on, |t| t.hover(|s| s.text_color(theme.foreground)))
-                .child(label)
+                .child(crate::i18n::t(label))
                 .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.show_tab(which, cx)))
         };
         div()

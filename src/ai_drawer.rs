@@ -537,7 +537,7 @@ impl AiDrawer {
             out.push(
                 div()
                     .text_color(theme.muted)
-                    .child("A job for AI: it reads and changes the project's files on its own, runs what it needs in its sandbox, and asks before anything more. Each change is shown after, line by line, to keep or undo.")
+                    .child(crate::i18n::t("A job for AI: it reads and changes the project's files on its own, runs what it needs in its sandbox, and asks before anything more. Each change is shown after, line by line, to keep or undo."))
                     .into_any_element(),
             );
             return out;
@@ -550,7 +550,7 @@ impl AiDrawer {
                 .into_any_element(),
         );
         if self.steps.is_empty() && self.task_done.is_none() {
-            out.push(div().text_color(theme.faint).child("Starting…").into_any_element());
+            out.push(div().text_color(theme.faint).child(crate::i18n::t("Starting…")).into_any_element());
         }
         for step in &self.steps {
             out.push(step_line(&step.title, step.command, &step.status, &theme, cx));
@@ -566,9 +566,9 @@ impl AiDrawer {
                 ui::button("task-stop", "Stop", &theme)
                     .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(DrawerEvent::StopTask))),
             ),
-            Some(Ok(0)) => div().text_color(theme.muted).child("Done: nothing changed."),
+            Some(Ok(0)) => div().text_color(theme.muted).child(crate::i18n::t("Done: nothing changed.")),
             Some(Ok(_)) if self.review.iter().all(|r| r.left() == 0) => {
-                div().text_color(theme.muted).child("Every change decided.")
+                div().text_color(theme.muted).child(crate::i18n::t("Every change decided."))
             }
             Some(Ok(_)) => self.render_review(&theme, cx),
             Some(Err(why)) => div().text_color(theme.error).child(why.clone()),
@@ -751,7 +751,7 @@ impl AiDrawer {
                                         .text_color(theme.caret)
                                         .cursor_pointer()
                                         .hover(|d| d.opacity(0.8))
-                                        .child("Keep")
+                                        .child(crate::i18n::t("Keep"))
                                         .on_press(
                                             theme,
                                             cx.listener(move |_, _: &(), _, cx| {
@@ -990,7 +990,9 @@ impl Render for AiDrawer {
                 let mut hints = vec![
                     div()
                         .text_color(theme.muted)
-                        .child("Ask about the file shown, its selection, or the project; @ adds a file.")
+                        .child(crate::i18n::t(
+                            "Ask about the file shown, its selection, or the project; @ adds a file.",
+                        ))
                         .into_any_element(),
                 ];
                 for (i, conversation) in self.earlier.iter().enumerate().take(4) {

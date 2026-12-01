@@ -260,7 +260,10 @@ impl Category {
 
 pub struct Command {
     pub category: Category,
+    /// Its name, in the interface's language.
     pub label: SharedString,
+    /// Its English name, when shown in another language: typed, it finds it too.
+    pub english: Option<SharedString>,
     pub action: Box<dyn Action>,
     /// The shortcut, formatted for display.
     pub keys: Option<String>,
@@ -527,8 +530,8 @@ impl Palette {
         let kind = options.kind;
         // One-line entries keep their own placeholder; their title is the line under them.
         let placeholder = match kind {
-            PaletteKind::Task => kind.placeholder().to_string(),
-            _ => options.title.clone().unwrap_or_else(|| kind.placeholder().to_string()),
+            PaletteKind::Task => crate::i18n::t(kind.placeholder()).to_string(),
+            _ => options.title.clone().unwrap_or_else(|| crate::i18n::t(kind.placeholder()).to_string()),
         };
         // A task can take several lines (⇧↵).
         let input = cx.new(|cx| {
@@ -978,6 +981,11 @@ impl Palette {
                 found.push((score + boost + 5 - below(&highlights), Item::Command(i), highlights));
                 continue;
             }
+            // In another language, its English name finds it too (without marks on the words shown).
+            if let Some((score, _)) = c.english.as_ref().and_then(|e| fuzzy::score(e, query)) {
+                found.push((score + boost, Item::Command(i), Vec::new()));
+                continue;
+            }
             // The category counts too, so "lines dup" finds "Duplicate Line", and "lines"
             // lists them all (with a space between, or the category's name alone: one word's
             // letters strewn across both would find most anything).
@@ -1317,7 +1325,9 @@ impl Palette {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .when(row.show_category, |d| d.child(div().text_color(dim).child(command.category.label())))
+                    .when(row.show_category, |d| {
+                        d.child(div().text_color(dim).child(crate::i18n::t(command.category.label())))
+                    })
                     .children(command.keys.clone().map(|k| ui::key_cap(k, theme)));
                 (
                     div().text_size(px(ui::T_MD)).text_color(accent).child("›").into_any_element(),
@@ -1964,7 +1974,7 @@ impl Render for Palette {
                 )
             }
         };
-        let hint = ui::key_words(self.hint());
+        let hint = ui::key_words(&crate::i18n::t(self.hint()));
         let mut context = KeyContext::new_with_defaults();
         context.add("Palette");
         if matches!(self.selected_item(), Some(Item::Quick(q)) if q.is_choice()) {
@@ -2127,36 +2137,53 @@ mod tests {
     fn palette(cx: &mut TestAppContext, kind: PaletteKind) -> Entity<Palette> {
         cx.update(|cx| cx.set_global(Settings::default()));
         let commands = vec![
-            Command { category: Category::Lines, label: "Duplicate Line".into(), action: Box::new(One), keys: None },
-            Command { category: Category::File, label: "Save".into(), action: Box::new(Two), keys: None },
+            Command {
+                category: Category::Lines,
+                label: "Duplicate Line".into(),
+                action: Box::new(One),
+                english: None,
+                keys: None,
+            },
+            Command {
+                category: Category::File,
+                label: "Save".into(),
+                action: Box::new(Two),
+                english: None,
+                keys: None,
+            },
             Command {
                 category: Category::View,
                 label: "Wrap Lines".into(),
                 action: Box::new(crate::menus::ToggleWordWrap),
+                english: None,
                 keys: None,
             },
             Command {
                 category: Category::View,
                 label: "Move Tab to the Right Side".into(),
                 action: Box::new(crate::workspace::MoveTabRight),
+                english: None,
                 keys: None,
             },
             Command {
                 category: Category::View,
                 label: "Use Paper Theme".into(),
                 action: Box::new(crate::workspace::UsePaperTheme),
+                english: None,
                 keys: None,
             },
             Command {
                 category: Category::Go,
                 label: "Go to Last Edit".into(),
                 action: Box::new(crate::workspace::CheckForUpdates),
+                english: None,
                 keys: None,
             },
             Command {
                 category: Category::Git,
                 label: "Push".into(),
                 action: Box::new(crate::workspace::WhatsNew),
+                english: None,
                 keys: None,
             },
         ];

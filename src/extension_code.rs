@@ -234,6 +234,32 @@ mod tests {
     }
 
     #[test]
+    fn a_module_starting_with_too_much_memory_is_stopped() {
+        // 20 000 pages of 64 KiB: 1.25 GB asked for up front, not grown into.
+        let code = Code::new(
+            br#"(module
+                (memory (export "memory") 20000)
+                (func (export "null_alloc") (param i32) (result i32) (i32.const 0))
+                (func (export "null_run") (param i32 i32) (result i64) (i64.const 0)))"#,
+        );
+        let error = code.run(&request("x")).unwrap_err();
+        assert!(error.contains("memory"), "{error}");
+    }
+
+    #[test]
+    fn endless_recursion_stops_the_command_not_null() {
+        let code = Code::new(
+            br#"(module
+                (memory (export "memory") 1)
+                (func $deeper (call $deeper))
+                (func (export "null_alloc") (param i32) (result i32) (i32.const 0))
+                (func (export "null_run") (param i32 i32) (result i64) (call $deeper) (i64.const 0)))"#,
+        );
+        let error = code.run(&request("x")).unwrap_err();
+        assert!(error.contains("stopped with an error"), "{error}");
+    }
+
+    #[test]
     fn code_asking_for_anything_is_refused() {
         let code = Code::new(&wat(r#"(module
                 (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))
