@@ -796,6 +796,9 @@ struct AiTaskRun {
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// Files you saved while it ran: their changes aren't the task's alone.
     yours: HashSet<PathBuf>,
+    /// The project as it was before the task (once copied): its changes shown in open
+    /// files as it works.
+    before: Option<Arc<crate::ai_task::Snapshot>>,
     /// A question the task waits on (may it run this?): where the answer goes.
     #[allow(clippy::type_complexity)]
     asking: Option<Arc<dyn Fn(Option<String>) + Send + Sync>>,
@@ -1953,10 +1956,23 @@ impl Workspace {
             crate::settings::use_project(&root, cx);
         }
         let changed: HashSet<&PathBuf> = visible.iter().collect();
+        // A task at work: what it changed so far, shown in the files open (not one you're
+        // editing: yours stays as you have it).
+        let before = match &self.ai_task {
+            Some(AiTaskRun { state: TaskState::Running, before: Some(before), .. }) => Some(before.clone()),
+            _ => None,
+        };
         for tab in &self.tabs {
             let Some(path) = tab.editor.read(cx).path().map(Path::to_path_buf) else { continue };
             if changed.contains(&path) {
-                tab.editor.update(cx, |editor, cx| editor.reload_from_disk(cx));
+                tab.editor.update(cx, |editor, cx| {
+                    editor.reload_from_disk(cx);
+                    if let Some(was) = before.as_ref().and_then(|b| b.before(&path))
+                        && !editor.buffer.is_dirty()
+                    {
+                        editor.show_live_changes(was.to_string(), cx);
+                    }
+                });
             } else if visible.iter().any(|v| path.starts_with(v)) {
                 // Its folder changed (deleted, renamed): only whether the file is still there.
                 tab.editor.update(cx, |editor, cx| editor.check_missing(cx));
@@ -6945,9 +6961,11 @@ impl Workspace {
                 let root = root.clone();
                 cx.background_executor().spawn(async move { crate::ai_task::Snapshot::take(&root) }).await
             };
+            let snapshot = Arc::new(snapshot);
             this.update(cx, |this, cx| {
                 if let Some(run) = &mut this.ai_task {
                     run.state = TaskState::Running;
+                    run.before = Some(snapshot.clone());
                 }
                 cx.notify();
             })
@@ -7011,6 +7029,7 @@ impl Workspace {
             child,
             stop,
             yours: HashSet::new(),
+            before: None,
             asking: None,
             _task: Some(task),
         });
@@ -7136,6 +7155,19 @@ impl Workspace {
     /// already open (unless you've edited it since), and, the bubble open (you're
     /// watching it), the first one opened too.
     fn show_task_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What was shown as it worked: the review takes over, or it ends (nothing left).
+        let reviewed: Vec<PathBuf> = match &self.ai_task {
+            Some(AiTaskRun { state: TaskState::Review(changes), .. }) => {
+                changes.iter().map(|c| c.path.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
+        for tab in &self.tabs {
+            let editor = tab.editor.read(cx);
+            if editor.live_review() && editor.path().is_none_or(|p| !reviewed.iter().any(|r| r == p)) {
+                tab.editor.update(cx, |editor, cx| editor.end_review(cx));
+            }
+        }
         let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
         let changes: Vec<_> =
             changes.iter().filter(|c| c.kind != crate::ai_task::ChangeKind::Deleted).cloned().collect();
@@ -7146,7 +7178,9 @@ impl Workspace {
                 .map(|t| t.editor.clone())
                 .filter(|e| {
                     let e = e.read(cx);
-                    e.path() == Some(change.path.as_path()) && !e.in_review() && !e.buffer.is_dirty()
+                    e.path() == Some(change.path.as_path())
+                        && (!e.in_review() || e.live_review())
+                        && !e.buffer.is_dirty()
                 })
                 .collect();
             for editor in open {
@@ -14866,6 +14900,7 @@ mod tests {
                 child: Default::default(),
                 stop: Default::default(),
                 yours: HashSet::new(),
+                before: None,
                 asking: None,
                 _task: None,
             });
@@ -14918,6 +14953,7 @@ mod tests {
                 child: Default::default(),
                 stop: Default::default(),
                 yours: HashSet::new(),
+                before: None,
                 asking: None,
                 _task: None,
             });
@@ -14942,6 +14978,65 @@ mod tests {
             assert!(w.ai_task.is_none(), "every change decided");
             assert!(w.ai_drawer.read(cx).review.is_empty());
         });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A task at work: a file open shows what it changed as it changes it, only to watch
+    /// (the caret where it was, ⇥ the code's); when it's done, the review takes over.
+    #[gpui::test]
+    fn a_task_s_changes_show_in_open_files_as_it_works(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("task-live-changes");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let root = dir.clone();
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
+        workspace.update_in(cx, |w, window, cx| {
+            w.ai_task = Some(AiTaskRun {
+                title: "shout".into(),
+                state: TaskState::Running,
+                child: Default::default(),
+                stop: Default::default(),
+                yours: HashSet::new(),
+                before: Some(Arc::new(crate::ai_task::Snapshot::take(&dir))),
+                asking: None,
+                _task: None,
+            });
+            w.open_file(file.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |w, _| w.active_editor().cloned().unwrap());
+        editor.update(cx, |e, cx| e.set_caret_point((2, 1), cx));
+        // The task writes; the watcher says so.
+        std::fs::write(&file, "one\nTWO\nthree\n").unwrap();
+        workspace.update(cx, |w, cx| w.files_changed(vec![file.clone()], cx));
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.buffer.to_string(), "one\nTWO\nthree\n");
+            assert!(e.live_review() && e.review_left() == 1, "shown as it works");
+            assert_eq!(e.caret_point(), (2, 1), "the caret stays");
+        });
+        // ⇥ types, as in any file: nothing's decided while it works.
+        editor.update_in(cx, |e, window, cx| window.focus(&e.focus_handle(cx)));
+        cx.simulate_keystrokes("tab");
+        editor.update(cx, |e, cx| {
+            assert_ne!(e.buffer.to_string(), "one\nTWO\nthree\n", "⇥ the code's while it works");
+            assert!(e.live_review());
+            assert!(e.revert_to_disk(cx));
+        });
+        // Done: the review takes over, to decide.
+        workspace.update_in(cx, |w, window, cx| {
+            let changes = w.ai_task.as_ref().and_then(|r| r.before.clone()).unwrap().changes(&dir);
+            w.task_finished(Ok("Shouted.".into()), changes, cx);
+            w.show_task_changes(window, cx);
+        });
+        editor.read_with(cx, |e, _| assert!(e.in_review() && !e.live_review(), "to decide now"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -16340,6 +16435,7 @@ mod tests {
                 child: Arc::default(),
                 stop: Arc::default(),
                 yours: HashSet::from([dir.join("b.txt")]),
+                before: None,
                 asking: None,
                 _task: None,
             });

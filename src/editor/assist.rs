@@ -939,7 +939,7 @@ impl Editor {
                 }
             }
             // (Text only looked at, as a commit has it: nothing to keep or undo.)
-            if let Some(index) = self.current_hunk().filter(|_| !self.view_only) {
+            if let Some(index) = self.current_hunk().filter(|_| !self.view_only && !review.live) {
                 let hunk = &review.hunks[index];
                 blocks.push(Block {
                     before_line: hunk.new.end.max(hunk.new.start),
@@ -1003,7 +1003,8 @@ impl Editor {
         if self.prompt.as_ref().is_some_and(|p| p.writing) {
             context.add("ai_writing");
         }
-        if self.review.is_some() {
+        // (A task's changes shown while it works: nothing to decide yet, ⇥ and Esc the code's.)
+        if self.review.as_ref().is_some_and(|r| !r.live) {
             context.add("review");
         }
         if self.note.is_some() {

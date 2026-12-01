@@ -37,6 +37,9 @@ pub(super) struct Review {
     revision: u64,
     /// An AI task's changes (Esc undoes them), not the file's own (Esc discards them).
     pub of_ai: bool,
+    /// A task still at work: its changes shown as they come, nothing to decide yet (the
+    /// keys stay the code's, the caret where it is).
+    pub live: bool,
 }
 
 /// The changes between two texts, by lines.
@@ -176,7 +179,7 @@ impl Editor {
             },
             _ => before,
         };
-        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: false });
+        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: false, live: false });
         self.refresh_review();
         if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
             self.review = None;
@@ -193,6 +196,27 @@ impl Editor {
             review.of_ai = true;
             self.rebuild_blocks();
         }
+    }
+
+    /// What a task still at work changed in this file so far, shown as a review is but
+    /// only to watch: the caret stays, the keys are the code's (see [`Review::live`]).
+    /// Shown again on each change on disk; the real review takes over when it's done.
+    pub fn show_live_changes(&mut self, before: String, cx: &mut Context<Self>) {
+        if self.notebook.is_some() || self.review.as_ref().is_some_and(|r| !r.live) {
+            return;
+        }
+        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: true, live: true });
+        self.refresh_review();
+        if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
+            self.review = None;
+        }
+        self.rebuild_blocks();
+        cx.notify();
+    }
+
+    /// Whether the changes shown are a task's still at work (see [`Self::show_live_changes`]).
+    pub fn live_review(&self) -> bool {
+        self.review.as_ref().is_some_and(|r| r.live)
     }
 
     /// What a review compares against (the text before the changes, those kept since in).

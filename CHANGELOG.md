@@ -32,7 +32,8 @@
     Task.
   - Tasks: their steps, the commands they run shown as commands, what they ask before
     acting (the command, or the change line by line; ⌘↵ allows), then every change,
-    line by line, in the files themselves (old struck through over new, ⇥ keeps the
+    line by line, in the files themselves: as it works in the files open (only to
+    watch: the caret stays, nothing's decided yet), then to decide (old struck through over new, ⇥ keeps the
     change at the caret, Esc undoes it, then on to the next file), and in the bubble for
     files not open, each kept or undone there, as git stages them.
   - Commands in a sandbox: Claude Code's (macOS, Linux) and Codex's run without asking
