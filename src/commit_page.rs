@@ -7,8 +7,8 @@ use crate::git::{self, CommitFile, LogCommit};
 use crate::theme::Theme;
 use crate::ui::{self, Pressable as _, px};
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel,
-    Task, Window, actions, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Task, Window,
+    actions, div, prelude::*,
 };
 use std::path::PathBuf;
 
@@ -298,8 +298,9 @@ impl Render for CommitPage {
                         button("commit-pick", "Cherry-Pick")
                             .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.cherry_pick(window, cx))),
                     )
-                    .child(ui::link("commit-copy", "Copy ID", &theme).px(px(6.)).text_size(px(ui::T_SM)).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(ui::link("commit-copy", "Copy ID", &theme).px(px(6.)).text_size(px(ui::T_SM)).on_press(
+                        &theme,
+                        cx.listener(|this, _: &(), _, cx| {
                             crate::system_clipboard::write(cx, ClipboardItem::new_string(this.commit.id.clone()));
                             cx.emit(CommitPageEvent::Said(format!("Copied {}.", this.commit.id)));
                         }),

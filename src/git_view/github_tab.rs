@@ -6,7 +6,7 @@ use super::{GitView, GitViewEvent};
 use crate::github::{self, Account, Checks, Issue, Pull};
 use crate::theme::Theme;
 use crate::ui::{self, Pressable as _, px};
-use gpui::{ClickEvent, Context, Window, div, prelude::*};
+use gpui::{Context, Window, div, prelude::*};
 
 gpui::actions!(git_view, [CreatePull, CancelPull]);
 
@@ -343,8 +343,9 @@ impl GitView {
             .child(chip("github-issues", format!("Issues {}", self.github.issues.len()), List::Issues, cx))
             .child(chip("github-for-you", format!("For you {for_you}"), List::ForYou, cx));
         let state_link = (self.github.list != List::ForYou).then(|| {
-            ui::link("github-state", other_state, &theme).px(px(10.)).pt(px(8.)).text_size(px(ui::T_XS)).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+            ui::link("github-state", other_state, &theme).px(px(10.)).pt(px(8.)).text_size(px(ui::T_XS)).on_press(
+                &theme,
+                cx.listener(|this, _: &(), _, cx| {
                     this.github.closed = !this.github.closed;
                     this.refresh_github(cx);
                 }),
@@ -498,8 +499,9 @@ impl GitView {
                             ),
                     )
                     .child(div().flex_1())
-                    .child(ui::link("github-cancel", "Cancel", theme).on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_pull(&CancelPull, window, cx)),
+                    .child(ui::link("github-cancel", "Cancel", theme).on_press(
+                        theme,
+                        cx.listener(|this, _: &(), window, cx| this.cancel_pull(&CancelPull, window, cx)),
                     ))
                     .child(
                         ui::primary_button(
@@ -513,10 +515,9 @@ impl GitView {
                             theme,
                         )
                         .when(ready, |b| {
-                            b.on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.create_pull(&CreatePull, window, cx)
-                                }),
+                            b.on_press(
+                                theme,
+                                cx.listener(|this, _: &(), window, cx| this.create_pull(&CreatePull, window, cx)),
                             )
                         }),
                     ),

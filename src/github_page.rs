@@ -9,8 +9,8 @@ use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
 use crate::ui::{self, Pressable as _, px};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Subscription,
-    Task, Window, actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Subscription, Task, Window,
+    actions, div, prelude::*,
 };
 use std::path::PathBuf;
 
@@ -648,8 +648,9 @@ impl Render for GitHubPage {
                             }
                             .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.merge(window, cx))),
                         )
-                        .child(ui::button("pull-approve", "Approve", &theme).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .child(ui::button("pull-approve", "Approve", &theme).on_press(
+                            &theme,
+                            cx.listener(|this, _: &(), _, cx| {
                                 let n = this.number;
                                 this.act(format!("Approved #{n}."), github::approve, cx)
                             }),
