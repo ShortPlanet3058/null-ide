@@ -27,6 +27,8 @@ pub enum Install {
     Dotnet(&'static str),
     /// Comes with its language's own kit (the Dart SDK...): installed with it.
     Sdk { name: &'static str, from: &'static str },
+    /// Installed by the person, as an extension says how (Null finds it on the PATH).
+    Yours(&'static str),
 }
 
 /// A server that's a program of its own, for each system.
@@ -372,13 +374,20 @@ pub const SERVERS: &[Server] = &[
     },
 ];
 
+/// Every server Null knows: those extensions bring first (one installed for a language is
+/// the one wanted), then Null's own.
+pub fn all() -> Vec<&'static Server> {
+    crate::extensions::servers().into_iter().chain(SERVERS.iter()).collect()
+}
+
 pub fn for_path(path: &Path) -> Option<&'static Server> {
     let name = path.file_name()?.to_str()?;
-    if let Some(server) = SERVERS.iter().find(|s| s.file_names.iter().any(|n| name.starts_with(n))) {
+    let all = all();
+    if let Some(server) = all.iter().find(|s| s.file_names.iter().any(|n| name.starts_with(n))) {
         return Some(server);
     }
     let ext = path.extension()?.to_str()?.to_lowercase();
-    SERVERS.iter().find(|s| s.extensions.contains(&ext.as_str()))
+    all.into_iter().find(|s| s.extensions.contains(&ext.as_str()))
 }
 
 /// The id servers use for a file's language.
@@ -416,7 +425,7 @@ pub fn language_id(path: &Path) -> &'static str {
         "dockerfile" => "dockerfile",
         "cs" | "csx" => "csharp",
         "dart" => "dart",
-        _ => "plaintext",
+        other => crate::extensions::language_id(other).unwrap_or("plaintext"),
     }
 }
 
@@ -516,6 +525,7 @@ pub fn can_install(server: &Server) -> Result<(), String> {
             Err(format!("{} needs the .NET SDK to install. Get it from dot.net, then try again.", server.name))
         }
         Install::Sdk { name, from } => Err(format!("{} comes with {name}: install it from {from}.", server.label)),
+        Install::Yours(how) => Err(format!("{} is yours to install: {how}", server.name)),
         _ => Ok(()),
     }
 }
@@ -593,7 +603,7 @@ pub fn install(server: &Server) -> Result<(), String> {
             let target = dir.join("dotnet");
             run(&tool("dotnet")?, &["tool", "install", package, "--tool-path", &target.to_string_lossy()], &[])
         }
-        Install::Xcode | Install::XcodeElse(_) | Install::Sdk { .. } => {
+        Install::Xcode | Install::XcodeElse(_) | Install::Sdk { .. } | Install::Yours(_) => {
             Err(can_install(server).err().unwrap_or_default())
         }
     }?;
@@ -654,6 +664,7 @@ pub fn can_install_for(server: &Server, root: &Path) -> Result<(), String> {
         Install::Sdk { name, from } => {
             Err(format!("{} comes with {name}: install it {place}, from {from}.", server.label))
         }
+        Install::Yours(how) => Err(format!("{} is yours to install {place}: {how}", server.name)),
         Install::Download(d) if linux_asset(d).is_none() => Err(format!("There's no Linux build of {}.", server.name)),
         _ => Ok(()),
     }
@@ -763,7 +774,7 @@ fn install_script(server: &Server) -> Result<String, String> {
         Install::Dotnet(package) => {
             format!("set -e; {home}dotnet tool install {package} --tool-path \"$N/servers/dotnet\"")
         }
-        Install::Xcode | Install::XcodeElse(_) | Install::Sdk { .. } => {
+        Install::Xcode | Install::XcodeElse(_) | Install::Sdk { .. } | Install::Yours(_) => {
             return Err(format!("{} is installed inside WSL with its own packages.", server.name));
         }
     })

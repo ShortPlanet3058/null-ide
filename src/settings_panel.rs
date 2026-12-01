@@ -84,11 +84,12 @@ pub enum Section {
     Languages,
     Ai,
     Keyboard,
+    Extensions,
 }
 
 impl Section {
-    const ALL: [Section; 5] =
-        [Section::Appearance, Section::Editor, Section::Languages, Section::Ai, Section::Keyboard];
+    const ALL: [Section; 6] =
+        [Section::Appearance, Section::Editor, Section::Languages, Section::Ai, Section::Keyboard, Section::Extensions];
 
     fn label(self) -> &'static str {
         match self {
@@ -97,8 +98,21 @@ impl Section {
             Section::Languages => "Language servers",
             Section::Ai => "AI",
             Section::Keyboard => "Keyboard",
+            Section::Extensions => "Extensions",
         }
     }
+}
+
+/// An extension turned on, or off.
+fn toggle_extension(id: &str, cx: &mut App) {
+    let id = id.to_string();
+    settings::update(cx, move |s| {
+        if let Some(at) = s.disabled_extensions.iter().position(|d| *d == id) {
+            s.disabled_extensions.remove(at);
+        } else {
+            s.disabled_extensions.push(id);
+        }
+    });
 }
 
 /// "Also ⌘+ and ⌘−": a phrase followed by the keys of some actions.
@@ -150,6 +164,14 @@ pub struct SettingsPanel {
     /// An agent's models (ACP's), as it says them: None while it's asked.
     agent_models: Option<Result<Vec<(String, String)>, String>>,
     _agent_task: Option<gpui::Task<()>>,
+    /// Extensions: where to install one from (a GitHub link, an archive's address), what's
+    /// being done, what came of it, and the catalog (None while it's asked).
+    extension_from: Entity<TextInput>,
+    extension_busy: Option<String>,
+    extension_said: Option<Result<String, String>>,
+    catalog: Option<Result<Vec<crate::extensions::Listed>, String>>,
+    _extension_task: Option<gpui::Task<()>>,
+    _catalog_task: Option<gpui::Task<()>>,
     _ollama_task: Option<gpui::Task<()>>,
     /// Waiting for new keys for shortcut `ix` (Keyboard): the next keystroke, caught before
     /// anything else sees it, becomes its shortcut.
@@ -242,6 +264,12 @@ impl SettingsPanel {
             ollama_models: Vec::new(),
             agent_models: None,
             _agent_task: None,
+            extension_from: cx.new(|cx| TextInput::new("A GitHub link, or an archive's address (.zip)", cx)),
+            extension_busy: None,
+            extension_said: None,
+            catalog: None,
+            _extension_task: None,
+            _catalog_task: None,
             _ollama_task: None,
             _subscriptions: subscriptions,
         };
@@ -335,6 +363,7 @@ impl SettingsPanel {
             Section::Languages => self.languages(cx),
             Section::Ai => self.ai(cx),
             Section::Keyboard => self.keyboard(window, cx),
+            Section::Extensions => self.extensions(cx),
         }
     }
 
@@ -1179,7 +1208,7 @@ impl SettingsPanel {
                 .child("Completions, errors, info on hover and go to definition. Null installs them in its own folder, never on the system.")
                 .into_any_element(),
         ];
-        for (i, server) in crate::servers::SERVERS.iter().enumerate() {
+        for (i, server) in crate::servers::all().into_iter().enumerate() {
             let state = self.lsp.read(cx).install_state(server.name);
             let found = crate::servers::find(server);
             let (detail, control): (String, AnyElement) = match (state, &found) {
@@ -1233,6 +1262,237 @@ impl SettingsPanel {
             rows.push(Self::row(server.label, Some(&detail), control, &theme));
         }
         rows
+    }
+
+    /// Extensions: those installed (on or off, removed), the catalog's, and from elsewhere.
+    fn extensions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.global::<Theme>().clone();
+        let mut rows = vec![
+            Self::heading("Extensions", &theme),
+            div()
+                .pt(px(6.))
+                .text_size(px(ui::T_SM))
+                .text_color(theme.muted)
+                .child("Themes, languages, language servers, snippets, shortcuts and commands made by others. A command is given only the text it works on: no files, no network, no programs.")
+                .into_any_element(),
+        ];
+        if let Some(busy) = &self.extension_busy {
+            rows.push(
+                div()
+                    .pt(px(8.))
+                    .text_size(px(ui::T_MD))
+                    .text_color(theme.foreground)
+                    .child(busy.clone())
+                    .into_any_element(),
+            );
+        } else if let Some(said) = &self.extension_said {
+            let (text, color) = match said {
+                Ok(text) => (text.clone(), theme.git_added),
+                Err(text) => (text.clone(), theme.error),
+            };
+            rows.push(div().pt(px(8.)).text_size(px(ui::T_MD)).text_color(color).child(text).into_any_element());
+        }
+        let installed = crate::extensions::installed();
+        let disabled = cx.global::<Settings>().disabled_extensions.clone();
+        if installed.is_empty() {
+            rows.push(Self::row(
+                "Installed",
+                Some("None yet: from the catalog below, a GitHub link or a folder"),
+                div(),
+                &theme,
+            ));
+        }
+        for (i, extension) in installed.iter().enumerate() {
+            let on = !disabled.contains(&extension.id);
+            let mut detail = format!("{} · brings {}", extension.version, extension.brings());
+            if let Some(author) = &extension.author {
+                detail = format!("by {author} · {detail}");
+            }
+            if !extension.description.is_empty() {
+                detail = format!("{} · {detail}", extension.description);
+            }
+            if !extension.problems.is_empty() {
+                detail.push_str(&format!(" · {}", extension.problems.join("; ")));
+            }
+            let id = extension.id.clone();
+            let remove_id = extension.id.clone();
+            let page = extension.repository.clone().filter(|r| r.starts_with("https://"));
+            let control =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when_some(page, |d, page| {
+                        d.child(
+                            Self::button(("extension-page", i), "Page", &theme)
+                                .active(|s| s.opacity(0.7))
+                                .on_click(move |_, _, cx| cx.open_url(&page)),
+                        )
+                    })
+                    .child(Self::button(("extension-remove", i), "Remove", &theme).active(|s| s.opacity(0.7)).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_extension(&remove_id, cx)),
+                    ))
+                    .child(
+                        by_keys(div().id(("extension-on", i)), &theme)
+                            .cursor_pointer()
+                            .p(px(1.))
+                            .child(ui::switch(on, &theme))
+                            .active(|s| s.opacity(0.7))
+                            .on_action(cx.listener({
+                                let id = id.clone();
+                                move |_, _: &Activate, _, cx| toggle_extension(&id, cx)
+                            }))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| toggle_extension(&id, cx))),
+                    );
+            rows.push(Self::row(&extension.name, Some(&detail), control, &theme));
+        }
+        // From elsewhere: a link, or a folder (an extension being made).
+        rows.push(Self::stacked_row(
+            "Install from a link or a folder",
+            Some("A GitHub repository (its latest release), a .zip's address, or a folder holding an extension.json"),
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(Self::wide_field(&self.extension_from, &theme)))
+                .child(Self::button("extension-install-link", "Install", &theme).active(|s| s.opacity(0.7)).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let address = this.extension_from.read(cx).text().trim().to_string();
+                        if !address.is_empty() {
+                            this.install_extension(address, None, cx);
+                        }
+                    }),
+                ))
+                .child(
+                    Self::button("extension-install-folder", "From a Folder…", &theme)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.install_extension_folder(cx))),
+                ),
+            &theme,
+        ));
+        rows.push(Self::heading("Catalog", &theme));
+        match &self.catalog {
+            None => rows.push(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.muted)
+                    .child("Looking it up…")
+                    .into_any_element(),
+            ),
+            Some(Err(why)) => rows.push(
+                div().pt(px(6.)).text_size(px(ui::T_SM)).text_color(theme.muted).child(why.clone()).into_any_element(),
+            ),
+            Some(Ok(listed)) if listed.is_empty() => rows.push(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.muted)
+                    .child("Nothing listed yet.")
+                    .into_any_element(),
+            ),
+            Some(Ok(listed)) => {
+                for (i, entry) in listed.iter().enumerate() {
+                    let have = installed.iter().find(|e| e.id == entry.id).map(|e| e.version.clone());
+                    let mut detail = entry.description.clone();
+                    if let Some(author) = &entry.author {
+                        detail = format!("{detail} · by {author}");
+                    }
+                    if !entry.brings.is_empty() {
+                        detail = format!("{detail} · {}", entry.brings.join(", "));
+                    }
+                    let control: AnyElement = match have {
+                        Some(version) if version == entry.version => {
+                            div().text_size(px(ui::T_MD)).text_color(theme.muted).child("Installed").into_any_element()
+                        }
+                        have => {
+                            let label = if have.is_some() { "Update" } else { "Install" };
+                            let (download, sha) = (entry.download.clone(), entry.sha256.clone());
+                            Self::button(("extension-catalog", i), label, &theme)
+                                .active(|s| s.opacity(0.7))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.install_extension(download.clone(), Some(sha.clone()), cx)
+                                }))
+                                .into_any_element()
+                        }
+                    };
+                    rows.push(Self::row(&entry.name, Some(&detail), control, &theme));
+                }
+            }
+        }
+        rows
+    }
+
+    /// The catalog, asked for once Settings shows Extensions.
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.catalog.is_some() || self._catalog_task.is_some() {
+            return;
+        }
+        self._catalog_task = Some(cx.spawn(async move |this, cx| {
+            let listed = cx.background_executor().spawn(async { crate::extensions::catalog() }).await;
+            this.update(cx, |this, cx| {
+                this.catalog = Some(listed);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Installs from a link (`sha256`: the catalog's, checked), or a folder's path typed.
+    fn install_extension(&mut self, address: String, sha256: Option<String>, cx: &mut Context<Self>) {
+        if self.extension_busy.is_some() {
+            return;
+        }
+        self.extension_busy = Some("Installing…".into());
+        self.extension_said = None;
+        cx.notify();
+        self._extension_task = Some(cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let folder = std::path::Path::new(&address);
+                    if folder.is_dir() {
+                        crate::extensions::install_folder(folder)
+                    } else {
+                        crate::extensions::install_from(&address, sha256.as_deref())
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| this.extension_done(done.map(|id| format!("Installed {id}.")), cx)).ok();
+        }));
+    }
+
+    fn install_extension_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Install".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| this.install_extension(folder.display().to_string(), None, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn remove_extension(&mut self, id: &str, cx: &mut Context<Self>) {
+        let done = crate::extensions::remove(id).map(|()| format!("Removed {id} (it's in the Trash)."));
+        self.extension_done(done, cx);
+    }
+
+    fn extension_done(&mut self, done: Result<String, String>, cx: &mut Context<Self>) {
+        self.extension_busy = None;
+        let failed = settings::extensions_changed(cx);
+        self.extension_said = Some(match (done, failed.is_empty()) {
+            (Ok(said), true) => Ok(said),
+            (Ok(said), false) => Err(format!("{said} Some can't be read: {}", failed.join("; "))),
+            (Err(why), _) => Err(why),
+        });
+        if self.extension_said.as_ref().is_some_and(Result::is_ok) {
+            self.extension_from.update(cx, |input, cx| input.set_text("", cx));
+        }
+        cx.notify();
     }
 
     fn ai(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1862,6 +2122,10 @@ impl Focusable for SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (The catalog, asked for the first time Extensions shows.)
+        if self.section == Section::Extensions {
+            self.load_catalog(cx);
+        }
         // The provider can change elsewhere (the palette); keep the fields in step.
         let ai = &cx.global::<Settings>().ai;
         if ai.provider != self.fields_for || ai.suggestion_provider() != self.suggestions_for {
