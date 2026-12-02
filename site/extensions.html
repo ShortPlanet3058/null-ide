@@ -48,7 +48,8 @@
       const list = document.getElementById("catalog");
       const item = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
       try {
-        const listed = await (await fetch("extensions/index.json", { cache: "no-cache" })).json();
+        const data = await (await fetch("extensions/index.json", { cache: "no-cache" })).json();
+        const listed = Array.isArray(data) ? data : (data.extensions || []);
         list.replaceChildren(...listed.map((x) => {
           const li = item("li", "ext");
           const head = item("div", "ext-head");
