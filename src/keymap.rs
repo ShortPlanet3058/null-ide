@@ -190,6 +190,7 @@ pub fn register(keymap: Keymap, cx: &mut App) {
     cx.set_global(Epoch(next));
     cx.clear_key_bindings();
     crate::editor::bind_keys(cx);
+    crate::pdf_view::bind_keys(cx);
     crate::workspace::bind_keys(cx);
     crate::file_tree::bind_keys(cx);
     crate::find_bar::bind_keys(cx);
@@ -204,6 +205,8 @@ pub fn register(keymap: Keymap, cx: &mut App) {
     crate::github_page::bind_keys(cx);
     crate::settings_panel::bind_keys(cx);
     crate::welcome::bind_keys(cx);
+    crate::ui::bind_control_keys(cx);
+    crate::ai_drawer::bind_keys(cx);
     crate::editor::bind_refactor_keys(cx);
     crate::editor::bind_ai_keys(cx);
     // After the text field's keys, so ←→ can change a choice in the palette.

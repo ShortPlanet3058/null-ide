@@ -142,6 +142,12 @@ impl TextInput {
         }
     }
 
+    /// A field Tab stops at, among a panel's controls.
+    pub fn tab_stop(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_stop(true);
+        self
+    }
+
     /// A field of several lines, wrapped to its width: it grows with them, up to `MAX_ROWS`.
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
@@ -846,7 +852,7 @@ impl Element for TextInputElement {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            (input.placeholder.clone(), theme.faint)
+            (crate::i18n::t(input.placeholder.clone()), theme.faint)
         } else if input.masked {
             (SharedString::from("•".repeat(input.content.chars().count())), style.color)
         } else {

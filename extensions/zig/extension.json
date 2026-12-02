@@ -1,0 +1,36 @@
+{
+  // An example: Zig's colours, a theme, snippets and its language server.
+  "id": "zig",
+  "name": "Zig",
+  "version": "0.1.0",
+  "description": "Zig's colours, snippets and its language server (zls)",
+  "author": "Null",
+  "repository": "https://github.com/ShortPlanet3058/null-ide",
+  "themes": { "Zig Night": "themes/zig-night.json" },
+  "snippets": ["snippets/zig.code-snippets"],
+  "languages": [
+    {
+      "name": "Zig",
+      "extensions": ["zig", "zon"],
+      "line_comment": ["//"],
+      "quotes": "\"'",
+      "keywords": [
+        "const", "var", "fn", "pub", "return", "if", "else", "while", "for", "switch",
+        "break", "continue", "defer", "errdefer", "try", "catch", "orelse", "struct",
+        "enum", "union", "error", "comptime", "inline", "test", "null", "undefined",
+        "true", "false", "and", "or", "unreachable", "usingnamespace", "export", "extern"
+      ]
+    }
+  ],
+  "servers": [
+    {
+      "name": "zls",
+      "label": "Zig",
+      "extensions": ["zig", "zon"],
+      "language_id": "zig",
+      "program": "zls",
+      "install": { "yours": "install zls from github.com/zigtools/zls (or brew install zls)" }
+    }
+  ],
+  "keys": {}
+}

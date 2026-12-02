@@ -4,9 +4,11 @@
 // for what they print).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod acp;
 mod ai;
 mod ai_agent;
 mod ai_context;
+mod ai_drawer;
 mod ai_task;
 mod ai_usage;
 mod askpass;
@@ -27,6 +29,9 @@ mod editor;
 mod element;
 mod emmet;
 mod encoding;
+mod extension_code;
+mod extensions;
+mod features;
 mod file_icons;
 mod file_style;
 mod file_tree;
@@ -40,12 +45,14 @@ mod github;
 mod github_page;
 mod highlight;
 mod html_markdown;
+mod i18n;
 mod instance;
 mod json_format;
 mod key_prompt;
 mod keymap;
 mod languages;
 mod launch;
+mod live_preview;
 mod local_history;
 mod lsp;
 mod lsp_store;
@@ -61,6 +68,7 @@ mod notebook;
 mod ollama;
 mod outline;
 mod palette;
+mod pdf_view;
 mod preview;
 mod problem_matcher;
 mod project_fs;
@@ -749,6 +757,9 @@ fn main() {
         // An update put in place at the last quit leaves its files.
         std::thread::spawn(updates::tidy);
         settings::init(cx);
+        // Extensions installed, read before what they bring is asked for (keys, themes).
+        extensions::reload(&cx.global::<settings::Settings>().disabled_extensions);
+        i18n::use_language(cx.global::<settings::Settings>().interface_language.as_deref());
         find_bar::init(cx);
         keymap::register(cx.global::<settings::Settings>().keymap, cx);
         // ⌘Q with no window focused still asks about unsaved changes, in the main window.

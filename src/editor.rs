@@ -12,6 +12,7 @@ mod completion;
 mod conflicts;
 mod counterpart;
 mod cursors;
+mod extension_run;
 mod fixes;
 mod fold;
 mod ghost;
@@ -42,7 +43,7 @@ pub use assist::{Block, BlockKind};
 pub use bookmarks::{NextBookmark, PreviousBookmark, ToggleBookmark};
 pub use breakpoints::{BreakWhen, Breakpoint, ToggleBreakpoint};
 pub use completion::CompletionMenu;
-pub use notes::{AddNote, LineNote};
+pub use notes::{AddNote, KeepAnswerAsNote, LineNote, RemoveAiNoteHere, ReplyToNoteHere};
 
 /// Markdown for `html` copied along with `text`, when it's the same words (not left over
 /// from an earlier copy) and says more than the plain text does.
@@ -78,6 +79,7 @@ pub fn fill_snippet(snippet: &str, here: &crate::snippets::Here) -> String {
 pub use conflicts::{Conflict, NextConflict, PreviousConflict};
 pub use counterpart::{SwitchSourceHeader, has_counterpart};
 pub use cursors::Cursor;
+pub use extension_run::RunExtensionCommand;
 pub use fixes::QuickFix;
 pub use fold::{Fold, FoldAll, FoldLevel1, FoldLevel2, FoldLevel3, Unfold, UnfoldAll};
 pub use ghost::{AcceptGhost, AcceptGhostLine, AcceptGhostWord, NextGhost};
@@ -125,7 +127,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-actions!(markdown_preview, [ToggleMarkdownPreview]);
+actions!(markdown_preview, [ToggleMarkdownPreview, NextLink, PreviousLink, OpenLink]);
+// Shift+F10: the text's menu at the caret, as a right-click opens it under the pointer.
+actions!(editor_menu, [ShowTextMenu, ReviewChangesHere]);
 
 actions!(
     file_style,
@@ -259,6 +263,13 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-shift-v", ToggleMarkdownPreview, ctx),
         KeyBinding::new("escape", ToggleMarkdownPreview, Some("MarkdownPreview")),
+        KeyBinding::new("space", PageDown, Some("MarkdownPreview")),
+        KeyBinding::new("shift-f10", ShowTextMenu, ctx),
+        KeyBinding::new("shift-space", PageUp, Some("MarkdownPreview")),
+        // The page's links, with the keys: Tab and Shift+Tab light one, Return opens it.
+        KeyBinding::new("tab", NextLink, Some("MarkdownPreview")),
+        KeyBinding::new("shift-tab", PreviousLink, Some("MarkdownPreview")),
+        KeyBinding::new("enter", OpenLink, Some("MarkdownPreview")),
     ]);
     let mut keys = vec![
         KeyBinding::new("left", MoveLeft, ctx),
@@ -452,10 +463,17 @@ pub enum EditorEvent {
         position: lsp_types::Position,
         new_name: String,
     },
+    /// A change of a review was kept or undone (others may be left).
+    ReviewMoved,
     /// Every change of a review was kept or undone.
     Reviewed,
     /// A thread's Reply clicked (a pull request's review comments): its id.
     ReplyAsked(u64),
+    /// ⌘I's answer, to carry on in the AI drawer.
+    ContinueInDrawer {
+        question: String,
+        answer: String,
+    },
     /// Files dropped from the Finder on a Markdown file, at char offset `at`: the workspace
     /// puts links to them there.
     FilesDropped {
@@ -577,6 +595,8 @@ pub struct Editor {
     measuring_longest: Option<Task<()>>,
     /// Set for an image or a file that isn't text, shown instead of the text.
     pub preview: Option<crate::preview::Preview>,
+    /// A PDF's pages, once shown (see `pdf_view`).
+    pdf_view: Option<Entity<crate::pdf_view::PdfView>>,
     /// What a tab with no file is called, when it's one Null opened ("Language server log").
     pub untitled_name: Option<String>,
     /// A file that isn't text, as its bytes (the first `HEX_LIMIT` of them), to show in hex.
@@ -625,6 +645,10 @@ pub struct Editor {
     followed_line: Option<usize>,
     /// The preview was scrolled by hand: its source beside it follows (once).
     preview_scrolled: bool,
+    /// The preview's links as last drawn (each one's block and address), and the one the
+    /// keys are on.
+    preview_links: Vec<(usize, String)>,
+    preview_link: Option<usize>,
     pub(crate) reading_scroll: gpui::ScrollHandle,
     /// The merge conflicts in the text, and the revision they were found at.
     conflicts: std::cell::RefCell<(u64, std::rc::Rc<[Conflict]>)>,
@@ -882,6 +906,16 @@ fn disk_stamp(path: &Path) -> Option<DiskStamp> {
 }
 
 /// Whether `path` is a Jupyter notebook's, by its name.
+/// How many changes (runs of lines) there are from `before` to `after`.
+pub use review::{hunks, kept, undone};
+
+/// A web page, which the browser shows (Preview in Browser).
+pub fn is_web_page(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
 fn is_notebook_path(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
 }
@@ -986,6 +1020,7 @@ impl Editor {
             longest_line: std::cell::Cell::new((u64::MAX, 0)),
             measuring_longest: None,
             preview: None,
+            pdf_view: None,
             untitled_name: None,
             binary: None,
             server_image: None,
@@ -1007,6 +1042,8 @@ impl Editor {
             notebook: None,
             followed_line: None,
             preview_scrolled: false,
+            preview_links: Vec::new(),
+            preview_link: None,
             reading_scroll: gpui::ScrollHandle::new(),
             conflicts: std::cell::RefCell::new((u64::MAX, std::rc::Rc::from([]))),
             finding_conflicts: None,
@@ -3236,7 +3273,11 @@ impl Editor {
             return;
         };
         if let Err(error) = crate::project_fs::write(&target, &image.bytes) {
-            return self.show_notice(at, format!("Couldn't save the image: {error}"), cx);
+            return self.show_notice(
+                at,
+                crate::i18n::t_with("Couldn't save the image: {error}", &[("error", &error.to_string())]),
+                cx,
+            );
         }
         let link = crate::markdown_view::link_to(&dir, &target);
         self.single_cursor();
@@ -3394,7 +3435,10 @@ impl Editor {
             return;
         }
         if let Err(c) = crate::encoding::encode(&self.buffer.to_string(), encoding) {
-            let message = format!("{} can't hold “{c}”: the file stays {}.", encoding.label(), self.encoding.label());
+            let message = crate::i18n::t_with(
+                "{0} can't hold “{c}”: the file stays {1}.",
+                &[("0", (encoding.label())), ("c", &c.to_string()), ("1", (self.encoding.label()))],
+            );
             return self.show_notice(self.selection.head, message, cx);
         }
         self.encoding = encoding;
@@ -3427,7 +3471,7 @@ impl Editor {
         }
         let bytes = crate::project_fs::read(&path).map_err(|_| "The file couldn't be read.".to_string())?;
         let text = crate::encoding::decode_exactly(&bytes, encoding)
-            .ok_or_else(|| format!("This file isn't {} text.", encoding.label()))?;
+            .ok_or_else(|| crate::i18n::t_with("This file isn't {0} text.", &[("0", (encoding.label()))]))?;
         // Text after all: shown, and written, as text is (its line endings, its indentation).
         if self.preview.take().is_some() {
             self.binary = None;
@@ -3576,8 +3620,9 @@ impl Editor {
             Err(c) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let encoding = self.encoding.label();
-                cx.emit(EditorEvent::SaveFailed(format!(
-                    "Couldn't save {name}: {encoding} has no “{c}”. Click {encoding} below to save it as UTF-8."
+                cx.emit(EditorEvent::SaveFailed(crate::i18n::t_with(
+                    "Couldn't save {name}: {encoding} has no “{c}”. Click {encoding} below to save it as UTF-8.",
+                    &[("name", &name.to_string()), ("encoding", encoding), ("c", &c.to_string())],
                 )));
                 return false;
             }
@@ -3600,7 +3645,10 @@ impl Editor {
             }
             Err(err) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                cx.emit(EditorEvent::SaveFailed(format!("Couldn't save {name}: {err}")));
+                cx.emit(EditorEvent::SaveFailed(crate::i18n::t_with(
+                    "Couldn't save {name}: {err}",
+                    &[("name", &name.to_string()), ("err", &err.to_string())],
+                )));
                 false
             }
         }
@@ -3768,7 +3816,11 @@ impl Editor {
                             .max_w(px(320.))
                             .max_h(px(220.))
                             .object_fit(gpui::ObjectFit::ScaleDown)
-                            .with_fallback(move || div().child(format!("Couldn't show {name}")).into_any_element()),
+                            .with_fallback(move || {
+                                div()
+                                    .child(crate::i18n::t_with("Couldn't show {name}", &[("name", &name.to_string())]))
+                                    .into_any_element()
+                            }),
                     )
                     .child(div().text_size(px(ui::T_SM)).text_color(theme.faint).child(about))
             }));
@@ -4415,8 +4467,14 @@ impl Editor {
         self.close_fixes(cx);
     }
 
+    /// F12 (⌘-click's key): a link at the caret is followed (Markdown's, a URL in a
+    /// comment), else the definition of the name there.
     fn go_to_definition(&mut self, _: &GoToDefinition, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_definition_at(self.selection.head, cx);
+        let at = self.selection.head;
+        match self.link_under(at) {
+            Some((_, target)) => self.follow_link(target, cx),
+            None => self.go_to_definition_at(at, cx),
+        }
     }
 
     fn peek_definition(&mut self, _: &PeekDefinition, _: &mut Window, cx: &mut Context<Self>) {
@@ -4479,6 +4537,24 @@ impl Editor {
             }
         }
         cx.notify();
+    }
+
+    /// The file's changes since the last commit, to keep (⇥) or take back (Esc), from the
+    /// caret's line: what a click on a change's mark does.
+    fn review_changes_here(&mut self, _: &ReviewChangesHere, _: &mut Window, cx: &mut Context<Self>) {
+        if self.git_base.is_none() {
+            let at = self.selection.head;
+            return self.show_notice(at, "No changes since the last commit here.".into(), cx);
+        }
+        let line = self.buffer.point(self.selection.head).0;
+        self.review_change_at(line, cx);
+    }
+
+    /// The text's menu at the caret (Shift+F10), its first item ready for Return.
+    fn show_text_menu_at_caret(&mut self, _: &ShowTextMenu, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.selection.head;
+        let Some(caret) = self.caret_bounds(at) else { return };
+        cx.emit(EditorEvent::TextMenu(caret.bottom_left(), at));
     }
 
     /// Screen bounds of the caret position at `offset`, if it was drawn last frame.
@@ -4739,6 +4815,17 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keys_back_after_writing(window, cx);
         if let Some(preview) = &self.preview {
+            // A PDF: its pages.
+            if let Some(path) = self.path.clone().filter(|p| crate::pdf_view::is_pdf(p))
+                && !matches!(preview, crate::preview::Preview::Unreadable { .. })
+            {
+                let focus = self.focus_handle.clone();
+                let view = self
+                    .pdf_view
+                    .get_or_insert_with(|| cx.new(|cx| crate::pdf_view::PdfView::new(path, focus, cx)))
+                    .clone();
+                return view.into_any_element();
+            }
             return self.render_preview(preview, cx);
         }
         if let Some(opening) = &self.opening {
@@ -4756,7 +4843,10 @@ impl Render for Editor {
                 .items_center()
                 .justify_center()
                 .text_color(theme.muted)
-                .child(format!("Opening {name}{size}…"))
+                .child(crate::i18n::t_with(
+                    "Opening {name}{size}…",
+                    &[("name", &name.to_string()), ("size", &size.to_string())],
+                ))
                 .into_any_element();
         }
         if self.reading && self.is_svg() {
@@ -4868,6 +4958,8 @@ impl Render for Editor {
             .on_action(cx.listener(|this, a: &ReopenWithEncoding, _, cx| this.reopen_with(a.encoding, cx)))
             .on_action(cx.listener(|this, a: &SaveWithEncoding, _, cx| this.set_encoding(a.encoding, cx)))
             .on_action(cx.listener(Self::toggle_markdown_preview))
+            .on_action(cx.listener(Self::show_text_menu_at_caret))
+            .on_action(cx.listener(Self::review_changes_here))
             .on_action(cx.listener(Self::keep_hunk))
             .on_action(cx.listener(Self::undo_hunk))
             .on_action(cx.listener(Self::fold))
@@ -4903,6 +4995,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::toggle_breakpoint))
             .on_action(cx.listener(Self::toggle_bookmark))
             .on_action(cx.listener(Self::add_note))
+            .on_action(cx.listener(Self::keep_answer_by_keys))
+            .on_action(cx.listener(Self::reply_here))
+            .on_action(cx.listener(Self::remove_ai_note_here))
             .on_action(cx.listener(Self::next_bookmark))
             .on_action(cx.listener(Self::previous_bookmark))
             .on_action(cx.listener(Self::expand_selection))
@@ -4942,6 +5037,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::reverse_lines))
             .on_action(cx.listener(Self::remove_duplicate_lines))
             .on_action(cx.listener(Self::sort_lines))
+            .on_action(cx.listener(Self::run_extension_command))
             .on_action(cx.listener(Self::select_to_bracket))
             .on_action(cx.listener(Self::duplicate_selection))
             .on_action(cx.listener(Self::trim_trailing_whitespace))
@@ -5079,21 +5175,48 @@ impl Editor {
         if self.is_prose() { settings.wrap_prose } else { settings.word_wrap_for(self.language_name()) }
     }
 
+    /// Whether the file has a reading view here (⌘⇧V).
+    pub fn has_preview(&self) -> bool {
+        self.is_markdown() || self.is_svg() || self.is_notebook()
+    }
+
     pub fn is_markdown(&self) -> bool {
         self.language().is_some_and(|l| l.name == "Markdown")
     }
 
-    /// ⌘⇧V: Markdown as it reads, or back to its source.
+    /// ⌘⇧V: Markdown as it reads, or back to its source. A web page: in the browser.
     pub fn toggle_markdown_preview(&mut self, _: &ToggleMarkdownPreview, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_markdown() && !self.is_svg() && !self.is_notebook() && !self.reading {
+        if self.path().is_some_and(is_web_page) && !self.reading {
+            window.dispatch_action(Box::new(crate::workspace::PreviewInBrowser), cx);
+            return;
+        }
+        if !self.has_preview() && !self.reading {
             let at = self.selection.head;
-            return self.show_notice(at, "The preview is for Markdown, SVG and notebook files.".into(), cx);
+            return self.show_notice(at, "The preview is for Markdown, SVG, notebook and web pages.".into(), cx);
         }
         self.reading = !self.reading;
+        self.preview_link = None;
         self.close_completion(cx);
         self.close_hover(cx);
         window.focus(&self.focus_handle);
         cx.notify();
+    }
+
+    /// The preview scrolled by `by` pixels down (up when negative), within its ends.
+    fn scroll_reading(&mut self, by: Option<f32>, cx: &mut Context<Self>) {
+        let Some(by) = by else { return };
+        let max = f32::from(self.reading_scroll.max_offset().height);
+        let now = -f32::from(self.reading_scroll.offset().y);
+        let to = (now + by).clamp(0., max.max(0.));
+        self.reading_scroll.set_offset(gpui::point(px(0.), px(-to)));
+        self.preview_scrolled = true;
+        cx.notify();
+    }
+
+    /// A page of the preview down (or up), keeping a line of the last in sight.
+    fn scroll_reading_page(&mut self, pages: f32, cx: &mut Context<Self>) {
+        let height = f32::from(self.reading_scroll.bounds().size.height);
+        self.scroll_reading(Some(pages * (height - 48.).max(48.)), cx);
     }
 
     /// The source's first line on screen, for a preview beside it to follow.
@@ -5153,6 +5276,45 @@ impl Editor {
     }
 
     /// In the preview: to the heading whose anchor is `anchor` (a `#section` link).
+    /// Tab or Shift+Tab in the preview: the next (or last) link lit, brought into sight.
+    fn step_preview_link(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.preview_links.len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.preview_link {
+            None if by < 0 => count - 1,
+            None => 0,
+            Some(at) => (at as isize + by).rem_euclid(count as isize) as usize,
+        };
+        self.preview_link = Some(next);
+        let block = self.preview_links[next].0;
+        // Scrolled to only when it's out of sight (or nearly).
+        let shown = self.reading_scroll.bounds();
+        let seen = self
+            .reading_scroll
+            .bounds_for_item(block)
+            .is_some_and(|b| b.top() >= shown.top() && b.top() + px(24.) <= shown.bottom());
+        if !seen {
+            self.reading_scroll.scroll_to_top_of_item(block);
+        }
+        cx.notify();
+    }
+
+    /// Return in the preview: the lit link followed, as a click would.
+    fn open_preview_link(&mut self, cx: &mut Context<Self>) {
+        let Some((_, url)) = self.preview_link.and_then(|i| self.preview_links.get(i)).cloned() else { return };
+        let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
+        match crate::markdown_view::follow(&url, &base) {
+            Some(crate::markdown_view::Follow::Web(url)) => cx.open_url(&url),
+            Some(crate::markdown_view::Follow::File(path)) => {
+                cx.emit(EditorEvent::GoTo { path, range: Default::default() })
+            }
+            Some(crate::markdown_view::Follow::Heading(anchor)) => self.scroll_preview_to(&anchor, cx),
+            None => {}
+        }
+    }
+
     fn scroll_preview_to(&mut self, anchor: &str, cx: &mut Context<Self>) {
         let Some((_, blocks)) = &self.markdown else { return };
         // Numbered as anchors are: a second "Install" is #install-1.
@@ -5336,6 +5498,10 @@ impl Editor {
             }),
             tick: Some(tick),
             tasks: Default::default(),
+            links: Default::default(),
+            block: Default::default(),
+            lit_link: self.preview_link,
+            code_actions: None,
         };
         let mut context = KeyContext::new_with_defaults();
         context.add("Editor");
@@ -5346,6 +5512,18 @@ impl Editor {
             .size_full()
             .on_action(cx.listener(Self::toggle_markdown_preview))
             .on_action(cx.listener(Self::save))
+            // Read with the keys, as a page is: arrows a little, a page (Space too), the ends.
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.scroll_reading(Some(48.), cx)))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.scroll_reading(Some(-48.), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_reading_page(1., cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_reading_page(-1., cx)))
+            .on_action(cx.listener(|this, _: &MoveDocStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
+            .on_action(cx.listener(|this, _: &MoveDocEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineStart, _, cx| this.scroll_reading(Some(f32::MIN), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineEnd, _, cx| this.scroll_reading(Some(f32::MAX), cx)))
+            .on_action(cx.listener(|this, _: &NextLink, _, cx| this.step_preview_link(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousLink, _, cx| this.step_preview_link(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenLink, _, cx| this.open_preview_link(cx)))
             .child(
                 // Each block a child of the scroller, so the preview can scroll to one.
                 div()
@@ -5370,6 +5548,10 @@ impl Editor {
                         {
                             let rendered = crate::markdown_view::render_blocks(&blocks, &style);
                             drawn.set(style.tasks.get());
+                            self.preview_links = style.links.take();
+                            if self.preview_link.is_some_and(|i| i >= self.preview_links.len()) {
+                                self.preview_link = None;
+                            }
                             rendered
                         }
                         .into_iter()
@@ -5471,9 +5653,7 @@ impl Editor {
                     .pb(px(10.))
                     .text_size(px(crate::ui::T_SM))
                     .text_color(theme.faint)
-                    .child(format!(
-                        "{name} isn't text: its bytes, {total}{cut}. Text in another encoding? {commands}, “Encoding: Reopen as…”"
-                    )),
+                    .child(crate::i18n::t_with("{name} isn't text: its bytes, {total}{cut}. Text in another encoding? {commands}, “Encoding: Reopen as…”", &[("name", &name.to_string()), ("total", &total.to_string()), ("cut", &cut.to_string()), ("commands", &commands.to_string())])),
             )
             .child(list)
             .into_any_element()
@@ -5506,24 +5686,29 @@ impl Editor {
                 img(self.server_image.clone().unwrap_or_else(|| path.clone().into()))
                     .size_full()
                     .object_fit(ObjectFit::ScaleDown)
-                    .with_fallback(move || note(format!("Couldn't show {name}")).into_any_element())
+                    .with_fallback(move || {
+                        note(crate::i18n::t_with("Couldn't show {name}", &[("name", &name.to_string())]))
+                            .into_any_element()
+                    })
                     .into_any_element()
             }
-            (crate::preview::Preview::Unreadable { .. }, _) => {
-                note(format!("Couldn't read {}", name.unwrap_or_else(|| "this file".into())))
-                    .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
-                    .into_any_element()
-            }
+            (crate::preview::Preview::Unreadable { .. }, _) => note(crate::i18n::t_with(
+                "Couldn't read {0}",
+                &[("0", &(name.unwrap_or_else(|| "this file".into())).to_string())],
+            ))
+            .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
+            .into_any_element(),
             // Text in another encoding, maybe (UTF-16 without its mark): ⌘K says how.
-            _ => note(format!("{} isn't text", name.unwrap_or_else(|| "This file".into())))
-                .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
-                .child(
-                    div()
-                        .text_size(px(crate::ui::T_SM))
-                        .text_color(faint)
-                        .child(format!("If it's text in another encoding: {commands}, “Encoding: Reopen as…”")),
-                )
-                .into_any_element(),
+            _ => note(crate::i18n::t_with(
+                "{0} isn't text",
+                &[("0", &(name.unwrap_or_else(|| "This file".into())).to_string())],
+            ))
+            .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(preview.summary()))
+            .child(div().text_size(px(crate::ui::T_SM)).text_color(faint).child(crate::i18n::t_with(
+                "If it's text in another encoding: {commands}, “Encoding: Reopen as…”",
+                &[("commands", &commands.to_string())],
+            )))
+            .into_any_element(),
         };
         div()
             .key_context("Preview")
@@ -5676,6 +5861,39 @@ mod tests {
         let bounds = cx.debug_bounds("task 1").expect("the second box is drawn");
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         e.update(cx, |e, _| assert_eq!(e.buffer.to_string(), "# Shop\n\n- [ ] milk\n- [x] eggs\n"));
+    }
+
+    /// The preview's links by keys: Tab lights each in turn (round again after the last),
+    /// Shift+Tab goes back, and the text isn't touched.
+    #[gpui::test]
+    fn the_preview_s_links_by_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            crate::keymap::register(crate::keymap::Keymap::Null, cx);
+        });
+        let text = "See [the end](#end) or [the site](https://example.com).\n\n# End\n";
+        let (e, cx) = cx.add_window_view(|_, cx| Editor::new(Buffer::from_text(text), Some(PathBuf::from("a.md")), cx));
+        e.update_in(cx, |e, window, cx| {
+            window.focus(&e.focus_handle);
+            e.toggle_markdown_preview(&ToggleMarkdownPreview, window, cx);
+        });
+        cx.run_until_parked();
+        let lit = |cx: &mut gpui::VisualTestContext| e.read_with(cx, |e, _| e.preview_link);
+        assert_eq!(e.read_with(cx, |e, _| e.preview_links.len()), 2);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(lit(cx), Some(0));
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(lit(cx), Some(0));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(lit(cx), Some(1));
+        // Return on a heading's link stays in the preview, the text as it was.
+        cx.simulate_keystrokes("shift-tab enter");
+        e.read_with(cx, |e, _| {
+            assert!(e.reading);
+            assert_eq!(e.buffer.to_string(), text);
+        });
     }
 
     /// ⇧⌘X ticks the caret's task, makes selected lines tasks (all one way), and ⌘-click on

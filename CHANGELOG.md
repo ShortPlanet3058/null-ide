@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.3.0
+
+- Extensions: themes, languages, language servers, snippets, shortcuts and commands
+  made by others, in Settings → Extensions (⌘K, "Extensions…"). Install from the
+  catalog, a GitHub link, a .zip's address or a folder; turn each off or remove it
+  there. An extension's commands are WebAssembly, listed in ⌘K: each one is given the
+  selection or the file and gives text back, with nothing else of the computer in reach
+  (no files, no network, no programs), and is stopped if it runs too long. How to make
+  one: docs/extensions.md.
+- Null in French: install the Français language pack (Settings → Extensions) and the
+  menus, ⌘K, Settings and panels are in French (Settings → Appearance → Interface
+  language switches back). ⌘K still finds commands by their English names. Other
+  languages can be made the same way.
+
+- Finding what Null does:
+  - Markdown, SVG and web pages say they have a preview, top right: Preview (Edit in
+    it), To the Side; a web page opens in your browser and loads again on every save
+    (served on this computer only).
+  - ⌘K with nothing typed lists what the open file can do, then Everything Null Can
+    Do…: every feature, grouped, with its keys, Return to do it (also in Help).
+- The Markdown preview reads the HTML READMEs are written with, pictures keep their
+  shape, table cells wrap, and the keys scroll it. A list item that wraps no longer
+  runs into what follows the list, and a heading right under a list is a heading again,
+  not part of its last item.
+- PDF files open as their pages, zoomable.
+- Terminals: their +, split and close always in sight; ⌘T, ⌘W, ⌘⇧[ ] in one.
+- Tabs: a highlight that slides to the tab shown, closed ones shrinking away, a list of
+  every open tab when they don't fit, ⌘⌥⇧← → to move one, the one used before shown
+  when one closes, and ⌃Tab changing the file only when ⌃ is let go.
+- The sidebar can be made wider or narrower by its edge.
+- Everything by keys: the files (⌘⇧E, Esc back), the other side (⌘\), the Git panel,
+  the tab's and the text's menus (Shift+F10), Settings and the welcome, the Tests and
+  Debug panels, branches, commits and pull requests, and more in ⌘K. The Tests list
+  goes by arrows (Return to a test, Space runs it), and the Markdown preview's links
+  by Tab (Return follows one).
+- AI: models that are gone or busy give way to another of the provider's that answers,
+  and say so; the suggested models are ones that answer today.
+- AI, redone around how it's used:
+  - ⌘I: Change or Ask (⇧⇥ switches; a question asks on its own), what goes with the
+    request and the model under the field (a click for the next one); an answer goes
+    on in AI's bubble when there's more to say.
+  - AI's bubble (⌥⌘I), in the bottom right corner, never a panel: folded, a pill
+    saying what AI is at; open, a card as big as what it holds (bigger on demand), its
+    scrolling its own: Markdown, code with Apply and Copy, @ for files, what an agent
+    looked at on the way. A question changes nothing: when it wanted to, Do It as a
+    Task.
+  - Tasks: their steps, the commands they run shown as commands, what they ask before
+    acting (the command, or the change line by line; ⌘↵ allows), then every change,
+    line by line, in the files themselves: as it works in the files open (only to
+    watch: the caret stays, nothing's decided yet), then to decide (old struck through over new, ⇥ keeps the
+    change at the caret, Esc undoes it, then on to the next file), and in the bubble for
+    files not open, each kept or undone there, as git stages them.
+  - Commands in a sandbox: Claude Code's (macOS, Linux) and Codex's run without asking
+    while they stay in the project; Antigravity works on its own and asks before
+    anything it can't take back; with an API, each command is asked about first.
+  - Antigravity (its agy command) and any agent speaking ACP (the Agent Client Protocol) as
+    where answers come from: your own program, signed in there, its model and thinking
+    chosen in Settings. Antigravity says Google's terms where it's chosen.
+
 ## 0.2.4
 
 - Linux: an AppImage, `null-linux-x86_64.AppImage`: one file to make executable and open,

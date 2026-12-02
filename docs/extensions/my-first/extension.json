@@ -1,0 +1,11 @@
+{
+  "id": "my-first",
+  "name": "My First",
+  "version": "0.1.0",
+  "description": "A theme and a command, to learn",
+  "themes": { "Ocean": "ocean.json" },
+  "code": "bullets.wasm",
+  "commands": [
+    { "id": "bullets", "title": "Bullet List", "files": ["md"] }
+  ]
+}

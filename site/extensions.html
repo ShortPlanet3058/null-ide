@@ -15,10 +15,9 @@
   </header>
   <main class="page">
     <h1>Extensions</h1>
-    <p>Themes, languages, language servers, snippets, shortcuts and commands, added to Null without it being
-      rebuilt. Install them in Null from <strong>Settings → Extensions</strong> (<code>⌘K</code>, then
-      “Extensions…”), where each one can be turned off or removed. Extensions come with the next version of
-      Null.</p>
+    <p>Themes, languages, language servers, snippets, shortcuts, commands and the interface in other languages,
+      added to Null without it being rebuilt. Install them in Null from <strong>Settings → Extensions</strong> (<code>⌘K</code>, then
+      “Extensions…”), where each one can be turned off or removed. Extensions need Null 0.3 or later.</p>
     <p>An extension's commands run inside Null with nothing of your computer in reach: each one is given the
       selection or the file and gives text back. It can't read your files, reach the network or run programs.</p>
 
@@ -29,10 +28,12 @@
     <noscript><p>The catalog is listed in <a href="extensions/index.json">extensions/index.json</a>.</p></noscript>
 
     <h2>Make one</h2>
-    <p>An extension is a folder with an <code>extension.json</code>; commands are WebAssembly, written in Rust,
-      Zig, C or any language that builds it. <a href="https://github.com/ShortPlanet3058/null-ide/blob/dev/docs/extensions.md">The guide</a>
-      explains it all, with two complete examples. To have yours listed here, open an
-      <a href="https://github.com/ShortPlanet3058/null-ide/issues">issue</a> with its repository.</p>
+    <p>An extension is a folder with an <code>extension.json</code> in it. A theme takes two minutes; a command, written
+      in Rust, Zig, C or anything that builds WebAssembly, about ten more.</p>
+    <p><a class="guide-link" href="extensions-guide.html">Your first extension <span aria-hidden="true">→</span></a></p>
+    <p>Everything an extension can bring is in <a href="https://github.com/ShortPlanet3058/null-ide/blob/dev/docs/extensions.md">the full
+      reference</a>. To have yours listed here, open an <a href="https://github.com/ShortPlanet3058/null-ide/issues">issue</a>
+      with its repository.</p>
   </main>
   <footer class="foot">
     <div class="foot-row">

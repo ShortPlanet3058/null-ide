@@ -112,6 +112,10 @@ pub fn bindings(
             None => Box::new(NoAction),
             Some(name) => match command_named(name, known).and_then(|full| cx.build_action(full, None).ok()) {
                 Some(action) => action,
+                // An extension's command ("Tables: Align Table").
+                None if let Some((extension, command)) = crate::extensions::command_named(name) => {
+                    Box::new(crate::editor::RunExtensionCommand { extension, command })
+                }
                 None => {
                     problems.push(format!("\"{keystrokes}\": no command called \"{name}\""));
                     continue;
@@ -133,7 +137,9 @@ pub fn bindings(
 /// Binds your shortcuts, after every other key, and keeps what was wrong with them. The
 /// preset's keys taken from a command alone go first (bound again without them).
 pub fn register(cx: &mut App) {
-    let keys = cx.try_global::<crate::settings::Settings>().map(|s| s.keys.clone()).unwrap_or_default();
+    // Extensions' shortcuts, then yours over them.
+    let mut keys = crate::extensions::keys();
+    keys.extend(cx.try_global::<crate::settings::Settings>().map(|s| s.keys.clone()).unwrap_or_default());
     let (bindings, taken, problems) = bindings(&keys, cx);
     let taken: Vec<(String, String)> =
         taken.into_iter().map(|(keys, name)| (crate::keymap::as_bound(&keys, cx), name)).collect();

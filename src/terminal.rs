@@ -27,7 +27,22 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-actions!(terminal, [Copy, Paste, Clear, Find, FindNext, FindPrevious, CloseFind, PreviousCommand, NextCommand]);
+actions!(
+    terminal,
+    [
+        Copy,
+        Paste,
+        Clear,
+        Find,
+        FindNext,
+        FindPrevious,
+        CloseFind,
+        PreviousCommand,
+        NextCommand,
+        PutFixOnLine,
+        CloseExplanation
+    ]
+);
 
 /// The terminal's text is a point smaller than the editor's, and follows it (⌘+ / ⌘-).
 const FONT_SIZE_BELOW_EDITOR: f32 = 1.;
@@ -748,8 +763,15 @@ impl TerminalView {
             TermEvent::ClipboardStore(_, text) => {
                 let count = text.chars().count();
                 crate::system_clipboard::write(cx, ClipboardItem::new_string(text));
-                let what = if count == 1 { "1 character".to_string() } else { format!("{count} characters") };
-                cx.emit(TerminalEvent::Notice(format!("A program in the terminal copied {what} to the clipboard")));
+                let what = if count == 1 {
+                    "1 character".to_string()
+                } else {
+                    crate::i18n::t_with("{count} characters", &[("count", &count.to_string())])
+                };
+                cx.emit(TerminalEvent::Notice(crate::i18n::t_with(
+                    "A program in the terminal copied {what} to the clipboard",
+                    &[("what", &what.to_string())],
+                )));
             }
             TermEvent::ClipboardLoad(_, format) => {
                 let text = crate::system_clipboard::read(cx).and_then(|item| item.text()).unwrap_or_default();
@@ -1146,6 +1168,7 @@ impl TerminalView {
             while let Some(event) = events.next().await {
                 match event {
                     crate::ai::AiEvent::Text(chunk) => answer.push_str(&chunk),
+                    crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                     crate::ai::AiEvent::Done => break,
                     crate::ai::AiEvent::Failed(error) => {
                         failed = Some(error);
@@ -1156,7 +1179,10 @@ impl TerminalView {
             this.update(cx, |this, cx| {
                 this.ai = None;
                 match (failed, crate::terminal_ai::command_in(&answer)) {
-                    (Some(error), _) => cx.emit(TerminalEvent::Notice(format!("Couldn't write the command: {error}"))),
+                    (Some(error), _) => cx.emit(TerminalEvent::Notice(crate::i18n::t_with(
+                        "Couldn't write the command: {error}",
+                        &[("error", &error.to_string())],
+                    ))),
                     (None, None) => cx.emit(TerminalEvent::Notice("AI gave no command for that.".into())),
                     // The line changed meanwhile (a paste, a drop): what's erased would be
                     // something else.
@@ -1206,9 +1232,10 @@ impl TerminalView {
                     let Some(TerminalAi::Explaining { answer, done, .. }) = &mut this.ai else { return false };
                     match event {
                         crate::ai::AiEvent::Text(chunk) => answer.push_str(&chunk),
+                        crate::ai::AiEvent::Step(_) | crate::ai::AiEvent::Ran(_) | crate::ai::AiEvent::Wanted(_) => {}
                         crate::ai::AiEvent::Done => *done = true,
                         crate::ai::AiEvent::Failed(error) => {
-                            *answer = format!("Couldn't ask: {error}");
+                            *answer = crate::i18n::t_with("Couldn't ask: {error}", &[("error", &error.to_string())]);
                             *done = true;
                         }
                     }
@@ -1231,6 +1258,31 @@ impl TerminalView {
     }
 
     /// Types the command an explanation gave on the prompt's line, for Return to run.
+    /// What went wrong was explained, with a command to fix it: that command, from ⌘K.
+    pub fn suggested_fix(&self) -> Option<String> {
+        match &self.ai {
+            Some(TerminalAi::Explaining { answer, .. }) => crate::terminal_ai::explanation(answer).1,
+            _ => None,
+        }
+    }
+
+    pub fn explaining(&self) -> bool {
+        matches!(self.ai, Some(TerminalAi::Explaining { .. }))
+    }
+
+    fn put_fix_on_line(&mut self, _: &PutFixOnLine, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fix) = self.suggested_fix() {
+            self.put_on_line(&fix, window, cx);
+        }
+    }
+
+    fn close_explanation(&mut self, _: &CloseExplanation, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai = None;
+        self.went_wrong = None;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
     fn put_on_line(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.ai = None;
         self.went_wrong = None;
@@ -1629,6 +1681,8 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .key_context("Terminal")
+            .on_action(cx.listener(Self::put_fix_on_line))
+            .on_action(cx.listener(Self::close_explanation))
             // Files dropped on the terminal are typed in, quoted for the shell, as Terminal does.
             .on_drop(cx.listener(|this, dropped: &gpui::ExternalPaths, _, _| {
                 this.write(shell_words(dropped.paths()).into_bytes())
@@ -1698,7 +1752,7 @@ impl TerminalView {
         let count = match (find.current, find.matches.len()) {
             _ if empty => String::new(),
             (_, 0) => "No matches".into(),
-            (Some(i), n) => format!("{} of {n}", i + 1),
+            (Some(i), n) => crate::i18n::t_with("{0} of {n}", &[("0", &(i + 1).to_string()), ("n", &n.to_string())]),
             (None, n) => n.to_string(),
         };
         Some(
@@ -1760,7 +1814,7 @@ impl TerminalView {
         match &self.ai {
             Some(TerminalAi::Writing { .. }) => Some(
                 chip("ai-writing")
-                    .child("Writing the command…")
+                    .child(crate::i18n::t("Writing the command…"))
                     .child(div().text_color(theme.faint).child("esc"))
                     .into_any_element(),
             ),
@@ -1792,14 +1846,12 @@ impl TerminalView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.muted)
-                                        .child(format!("Why {command} went wrong")),
-                                )
+                                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(
+                                    crate::i18n::t_with(
+                                        "Why {command} went wrong",
+                                        &[("command", &command.to_string())],
+                                    ),
+                                ))
                                 .child(
                                     crate::ui::icon_button("ai-explain-close", "icons/x.svg", "Close", &theme)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1851,7 +1903,7 @@ impl TerminalView {
                     .cursor_pointer()
                     .hover(|d| d.text_color(theme.foreground))
                     .on_click(cx.listener(|this, _, _, cx| this.explain(cx)))
-                    .child("Explain what went wrong")
+                    .child(crate::i18n::t("Explain what went wrong"))
                     .into_any_element(),
             ),
             None => None,

@@ -63,6 +63,23 @@ pub fn in_front(shown: InFront, cx: &mut App) {
     }
 }
 
+/// The menus' words in the interface's language.
+fn translated(menus: Vec<Menu>) -> Vec<Menu> {
+    fn item(item: MenuItem) -> MenuItem {
+        match item {
+            MenuItem::Action { name, action, os_action } => {
+                MenuItem::Action { name: crate::i18n::t(name), action, os_action }
+            }
+            MenuItem::Submenu(menu) => MenuItem::Submenu(one(menu)),
+            other => other,
+        }
+    }
+    fn one(menu: Menu) -> Menu {
+        Menu { name: crate::i18n::t(menu.name), items: menu.items.into_iter().map(item).collect() }
+    }
+    menus.into_iter().map(one).collect()
+}
+
 /// Installs the menu bar. Menu items can't show a checkmark yet, so toggles
 /// are labelled with what choosing them will do.
 pub fn set(cx: &mut App) {
@@ -83,7 +100,7 @@ pub fn set(cx: &mut App) {
         None => "Show or Hide Terminal",
     };
     let sidebar_label = if settings.sidebar_visible { "Hide Sidebar" } else { "Show Sidebar" };
-    cx.set_menus(vec![
+    cx.set_menus(translated(vec![
         Menu {
             name: "Null".into(),
             items: vec![
@@ -331,9 +348,10 @@ pub fn set(cx: &mut App) {
         Menu {
             name: "Help".into(),
             items: vec![
+                MenuItem::action("Everything Null Can Do…", crate::workspace::ShowFeatures),
                 MenuItem::action("Keyboard Shortcuts", crate::workspace::ShowKeyboardShortcuts),
                 MenuItem::action("Quick Settings and Commands…", ShowCommands),
             ],
         },
-    ]);
+    ]));
 }

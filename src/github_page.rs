@@ -7,10 +7,10 @@ use crate::editor::{Editor, EditorEvent, Thread};
 use crate::github::{self, Checks, Comment, IssueDetail, MergeHow, PullDetail};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Subscription,
-    Task, Window, actions, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Subscription, Task, Window,
+    actions, div, prelude::*,
 };
 use std::path::PathBuf;
 
@@ -103,7 +103,8 @@ impl GitHubPage {
             replying: None,
             sending: false,
             focus_next: None,
-            focus_handle: cx.focus_handle(),
+            // (A stop itself: Tab from the page goes to its first button.)
+            focus_handle: cx.focus_handle().tab_stop(true),
             loading: None,
             file_task: None,
             _subscriptions: subscriptions,
@@ -261,7 +262,9 @@ impl GitHubPage {
             .unwrap_or_default();
         self.replying = Some(id);
         self.focus_next = Some(true);
-        self.composer.update(cx, |input, _| input.set_placeholder(format!("Reply to {who}…")));
+        self.composer.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::t_with("Reply to {who}…", &[("who", &who.to_string())]))
+        });
         cx.notify();
     }
 
@@ -295,7 +298,10 @@ impl GitHubPage {
                         }
                         this.load(cx);
                     }
-                    Err(error) => cx.emit(GitHubPageEvent::Said(format!("Couldn't send it: {error}"))),
+                    Err(error) => cx.emit(GitHubPageEvent::Said(crate::i18n::t_with(
+                        "Couldn't send it: {error}",
+                        &[("error", &error.to_string())],
+                    ))),
                 }
                 cx.notify();
             })
@@ -351,7 +357,10 @@ impl GitHubPage {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Info,
-            &format!("Merge #{number} ({head} into {base})?"),
+            &crate::i18n::t_with(
+                "Merge #{number} ({head} into {base})?",
+                &[("number", &number.to_string()), ("head", &head.to_string()), ("base", &base.to_string())],
+            ),
             Some("On GitHub: as a merge commit, its commits squashed into one, or its commits rebased onto the base."),
             &["Merge Commit", "Squash", "Rebase", "Cancel"],
             cx,
@@ -364,7 +373,11 @@ impl GitHubPage {
                 _ => return,
             };
             this.update(cx, |this, cx| {
-                this.act(format!("Merged #{number}."), move |root, n| github::merge(root, n, how), cx)
+                this.act(
+                    crate::i18n::t_with("Merged #{number}.", &[("number", &number.to_string())]),
+                    move |root, n| github::merge(root, n, how),
+                    cx,
+                )
             })
             .ok();
         })
@@ -451,7 +464,7 @@ impl Render for GitHubPage {
             Some(false) => window.focus(&self.focus_handle),
             None => {}
         }
-        let page = div()
+        let page = ui::tabbing(div())
             .key_context("GitHubPage")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
@@ -462,9 +475,11 @@ impl Render for GitHubPage {
             .text_size(px(ui::T_MD));
         let close =
             ui::icon_button_for("close-github", "icons/x.svg", "Close", Some(Box::new(CloseGitHubPage)), &theme)
-                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GitHubPageEvent::Close)));
+                .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitHubPageEvent::Close)));
         let Some(detail) = &self.detail else {
-            let said = self.error.clone().unwrap_or_else(|| format!("Reading #{} from GitHub…", self.number));
+            let said = self.error.clone().unwrap_or_else(|| {
+                crate::i18n::t_with("Reading #{0} from GitHub…", &[("0", &self.number.to_string())])
+            });
             return page.child(
                 div()
                     .flex()
@@ -485,9 +500,13 @@ impl Render for GitHubPage {
             Detail::Pull(p) => {
                 meta.push(div().code_font(cx).child(format!("{} → {}", p.pull.head, p.pull.base)).into_any_element());
                 let (checks, colour) = match p.pull.checks {
-                    Checks::Passed(n) => (format!("{n} checks passed"), theme.git_added),
+                    Checks::Passed(n) => {
+                        (crate::i18n::t_with("{n} checks passed", &[("n", &n.to_string())]), theme.git_added)
+                    }
                     Checks::Running => ("Checks running".to_string(), theme.muted),
-                    Checks::Failed(n) => (format!("{n} checks failed"), theme.git_deleted),
+                    Checks::Failed(n) => {
+                        (crate::i18n::t_with("{n} checks failed", &[("n", &n.to_string())]), theme.git_deleted)
+                    }
                     Checks::None => (String::new(), theme.muted),
                 };
                 if !checks.is_empty() {
@@ -566,7 +585,7 @@ impl Render for GitHubPage {
                                             })
                                     }),
                             )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_file(ix, cx)))
+                            .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.show_file(ix, cx)))
                             .into_any_element(),
                     );
                 }
@@ -645,28 +664,38 @@ impl Render for GitHubPage {
                             } else {
                                 ui::primary_button("pull-merge", "Merge", true, &theme)
                             }
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.merge(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.merge(window, cx))),
                         )
-                        .child(ui::button("pull-approve", "Approve", &theme).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .child(ui::button("pull-approve", "Approve", &theme).on_press(
+                            &theme,
+                            cx.listener(|this, _: &(), _, cx| {
                                 let n = this.number;
-                                this.act(format!("Approved #{n}."), github::approve, cx)
+                                this.act(
+                                    crate::i18n::t_with("Approved #{n}.", &[("n", &n.to_string())]),
+                                    github::approve,
+                                    cx,
+                                )
                             }),
                         ))
                     })
                     .when(is_pull, |d| {
-                        d.child(ui::button("pull-checkout", "Check Out", &theme).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
+                        d.child(ui::button("pull-checkout", "Check Out", &theme).on_press(
+                            &theme,
+                            cx.listener(|this, _: &(), _, cx| {
                                 let n = this.number;
-                                this.act(format!("Checked out #{n}'s branch."), github::check_out, cx)
-                            },
-                        )))
+                                this.act(
+                                    crate::i18n::t_with("Checked out #{n}'s branch.", &[("n", &n.to_string())]),
+                                    github::check_out,
+                                    cx,
+                                )
+                            }),
+                        ))
                     })
                     .child(
                         ui::link("github-open", "Open on GitHub", &theme)
                             .px(px(6.))
                             .text_size(px(ui::T_SM))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url))),
+                            .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.open_url(&url))),
                     ),
             );
 
@@ -693,13 +722,13 @@ impl Render for GitHubPage {
                         if this.sending {
                             "Sending…".to_string()
                         } else {
-                            format!("Send {}", ui::keys(&SendComment, "⌘↵", cx))
+                            crate::i18n::t_with("Send {0}", &[("0", &(ui::keys(&SendComment, "⌘↵", cx)).to_string())])
                         },
                         ready,
                         &theme,
                     )
                     .when(ready, |b| {
-                        b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.send(&SendComment, window, cx)))
+                        b.on_press(&theme, cx.listener(|this, _: &(), window, cx| this.send(&SendComment, window, cx)))
                     }),
                 )
         };
@@ -750,12 +779,12 @@ impl Render for GitHubPage {
             .cursor_pointer()
             .when(self.showing == Showing::Conversation, |r| r.bg(theme.hairline))
             .when(self.showing != Showing::Conversation, |r| r.hover(|s| s.bg(ui::hover(&theme))))
-            .child(div().flex_1().child("Conversation"))
+            .child(div().flex_1().child(crate::i18n::t("Conversation")))
             .child(div().text_size(px(ui::T_XS)).text_color(theme.muted).child(match conversation.len() {
                 0 => String::new(),
                 n => n.to_string(),
             }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_conversation(cx)));
+            .on_press(&theme, cx.listener(|this, _: &(), _, cx| this.show_conversation(cx)));
         page.child(header).child(
             div()
                 .flex_1()

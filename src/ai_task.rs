@@ -67,6 +67,16 @@ impl Snapshot {
         Self { files: text_files(root), present: all_files(root).map(ignore::DirEntry::into_path).collect() }
     }
 
+    /// A file's text when it was taken: empty for one that wasn't there (new since); None
+    /// for one there but not copied (too big, not text).
+    pub fn before(&self, path: &Path) -> Option<&str> {
+        match self.files.get(path) {
+            Some(text) => Some(text),
+            None if !self.present.contains(path) => Some(""),
+            None => None,
+        }
+    }
+
     /// What changed since: files changed, added and deleted, by path.
     pub fn changes(&self, root: &Path) -> Vec<FileChange> {
         let now = text_files(root);

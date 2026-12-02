@@ -39,6 +39,9 @@ actions!(
         MenuPrevious,
         MenuConfirm,
         MenuClose,
+        /// Shift+F10 (⌃Return on the Mac too): the picked row's menu, as a right-click
+        /// opens it, its first item ready for the arrows.
+        OpenMenu,
     ]
 );
 
@@ -79,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-v", PasteFiles, tree),
         ]);
     }
+    keys.extend([KeyBinding::new("shift-f10", OpenMenu, tree), KeyBinding::new("ctrl-enter", OpenMenu, tree)]);
     // Last, so that with the menu open its keys win over the tree's (Return renames otherwise).
     keys.extend([
         KeyBinding::new("down", MenuNext, menu),
@@ -1375,12 +1379,12 @@ impl FileTree {
         }
         let what = match paths.as_slice() {
             [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            many => format!("{} items", many.len()),
+            many => crate::i18n::t_with("{0} items", &[("0", &(many.len()).to_string())]),
         };
         let note = if cut {
             format!("{what}: {} in a folder moves it there.", crate::ui::keys(&PasteFiles, "⌘V", cx))
         } else {
-            format!("Copied {what}.")
+            crate::i18n::t_with("Copied {what}.", &[("what", &what.to_string())])
         };
         cx.set_global(FileClipboard { paths, cut });
         cx.emit(FileTreeEvent::Notice(note));
@@ -1415,7 +1419,10 @@ impl FileTree {
         // Two with one name (`a/index.ts`, `b/index.ts`) can't both go there: none go.
         let mut names = HashSet::new();
         if let Some(twice) = paths.iter().filter_map(|p| p.file_name()).find(|name| !names.insert(*name)) {
-            let message = format!("Two of these are called {}: they can't share a folder", twice.to_string_lossy());
+            let message = crate::i18n::t_with(
+                "Two of these are called {0}: they can't share a folder",
+                &[("0", (twice.to_string_lossy()).as_ref())],
+            );
             return cx.emit(FileTreeEvent::Notice(message));
         }
         // Each of what's dragged: those already there stay.
@@ -1529,17 +1536,28 @@ impl FileTree {
         let (question, detail) = match picked.as_slice() {
             [] => return,
             [entry] => (
-                format!(
-                    "Move the {} “{}” to the {}?",
-                    if entry.is_dir { "folder" } else { "file" },
-                    entry.name,
-                    fs_ops::TRASH
+                crate::i18n::t_with(
+                    if entry.is_dir {
+                        "Move the folder “{1}” to the {2}?"
+                    } else {
+                        "Move the file “{1}” to the {2}?"
+                    },
+                    &[("1", entry.name.as_ref()), ("2", crate::i18n::t(fs_ops::TRASH).as_ref())],
                 ),
-                format!("You can restore it from the {}.", fs_ops::TRASH),
+                crate::i18n::t_with(
+                    "You can restore it from the {0}.",
+                    &[("0", crate::i18n::t(fs_ops::TRASH).as_ref())],
+                ),
             ),
             several => (
-                format!("Move these {} items to the {}?", several.len(), fs_ops::TRASH),
-                format!("You can restore them from the {}.", fs_ops::TRASH),
+                crate::i18n::t_with(
+                    "Move these {0} items to the {1}?",
+                    &[("0", &(several.len()).to_string()), ("1", crate::i18n::t(fs_ops::TRASH).as_ref())],
+                ),
+                crate::i18n::t_with(
+                    "You can restore them from the {0}.",
+                    &[("0", crate::i18n::t(fs_ops::TRASH).as_ref())],
+                ),
             ),
         };
         self.to_trash = picked;
@@ -1582,8 +1600,11 @@ impl FileTree {
         // One line says it all (a second would replace the first).
         let mut notice = match moved {
             0 => String::new(),
-            1 => format!("Moved 1 item to the {}", fs_ops::TRASH),
-            n => format!("Moved {n} items to the {}", fs_ops::TRASH),
+            1 => crate::i18n::t_with("Moved 1 item to the {0}", &[("0", crate::i18n::t(fs_ops::TRASH).as_ref())]),
+            n => crate::i18n::t_with(
+                "Moved {n} items to the {0}",
+                &[("n", &n.to_string()), ("0", crate::i18n::t(fs_ops::TRASH).as_ref())],
+            ),
         };
         if !problems.is_empty() {
             if !notice.is_empty() {
@@ -1611,7 +1632,10 @@ impl FileTree {
                 self.selected = self.entry_at(next).map(|e| e.path.clone());
                 window.focus(&self.focus_handle);
                 cx.emit(FileTreeEvent::Trashed(entry.path.clone()));
-                cx.emit(FileTreeEvent::Notice(format!("Moved {} to the {}.", entry.name, fs_ops::TRASH)));
+                cx.emit(FileTreeEvent::Notice(crate::i18n::t_with(
+                    "Moved {0} to the {1}.",
+                    &[("0", entry.name.as_ref()), ("1", crate::i18n::t(fs_ops::TRASH).as_ref())],
+                )));
                 cx.notify();
             }
             Err(message) => cx.emit(FileTreeEvent::Notice(message)),
@@ -1676,6 +1700,29 @@ impl FileTree {
     #[cfg(test)]
     pub fn marked_for_errors(&self, path: &Path) -> bool {
         self.errors.contains(path) || self.error_folders.contains(path)
+    }
+
+    /// The picked row's menu, beside it, from the keys.
+    fn open_menu_by_keys(&mut self, _: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.selected.clone();
+        let ix = picked
+            .as_ref()
+            .and_then(|path| self.rows.iter().position(|r| matches!(&r.kind, RowKind::Entry(e) if &e.path == path)));
+        let entry = ix.and_then(|ix| match &self.rows[ix].kind {
+            RowKind::Entry(e) => Some(e.clone()),
+            _ => None,
+        });
+        // Where the row is on screen (the list's place, its scroll, the rows before it).
+        let list = self.scroll.0.borrow().base_handle.clone();
+        let bounds = list.bounds();
+        let row = gpui::px(ui::zoomed(ROW_HEIGHT, cx));
+        let y = bounds.top() + list.offset().y + row * (ix.unwrap_or(0) as f32 + 1.);
+        let at = gpui::point(bounds.left() + gpui::px(ui::zoomed(40., cx)), y.min(bounds.bottom()).max(bounds.top()));
+        self.open_menu(entry, at, window, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.selected = Some(0);
+        }
+        cx.notify();
     }
 
     fn open_menu(
@@ -2023,8 +2070,11 @@ impl FileTree {
                     }
                     _ => (entry.path.clone(), Vec::new()),
                 };
-                let name: SharedString =
-                    if along.is_empty() { entry.name.clone() } else { format!("{} items", along.len() + 1).into() };
+                let name: SharedString = if along.is_empty() {
+                    entry.name.clone()
+                } else {
+                    crate::i18n::t_with("{0} items", &[("0", &(along.len() + 1).to_string())]).into()
+                };
                 let dragged = DraggedEntry { path: held, name, also: along };
                 let tint = theme.accent_soft;
                 let row_el = base
@@ -2161,7 +2211,7 @@ impl FileTree {
                         .text_color(if destructive { theme.error } else { theme.foreground })
                         .when(selected, |d| d.bg(theme.accent_soft))
                         .hover(|s| s.bg(ui::hover_on_raised(theme)))
-                        .child(div().flex_1().child(item.label()))
+                        .child(div().flex_1().child(crate::i18n::t(item.label())))
                         .children(item.keys().map(|k| div().text_size(px(ui::T_SM)).text_color(theme.muted).child(k)))
                         .active(|s| s.opacity(0.7))
                         .on_click(
@@ -2268,6 +2318,7 @@ impl Render for FileTree {
             .on_action(cx.listener(Self::commit_edit))
             .on_action(cx.listener(Self::cancel_edit))
             .on_action(cx.listener(Self::menu_next))
+            .on_action(cx.listener(Self::open_menu_by_keys))
             .on_action(cx.listener(Self::menu_previous))
             .on_action(cx.listener(Self::menu_confirm))
             .on_action(cx.listener(Self::menu_close))
@@ -2417,6 +2468,35 @@ mod tests {
 
     /// ⌘-click and ⇧-click pick several; their menu copies their paths, compares two files,
     /// and moves them all to the Trash with one question.
+    /// Shift+F10: the picked file's menu, its first item ready for Return.
+    #[gpui::test]
+    fn the_menu_opens_by_keys(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("tree-menu-keys");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Settings::default());
+            cx.set_global(crate::theme::Theme::oled());
+            cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            bind_keys(cx);
+        });
+        let root = dir.clone();
+        let (tree, cx) = cx.add_window_view(|_, cx| FileTree::new(root, cx));
+        tree.update_in(cx, |t, window, cx| {
+            let ix = (0..t.rows.len()).find(|&i| t.entry_at(i).is_some_and(|e| e.name.as_ref() == "a.txt")).unwrap();
+            t.click(ix, 1, Default::default(), window, cx);
+            window.focus(&t.focus_handle);
+        });
+        cx.simulate_keystrokes("shift-f10");
+        tree.update_in(cx, |t, _, _| {
+            let menu = t.menu.as_ref().expect("open");
+            assert_eq!(menu.target.as_ref().map(|e| e.name.to_string()).as_deref(), Some("a.txt"));
+            assert_eq!(menu.selected, Some(0));
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[gpui::test]
     fn several_files_are_picked_together(cx: &mut gpui::TestAppContext) {
         let dir = crate::tools::test_dir("tree-picked");

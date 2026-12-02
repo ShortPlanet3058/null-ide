@@ -5,10 +5,10 @@
 use crate::editor::Editor;
 use crate::git::{self, CommitFile, LogCommit};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel,
-    Task, Window, actions, div, prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PromptLevel, Task, Window,
+    actions, div, prelude::*,
 };
 use std::path::PathBuf;
 
@@ -59,7 +59,8 @@ impl CommitPage {
             files: Vec::new(),
             selected: None,
             shown: None,
-            focus_handle: cx.focus_handle(),
+            // (A stop itself: Tab from the page goes to its first button.)
+            focus_handle: cx.focus_handle().tab_stop(true),
             loading: None,
         };
         page.load(cx);
@@ -142,8 +143,15 @@ impl CommitPage {
                 }
                 Ok(conflicts) => {
                     let n = conflicts.len();
-                    let files = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
-                    cx.emit(CommitPageEvent::Said(format!("Conflicts in {files}: {}.", ui::resolve_each(cx))));
+                    let files = if n == 1 {
+                        "1 file".to_string()
+                    } else {
+                        crate::i18n::t_with("{n} files", &[("n", &n.to_string())])
+                    };
+                    cx.emit(CommitPageEvent::Said(crate::i18n::t_with(
+                        "Conflicts in {files}: {0}.",
+                        &[("files", &files.to_string()), ("0", &(ui::resolve_each(cx)).to_string())],
+                    )));
                     cx.emit(CommitPageEvent::Changed);
                     cx.emit(CommitPageEvent::Conflicts(conflicts));
                 }
@@ -177,7 +185,7 @@ impl CommitPage {
         let short = self.commit.short.clone();
         self.ask_then(
             (
-                format!("Check out {short}?"),
+                crate::i18n::t_with("Check out {short}?", &[("short", &short.to_string())]),
                 "The files go back to that commit, on no branch. Switch to a branch to come back.",
                 "Check Out",
             ),
@@ -192,7 +200,7 @@ impl CommitPage {
         let short = self.commit.short.clone();
         self.ask_then(
             (
-                format!("Revert {short}?"),
+                crate::i18n::t_with("Revert {short}?", &[("short", &short.to_string())]),
                 "A new commit takes its changes back (Undo Last Commit takes that back in turn).",
                 "Revert",
             ),
@@ -207,7 +215,7 @@ impl CommitPage {
         let short = self.commit.short.clone();
         self.ask_then(
             (
-                format!("Cherry-pick {short} onto this branch?"),
+                crate::i18n::t_with("Cherry-pick {short} onto this branch?", &[("short", &short.to_string())]),
                 "Its changes are applied here as a new commit.",
                 "Cherry-Pick",
             ),
@@ -229,7 +237,7 @@ impl Render for CommitPage {
         let (added, removed) = self.files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         let files = match self.files.len() {
             1 => "1 file".to_string(),
-            n => format!("{n} files"),
+            n => crate::i18n::t_with("{n} files", &[("n", &n.to_string())]),
         };
         let body: String = self.message.split_once('\n').map(|(_, b)| b.trim().to_string()).unwrap_or_default();
         let button = |id: &'static str, label: &'static str| ui::button(id, label, &theme);
@@ -262,7 +270,7 @@ impl Render for CommitPage {
                             Some(Box::new(CloseCommit)),
                             &theme,
                         )
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(CommitPageEvent::Close))),
+                        .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(CommitPageEvent::Close))),
                     ),
             )
             .child(
@@ -287,20 +295,24 @@ impl Render for CommitPage {
                     .gap(px(8.))
                     .child(
                         button("commit-checkout", "Check Out")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.check_out(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.check_out(window, cx))),
                     )
                     .child(
                         button("commit-revert", "Revert")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.revert(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.revert(window, cx))),
                     )
                     .child(
                         button("commit-pick", "Cherry-Pick")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cherry_pick(window, cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.cherry_pick(window, cx))),
                     )
-                    .child(ui::link("commit-copy", "Copy ID", &theme).px(px(6.)).text_size(px(ui::T_SM)).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(ui::link("commit-copy", "Copy ID", &theme).px(px(6.)).text_size(px(ui::T_SM)).on_press(
+                        &theme,
+                        cx.listener(|this, _: &(), _, cx| {
                             crate::system_clipboard::write(cx, ClipboardItem::new_string(this.commit.id.clone()));
-                            cx.emit(CommitPageEvent::Said(format!("Copied {}.", this.commit.id)));
+                            cx.emit(CommitPageEvent::Said(crate::i18n::t_with(
+                                "Copied {0}.",
+                                &[("0", &this.commit.id.to_string())],
+                            )));
                         }),
                     )),
             );
@@ -340,9 +352,9 @@ impl Render for CommitPage {
                             d.child(div().text_color(theme.git_deleted).child(format!("−{}", file.removed)))
                         }),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(ix, cx)))
+                .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.select(ix, cx)))
         });
-        div()
+        ui::tabbing(div())
             .key_context("CommitPage")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))

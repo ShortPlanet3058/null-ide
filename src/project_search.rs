@@ -30,6 +30,14 @@ pub fn bind_keys(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("ctrl-n", NextResult, ctx), KeyBinding::new("ctrl-p", PreviousResult, ctx)]);
     }
+    // Aa, W and .* by keys, as in the find bar's.
+    use crate::find_bar::{ToggleCaseSensitive, ToggleRegex, ToggleWholeWord};
+    let mac = cfg!(target_os = "macos");
+    cx.bind_keys([
+        KeyBinding::new(if mac { "alt-cmd-c" } else { "alt-c" }, ToggleCaseSensitive, ctx),
+        KeyBinding::new(if mac { "alt-cmd-w" } else { "alt-w" }, ToggleWholeWord, ctx),
+        KeyBinding::new(if mac { "alt-cmd-r" } else { "alt-r" }, ToggleRegex, ctx),
+    ]);
 }
 
 /// Files with unsaved changes in a tab, by path: searching reads these instead of the
@@ -503,7 +511,14 @@ impl ProjectSearch {
         div()
             .flex()
             .flex_col()
-            .child(div().px(px(16.)).pb(px(4.)).text_size(px(ui::T_SM)).text_color(theme.faint).child("Recent"))
+            .child(
+                div()
+                    .px(px(16.))
+                    .pb(px(4.))
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.faint)
+                    .child(crate::i18n::t("Recent")),
+            )
             .children(rows)
     }
 
@@ -689,15 +704,15 @@ impl ProjectSearch {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.global::<Theme>();
-        let tip = match id {
-            "case" => "Match case",
-            "word" => "Whole word",
-            "open" => "Only the files open in tabs",
-            _ => "Regular expression",
+        let (tip, action): (&str, Option<Box<dyn gpui::Action>>) = match id {
+            "case" => ("Match case", Some(Box::new(crate::find_bar::ToggleCaseSensitive))),
+            "word" => ("Whole word", Some(Box::new(crate::find_bar::ToggleWholeWord))),
+            "open" => ("Only the files open in tabs", None),
+            _ => ("Regular expression", Some(Box::new(crate::find_bar::ToggleRegex))),
         };
         div()
             .id(id)
-            .tooltip(ui::tip(tip, None))
+            .tooltip(ui::tip(tip, action))
             .h(px(22.))
             .min_w(px(24.))
             .px(px(4.))
@@ -1208,6 +1223,18 @@ impl Render for ProjectSearch {
         let invalid = matches!(self.status, Status::Invalid);
         div()
             .key_context("ProjectSearch")
+            .on_action(cx.listener(|this, _: &crate::find_bar::ToggleCaseSensitive, _, cx| {
+                this.case_sensitive = !this.case_sensitive;
+                this.search(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::find_bar::ToggleWholeWord, _, cx| {
+                this.whole_word = !this.whole_word;
+                this.search(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::find_bar::ToggleRegex, _, cx| {
+                this.regex = !this.regex;
+                this.search(cx);
+            }))
             .on_action(cx.listener(Self::next_result))
             .on_action(cx.listener(Self::previous_result))
             .on_action(cx.listener(Self::open_result))
@@ -1315,7 +1342,7 @@ impl Render for ProjectSearch {
                                             }))
                                     })
                                     .when(!can_replace, |b| b.text_color(theme.faint))
-                                    .child("Replace All"),
+                                    .child(crate::i18n::t("Replace All")),
                             ),
                     )
                     .child(

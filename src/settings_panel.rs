@@ -15,7 +15,17 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
-actions!(settings_panel, [CloseSettings]);
+actions!(settings_panel, [CloseSettings, NextControl, PreviousControl, Activate, PickPrevious, PickNext]);
+
+/// A control reached with Tab (Space or Return does it, ← → change a choice), lit while
+/// it has the keys.
+fn by_keys(control: gpui::Stateful<gpui::Div>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.caret;
+    control
+        .tab_index(0)
+        .key_context("SettingsControl")
+        .focus(move |s| s.border_1().border_color(ring).rounded(px(ui::R_CONTROL)))
+}
 
 /// The fonts installed on this computer, listed once a session: listing them takes most
 /// of a tenth of a second, too long to wait each time Settings opens.
@@ -38,7 +48,15 @@ fn answers(words: &[String], title: &str, detail: Option<&str>) -> bool {
 /// A row as built: shown as is, or during a search kept aside if it matches (and nothing
 /// shown in its place).
 fn shown_row(title: &str, detail: Option<&str>, build: impl FnOnce() -> AnyElement) -> AnyElement {
-    let searching = SEARCH.with(|s| s.borrow().as_ref().map(|(words, _)| answers(words, title, detail)));
+    // (In another language, its words in both: found by either.)
+    let searching = SEARCH.with(|s| {
+        s.borrow().as_ref().map(|(words, _)| {
+            answers(words, title, detail) || {
+                let detail = detail.map(|d| crate::i18n::t(d.to_string()));
+                answers(words, &crate::i18n::t(title.to_string()), detail.as_ref().map(|d| d.as_ref()))
+            }
+        })
+    });
     match searching {
         None => build(),
         Some(false) => div().into_any_element(),
@@ -51,7 +69,17 @@ fn shown_row(title: &str, detail: Option<&str>, build: impl FnOnce() -> AnyEleme
 }
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("SettingsPanel"))]);
+    let control = Some("SettingsControl");
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseSettings, Some("SettingsPanel")),
+        // Through the sections and the controls, as through a page's.
+        KeyBinding::new("tab", NextControl, Some("SettingsPanel")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("SettingsPanel")),
+        KeyBinding::new("space", Activate, control),
+        KeyBinding::new("enter", Activate, control),
+        KeyBinding::new("left", PickPrevious, control),
+        KeyBinding::new("right", PickNext, control),
+    ]);
 }
 
 const UI_FONTS: &[(&str, &str)] =
@@ -64,11 +92,12 @@ pub enum Section {
     Languages,
     Ai,
     Keyboard,
+    Extensions,
 }
 
 impl Section {
-    const ALL: [Section; 5] =
-        [Section::Appearance, Section::Editor, Section::Languages, Section::Ai, Section::Keyboard];
+    const ALL: [Section; 6] =
+        [Section::Appearance, Section::Editor, Section::Languages, Section::Ai, Section::Keyboard, Section::Extensions];
 
     fn label(self) -> &'static str {
         match self {
@@ -77,14 +106,28 @@ impl Section {
             Section::Languages => "Language servers",
             Section::Ai => "AI",
             Section::Keyboard => "Keyboard",
+            Section::Extensions => "Extensions",
         }
     }
+}
+
+/// An extension turned on, or off.
+fn toggle_extension(id: &str, cx: &mut App) {
+    let id = id.to_string();
+    settings::update(cx, move |s| {
+        if let Some(at) = s.disabled_extensions.iter().position(|d| *d == id) {
+            s.disabled_extensions.remove(at);
+        } else {
+            s.disabled_extensions.push(id);
+        }
+    });
 }
 
 /// "Also ⌘+ and ⌘−": a phrase followed by the keys of some actions.
 fn keys_line(lead: &str, actions: &[&dyn Action], cx: &App) -> String {
     let keys: Vec<String> = actions.iter().filter_map(|a| crate::palette::shortcut(*a, cx)).collect();
-    if keys.is_empty() { String::new() } else { format!("{lead} {}", keys.join(" and ")) }
+    let (lead, and) = (crate::i18n::t(lead.to_string()), crate::i18n::t(" and "));
+    if keys.is_empty() { String::new() } else { format!("{lead} {}", keys.join(&and)) }
 }
 
 /// The key for an action, or nothing when it has none.
@@ -127,6 +170,17 @@ pub struct SettingsPanel {
     /// The models installed in Ollama (asked when it's the provider or where suggestions
     /// come from): offered first under the model fields.
     ollama_models: Vec<String>,
+    /// An agent's models (ACP's), as it says them: None while it's asked.
+    agent_models: Option<Result<Vec<(String, String)>, String>>,
+    _agent_task: Option<gpui::Task<()>>,
+    /// Extensions: where to install one from (a GitHub link, an archive's address), what's
+    /// being done, what came of it, and the catalog (None while it's asked).
+    extension_from: Entity<TextInput>,
+    extension_busy: Option<String>,
+    extension_said: Option<Result<String, String>>,
+    catalog: Option<Result<Vec<crate::extensions::Listed>, String>>,
+    _extension_task: Option<gpui::Task<()>>,
+    _catalog_task: Option<gpui::Task<()>>,
     _ollama_task: Option<gpui::Task<()>>,
     /// Waiting for new keys for shortcut `ix` (Keyboard): the next keystroke, caught before
     /// anything else sees it, becomes its shortcut.
@@ -217,6 +271,14 @@ impl SettingsPanel {
             suggestions_for: ProviderId::Off,
             suggestions_key: None,
             ollama_models: Vec::new(),
+            agent_models: None,
+            _agent_task: None,
+            extension_from: cx.new(|cx| TextInput::new("A GitHub link, or an archive's address (.zip)", cx)),
+            extension_busy: None,
+            extension_said: None,
+            catalog: None,
+            _extension_task: None,
+            _catalog_task: None,
             _ollama_task: None,
             _subscriptions: subscriptions,
         };
@@ -239,13 +301,38 @@ impl SettingsPanel {
                 .ok();
             }));
         }
+        // An agent's models: asked of it (it starts for a moment, in an empty folder).
+        if ai.provider.is_acp() {
+            let (id, settings) = (ai.provider, ai.clone());
+            self.agent_models = crate::ai::agent_models(id, &settings).map(Ok);
+            if self.agent_models.is_none() {
+                self._agent_task = Some(cx.spawn(async move |this, cx| {
+                    let models = cx
+                        .background_executor()
+                        .spawn(async move { crate::ai::load_agent_models(id, &settings) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        this.agent_models = Some(models);
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
+        }
         let provider = ai.provider;
         self.fields_for = provider;
         let saved = ai.providers.get(provider.key()).cloned().unwrap_or_default();
         let model = saved.model.unwrap_or_default();
         let address = saved.base_url.unwrap_or_default();
-        let model_hint = provider.default_model().map_or("Model".to_string(), |m| format!("Model (default: {m})"));
-        let address_hint = provider.default_base_url().map_or("Address".to_string(), |u| format!("Address ({u})"));
+        let model_hint = provider
+            .default_model()
+            .map_or("Model".to_string(), |m| crate::i18n::t_with("Model (default: {m})", &[("m", m)]));
+        let address_hint = match provider {
+            ProviderId::AcpAgent => "The agent's command: my-agent --acp".to_string(),
+            _ => provider
+                .default_base_url()
+                .map_or("Address".to_string(), |u| crate::i18n::t_with("Address ({u})", &[("u", u)])),
+        };
         // Filling the fields saves them straight back, unchanged: `fields_for` is already this provider.
         self.model.update(cx, |input, cx| {
             input.set_placeholder(model_hint);
@@ -262,7 +349,9 @@ impl SettingsPanel {
         self.suggestions_for = source;
         let saved = ai.providers.get(source.key()).cloned().unwrap_or_default();
         let completion_hint = match ai.completion_model(source) {
-            Some(default) if saved.completion_model.is_none() => format!("Default: {default}"),
+            Some(default) if saved.completion_model.is_none() => {
+                crate::i18n::t_with("Default: {default}", &[("default", &default.to_string())])
+            }
             _ => "Same as the model above".to_string(),
         };
         let completion_model = saved.completion_model.clone().unwrap_or_default();
@@ -289,6 +378,7 @@ impl SettingsPanel {
             Section::Languages => self.languages(cx),
             Section::Ai => self.ai(cx),
             Section::Keyboard => self.keyboard(window, cx),
+            Section::Extensions => self.extensions(cx),
         }
     }
 
@@ -312,7 +402,7 @@ impl SettingsPanel {
                     .pt(px(28.))
                     .text_size(px(ui::T_LG))
                     .text_color(theme.muted)
-                    .child(format!("No setting for “{query}”"))
+                    .child(crate::i18n::t_with("No setting for “{query}”", &[("query", &query)]))
                     .into_any_element(),
             );
         }
@@ -349,10 +439,15 @@ impl SettingsPanel {
                     .gap(px(2.))
                     .flex_1()
                     .min_w(px(200.))
-                    .child(div().text_size(px(ui::T_LG)).text_color(theme.foreground).child(title.to_string()))
-                    .children(
-                        detail.map(|d| div().text_size(px(ui::T_SM)).text_color(theme.muted).child(d.to_string())),
-                    ),
+                    .child(
+                        div()
+                            .text_size(px(ui::T_LG))
+                            .text_color(theme.foreground)
+                            .child(crate::i18n::t(title.to_string())),
+                    )
+                    .children(detail.map(|d| {
+                        div().text_size(px(ui::T_SM)).text_color(theme.muted).child(crate::i18n::t(d.to_string()))
+                    })),
             )
             .child(div().flex_shrink_0().max_w(gpui::relative(0.6)).child(control))
             .into_any_element()
@@ -377,10 +472,15 @@ impl SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().text_size(px(ui::T_LG)).text_color(theme.foreground).child(title.to_string()))
-                    .children(
-                        detail.map(|d| div().text_size(px(ui::T_SM)).text_color(theme.muted).child(d.to_string())),
-                    ),
+                    .child(
+                        div()
+                            .text_size(px(ui::T_LG))
+                            .text_color(theme.foreground)
+                            .child(crate::i18n::t(title.to_string())),
+                    )
+                    .children(detail.map(|d| {
+                        div().text_size(px(ui::T_SM)).text_color(theme.muted).child(crate::i18n::t(d.to_string()))
+                    })),
             )
             .child(control)
             .into_any_element()
@@ -398,13 +498,16 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
         change: impl Fn(&mut Settings) + 'static,
     ) -> AnyElement {
-        div()
-            .id(id)
+        let change = std::rc::Rc::new(change);
+        let by_key = change.clone();
+        by_keys(div().id(id), theme)
             .debug_selector(|| format!("toggle {id}"))
             .cursor_pointer()
+            .p(px(1.))
             .child(ui::switch(on, theme))
             .active(|s| s.opacity(0.7))
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| settings::update(cx, &change)))
+            .on_action(cx.listener(move |_, _: &Activate, _, cx| settings::update(cx, &*by_key)))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| settings::update(cx, &*change)))
             .into_any_element()
     }
 
@@ -417,7 +520,23 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        ui::segmented(theme)
+        // With the keys: ← → (or Space) pick the one before or after.
+        let values: Vec<T> = options.iter().map(|(v, _)| *v).collect();
+        let at = values.iter().position(|v| *v == current).unwrap_or(0);
+        let step = {
+            let pick = pick.clone();
+            move |this: &mut Self, by: isize, cx: &mut Context<Self>| {
+                let n = values.len() as isize;
+                if n > 0 {
+                    pick(this, values[(at as isize + by).rem_euclid(n) as usize], cx);
+                }
+            }
+        };
+        let (back, on) = (step.clone(), step.clone());
+        by_keys(ui::segmented(theme).id((id, usize::MAX)), theme)
+            .on_action(cx.listener(move |this, _: &PickPrevious, _, cx| back(this, -1, cx)))
+            .on_action(cx.listener(move |this, _: &PickNext, _, cx| on(this, 1, cx)))
+            .on_action(cx.listener(move |this, _: &Activate, _, cx| step(this, 1, cx)))
             .flex_wrap()
             .children(options.into_iter().enumerate().map(|(i, (value, label))| {
                 let active = value == current;
@@ -426,7 +545,7 @@ impl SettingsPanel {
                     .id((id, i))
                     .cursor_pointer()
                     .when(!active, |d| d.hover(|d| d.text_color(theme.foreground)))
-                    .child(label)
+                    .child(crate::i18n::t(label))
                     .active(|s| s.opacity(0.7))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, value, cx)))
             }))
@@ -450,10 +569,10 @@ impl SettingsPanel {
         // Following the Mac's light and dark: its pick for each is chosen.
         // One of yours in Null's place: none of these is the one.
         let chosen = (name == s.theme && s.own_theme.is_none()) || s.match_appearance && name == s.light_theme;
-        ui::theme_preview(name, chosen, &theme)
-            .id(name.label())
+        by_keys(ui::theme_preview(name, chosen, &theme).id(name.label()), &theme)
             .cursor_pointer()
             .active(|s| s.opacity(0.7))
+            .on_action(cx.listener(move |_, _: &Activate, _, cx| settings::update(cx, |s| s.pick_theme(name))))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| settings::update(cx, |s| s.pick_theme(name))))
             .into_any_element()
     }
@@ -550,12 +669,16 @@ impl SettingsPanel {
                     "Match the system's light and dark"
                 },
                 Some(&if s.match_appearance {
-                    format!("Dark: {} · Light: {}. Pick one of each above", s.theme.label(), s.light_theme.label())
-                } else {
-                    format!(
-                        "A dark theme in dark mode, a light one in light mode, switching as {} does",
-                        if cfg!(target_os = "macos") { "the Mac" } else { "the system" }
+                    crate::i18n::t_with(
+                        "Dark: {dark} · Light: {light}. Pick one of each above",
+                        &[("dark", s.theme.label()), ("light", s.light_theme.label())],
                     )
+                } else if cfg!(target_os = "macos") {
+                    crate::i18n::t("A dark theme in dark mode, a light one in light mode, switching as the Mac does")
+                        .to_string()
+                } else {
+                    crate::i18n::t("A dark theme in dark mode, a light one in light mode, switching as the system does")
+                        .to_string()
                 }),
                 Self::toggle("match-appearance", s.match_appearance, &theme, cx, |s| {
                     s.match_appearance = !s.match_appearance;
@@ -580,11 +703,30 @@ impl SettingsPanel {
             ),
             Self::row(
                 "Interface size",
-                Some(&format!(
-                    "Menus, tabs and panels, not the code{}",
-                    keys_line("; also", &[&crate::workspace::ZoomIn, &crate::workspace::ZoomOut], cx)
-                )),
+                Some(&crate::i18n::t_with("Menus, tabs and panels, not the code{0}", &[("0", &(keys_line("; also", &[&crate::workspace::ZoomIn, &crate::workspace::ZoomOut], cx)).to_string())])),
                 interface_size,
+                &theme,
+            ),
+            Self::row(
+                "Interface language",
+                Some("Menus, Settings and panels; more come as language packs, in Extensions"),
+                {
+                    // English, then each language a pack in use brings.
+                    let packs: Vec<(String, String)> =
+                        crate::extensions::translations().into_iter().map(|(code, name, _)| (code, name)).collect();
+                    let current = s
+                        .interface_language
+                        .as_ref()
+                        .and_then(|code| packs.iter().position(|(c, _)| c == code))
+                        .map_or(0, |i| i + 1);
+                    let mut options = vec![(0, "English".to_string())];
+                    options.extend(packs.iter().enumerate().map(|(i, (_, name))| (i + 1, name.clone())));
+                    let codes: std::rc::Rc<Vec<String>> = std::rc::Rc::new(packs.into_iter().map(|(c, _)| c).collect());
+                    Self::choices("interface-language", options, current, &theme, cx, move |_, picked, cx| {
+                        let code = picked.checked_sub(1).and_then(|i| codes.get(i).cloned());
+                        settings::update(cx, move |s| s.interface_language = code.clone());
+                    })
+                },
                 &theme,
             ),
             Self::row(
@@ -732,7 +874,7 @@ impl SettingsPanel {
                 .pt(px(6.))
                 .text_size(px(ui::T_SM))
                 .text_color(theme.muted)
-                .child("Their language servers, Python environments and project settings run. A folder opened for the first time opens in Safe mode until you trust it from the status bar.")
+                .child(crate::i18n::t("Their language servers, Python environments and project settings run. A folder opened for the first time opens in Safe mode until you trust it from the status bar."))
                 .into_any_element(),
         ];
         let folders = crate::trust::folders();
@@ -777,9 +919,9 @@ impl SettingsPanel {
             Self::heading("Text", &theme),
             Self::row(
                 "Wrap long lines",
-                Some(&format!(
-                    "Fit lines to the window instead of scrolling sideways{}",
-                    keys_line(";", &[&crate::menus::ToggleWordWrap], cx)
+                Some(&crate::i18n::t_with(
+                    "Fit lines to the window instead of scrolling sideways{0}",
+                    &[("0", &(keys_line(";", &[&crate::menus::ToggleWordWrap], cx)).to_string())],
                 )),
                 Self::toggle("wrap", s.word_wrap, &theme, cx, |s| s.word_wrap = !s.word_wrap),
                 &theme,
@@ -906,9 +1048,9 @@ impl SettingsPanel {
             rows.extend([
                 Self::row(
                     "Spelling",
-                    Some(&format!(
-                        "Marks misspelled words in Markdown and text; {} on one offers corrections",
-                        ui::keys(&crate::editor::QuickFix, "⌘.", cx)
+                    Some(&crate::i18n::t_with(
+                        "Marks misspelled words in Markdown and text; {0} on one offers corrections",
+                        &[("0", &(ui::keys(&crate::editor::QuickFix, "⌘.", cx)).to_string())],
                     )),
                     Self::toggle("spell-check", s.spell_check, &theme, cx, |s| s.spell_check = !s.spell_check),
                     &theme,
@@ -990,9 +1132,9 @@ impl SettingsPanel {
             ),
             Self::row(
                 "Suggestions while typing",
-                Some(&format!(
-                    "From the language server; {} asks for them either way",
-                    key(&crate::editor::ShowCompletions, cx)
+                Some(&crate::i18n::t_with(
+                    "From the language server; {0} asks for them either way",
+                    &[("0", &(key(&crate::editor::ShowCompletions, cx)).to_string())],
                 )),
                 Self::toggle("autocomplete", s.autocomplete, &theme, cx, |s| s.autocomplete = !s.autocomplete),
                 &theme,
@@ -1000,9 +1142,9 @@ impl SettingsPanel {
             Self::heading("Saving", &theme),
             Self::row(
                 "Save automatically",
-                Some(&format!(
-                    "Files with a name save by themselves; {} still formats first when that's on",
-                    ui::keys(&crate::editor::Save, "⌘S", cx)
+                Some(&crate::i18n::t_with(
+                    "Files with a name save by themselves; {0} still formats first when that's on",
+                    &[("0", &(ui::keys(&crate::editor::Save, "⌘S", cx)).to_string())],
                 )),
                 {
                     use crate::settings::AutoSave;
@@ -1023,9 +1165,9 @@ impl SettingsPanel {
             ),
             Self::row(
                 "Format on save",
-                Some(&format!(
-                    "Tidies the file with its language server when saving; {} formats any time",
-                    key(&crate::editor::FormatDocument, cx)
+                Some(&crate::i18n::t_with(
+                    "Tidies the file with its language server when saving; {0} formats any time",
+                    &[("0", &(key(&crate::editor::FormatDocument, cx)).to_string())],
                 )),
                 Self::toggle("format-on-save", s.format_on_save, &theme, cx, |s| s.format_on_save = !s.format_on_save),
                 &theme,
@@ -1111,16 +1253,20 @@ impl SettingsPanel {
                 .pt(px(6.))
                 .text_size(px(ui::T_SM))
                 .text_color(theme.muted)
-                .child("Completions, errors, info on hover and go to definition. Null installs them in its own folder, never on the system.")
+                .child(crate::i18n::t("Completions, errors, info on hover and go to definition. Null installs them in its own folder, never on the system."))
                 .into_any_element(),
         ];
-        for (i, server) in crate::servers::SERVERS.iter().enumerate() {
+        for (i, server) in crate::servers::all().into_iter().enumerate() {
             let state = self.lsp.read(cx).install_state(server.name);
             let found = crate::servers::find(server);
             let (detail, control): (String, AnyElement) = match (state, &found) {
                 (Some(Ok(())), _) => (
                     server.name.to_string(),
-                    div().text_size(px(ui::T_MD)).text_color(theme.foreground).child("Installing…").into_any_element(),
+                    div()
+                        .text_size(px(ui::T_MD))
+                        .text_color(theme.foreground)
+                        .child(crate::i18n::t("Installing…"))
+                        .into_any_element(),
                 ),
                 (_, Some(path)) => {
                     // Where it is, briefly: "with Xcode", "~/.cargo/bin", "installed by Null".
@@ -1139,7 +1285,11 @@ impl SettingsPanel {
                     };
                     (
                         format!("{} · {shown}", server.name),
-                        div().text_size(px(ui::T_MD)).text_color(theme.muted).child("Installed").into_any_element(),
+                        div()
+                            .text_size(px(ui::T_MD))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t("Installed"))
+                            .into_any_element(),
                     )
                 }
                 (failed, None) => {
@@ -1160,7 +1310,11 @@ impl SettingsPanel {
                             }))
                             .into_any_element()
                     } else {
-                        div().text_size(px(ui::T_MD)).text_color(theme.muted).child("Not installed").into_any_element()
+                        div()
+                            .text_size(px(ui::T_MD))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t("Not installed"))
+                            .into_any_element()
                     };
                     (detail, control)
                 }
@@ -1168,6 +1322,263 @@ impl SettingsPanel {
             rows.push(Self::row(server.label, Some(&detail), control, &theme));
         }
         rows
+    }
+
+    /// Extensions: those installed (on or off, removed), the catalog's, and from elsewhere.
+    fn extensions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.global::<Theme>().clone();
+        let mut rows = vec![
+            Self::heading("Extensions", &theme),
+            div()
+                .pt(px(6.))
+                .text_size(px(ui::T_SM))
+                .text_color(theme.muted)
+                .child(crate::i18n::t("Themes, languages, language servers, snippets, shortcuts and commands made by others. A command is given only the text it works on: no files, no network, no programs."))
+                .into_any_element(),
+        ];
+        if let Some(busy) = &self.extension_busy {
+            rows.push(
+                div()
+                    .pt(px(8.))
+                    .text_size(px(ui::T_MD))
+                    .text_color(theme.foreground)
+                    .child(busy.clone())
+                    .into_any_element(),
+            );
+        } else if let Some(said) = &self.extension_said {
+            let (text, color) = match said {
+                Ok(text) => (text.clone(), theme.git_added),
+                Err(text) => (text.clone(), theme.error),
+            };
+            rows.push(div().pt(px(8.)).text_size(px(ui::T_MD)).text_color(color).child(text).into_any_element());
+        }
+        let installed = crate::extensions::installed();
+        let disabled = cx.global::<Settings>().disabled_extensions.clone();
+        if installed.is_empty() {
+            rows.push(Self::row(
+                "Installed",
+                Some("None yet: from the catalog below, a GitHub link or a folder"),
+                div(),
+                &theme,
+            ));
+        }
+        for (i, extension) in installed.iter().enumerate() {
+            let on = !disabled.contains(&extension.id);
+            let mut detail = format!("{} · brings {}", extension.version, extension.brings());
+            if let Some(author) = &extension.author {
+                detail = format!("by {author} · {detail}");
+            }
+            if !extension.description.is_empty() {
+                detail = format!("{} · {detail}", extension.description);
+            }
+            if !extension.problems.is_empty() {
+                detail.push_str(&format!(" · {}", extension.problems.join("; ")));
+            }
+            let id = extension.id.clone();
+            let remove_id = extension.id.clone();
+            let page = extension.repository.clone().filter(|r| r.starts_with("https://"));
+            let control =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when_some(page, |d, page| {
+                        d.child(
+                            Self::button(("extension-page", i), "Page", &theme)
+                                .active(|s| s.opacity(0.7))
+                                .on_click(move |_, _, cx| cx.open_url(&page)),
+                        )
+                    })
+                    .child(Self::button(("extension-remove", i), "Remove", &theme).active(|s| s.opacity(0.7)).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_extension(&remove_id, cx)),
+                    ))
+                    .child(
+                        by_keys(div().id(("extension-on", i)), &theme)
+                            .cursor_pointer()
+                            .p(px(1.))
+                            .child(ui::switch(on, &theme))
+                            .active(|s| s.opacity(0.7))
+                            .on_action(cx.listener({
+                                let id = id.clone();
+                                move |_, _: &Activate, _, cx| toggle_extension(&id, cx)
+                            }))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| toggle_extension(&id, cx))),
+                    );
+            rows.push(Self::row(&extension.name, Some(&detail), control, &theme));
+        }
+        // From elsewhere: a link, or a folder (an extension being made).
+        rows.push(Self::stacked_row(
+            "Install from a link or a folder",
+            Some("A GitHub repository (its latest release), a .zip's address, or a folder holding an extension.json"),
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(Self::wide_field(&self.extension_from, &theme)))
+                .child(Self::button("extension-install-link", "Install", &theme).active(|s| s.opacity(0.7)).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let address = this.extension_from.read(cx).text().trim().to_string();
+                        if !address.is_empty() {
+                            this.install_extension(address, None, cx);
+                        }
+                    }),
+                ))
+                .child(
+                    Self::button("extension-install-folder", "From a Folder…", &theme)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.install_extension_folder(cx))),
+                ),
+            &theme,
+        ));
+        rows.push(Self::heading("Catalog", &theme));
+        match &self.catalog {
+            None => rows.push(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t("Looking it up…"))
+                    .into_any_element(),
+            ),
+            Some(Err(why)) => rows.push(
+                div().pt(px(6.)).text_size(px(ui::T_SM)).text_color(theme.muted).child(why.clone()).into_any_element(),
+            ),
+            Some(Ok(listed)) if listed.is_empty() => rows.push(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t("Nothing listed yet."))
+                    .into_any_element(),
+            ),
+            Some(Ok(listed)) => {
+                for (i, entry) in listed.iter().enumerate() {
+                    let have = installed.iter().find(|e| e.id == entry.id).map(|e| e.version.clone());
+                    let mut detail = entry.description.clone();
+                    if let Some(author) = &entry.author {
+                        detail = format!("{detail} · by {author}");
+                    }
+                    if !entry.brings.is_empty() {
+                        detail = format!("{detail} · {}", entry.brings.join(", "));
+                    }
+                    let control: AnyElement = match have {
+                        Some(version) if version == entry.version => div()
+                            .text_size(px(ui::T_MD))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t("Installed"))
+                            .into_any_element(),
+                        have => {
+                            let label = if have.is_some() { "Update" } else { "Install" };
+                            let (download, sha) = (entry.download.clone(), entry.sha256.clone());
+                            Self::button(("extension-catalog", i), label, &theme)
+                                .active(|s| s.opacity(0.7))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.install_extension(download.clone(), Some(sha.clone()), cx)
+                                }))
+                                .into_any_element()
+                        }
+                    };
+                    rows.push(Self::row(&entry.name, Some(&detail), control, &theme));
+                }
+            }
+        }
+        rows
+    }
+
+    /// The catalog, asked for once Settings shows Extensions.
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.catalog.is_some() || self._catalog_task.is_some() {
+            return;
+        }
+        self._catalog_task = Some(cx.spawn(async move |this, cx| {
+            let listed = cx.background_executor().spawn(async { crate::extensions::catalog() }).await;
+            this.update(cx, |this, cx| {
+                this.catalog = Some(listed);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Installs from a link (`sha256`: the catalog's, checked), or a folder's path typed.
+    fn install_extension(&mut self, address: String, sha256: Option<String>, cx: &mut Context<Self>) {
+        if self.extension_busy.is_some() {
+            return;
+        }
+        self.extension_busy = Some("Installing…".into());
+        self.extension_said = None;
+        cx.notify();
+        self._extension_task = Some(cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let folder = std::path::Path::new(&address);
+                    if folder.is_dir() {
+                        crate::extensions::install_folder(folder)
+                    } else {
+                        crate::extensions::install_from(&address, sha256.as_deref())
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let id = done.as_ref().ok().cloned();
+                this.extension_done(done.map(|id| crate::i18n::t_with("Installed {id}.", &[("id", &id)])), cx);
+                if let Some(id) = id {
+                    this.speak_its_language(&id, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn install_extension_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Install".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| this.install_extension(folder.display().to_string(), None, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn remove_extension(&mut self, id: &str, cx: &mut Context<Self>) {
+        let done = crate::extensions::remove(id)
+            .map(|()| crate::i18n::t_with("Removed {id} (it's in the Trash).", &[("id", id)]));
+        self.extension_done(done, cx);
+    }
+
+    /// A language pack just installed, with the interface still in English: in its
+    /// language right away (Settings → Appearance switches back).
+    fn speak_its_language(&mut self, id: &str, cx: &mut Context<Self>) {
+        if cx.global::<Settings>().interface_language.is_some() {
+            return;
+        }
+        let code = crate::extensions::enabled()
+            .into_iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.translations.first())
+            .map(|(code, _, _)| code.clone());
+        if let Some(code) = code {
+            settings::update(cx, move |s| s.interface_language = Some(code.clone()));
+        }
+    }
+
+    fn extension_done(&mut self, done: Result<String, String>, cx: &mut Context<Self>) {
+        self.extension_busy = None;
+        let failed = settings::extensions_changed(cx);
+        self.extension_said = Some(match (done, failed.is_empty()) {
+            (Ok(said), true) => Ok(said),
+            (Ok(said), false) => Err(format!("{said} Some can't be read: {}", failed.join("; "))),
+            (Err(why), _) => Err(why),
+        });
+        if self.extension_said.as_ref().is_some_and(Result::is_ok) {
+            self.extension_from.update(cx, |input, cx| input.set_text("", cx));
+        }
+        cx.notify();
     }
 
     fn ai(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1183,8 +1594,9 @@ impl SettingsPanel {
         if !s.ai.enabled {
             return vec![Self::heading("AI", &theme), switch];
         }
-        let groups: [(&str, &[ProviderId]); 3] = [
+        let groups: [(&str, &[ProviderId]); 4] = [
             ("Your subscriptions", &[ProviderId::ClaudeCode, ProviderId::Codex]),
+            ("Agents (ACP)", &[ProviderId::Antigravity, ProviderId::AcpAgent]),
             (
                 "Free to start",
                 &[
@@ -1205,14 +1617,19 @@ impl SettingsPanel {
                     .pt(px(10.))
                     .text_size(px(ui::T_SM))
                     .text_color(theme.muted)
-                    .child("Choose where answers come from.")
+                    .child(crate::i18n::t("Choose where answers come from."))
                     .into_any_element(),
             );
         }
         for (title, ids) in groups {
             rows.push(Self::heading(title, &theme));
-            let names =
-                format!("AI provider {title} {}", ids.iter().map(|id| id.label()).collect::<Vec<_>>().join(" "));
+            let names = crate::i18n::t_with(
+                "AI provider {title} {0}",
+                &[
+                    ("title", title),
+                    ("0", &(ids.iter().map(|id| id.label()).collect::<Vec<_>>().join(" ")).to_string()),
+                ],
+            );
             rows.push(shown_row(title, Some(&names), || {
                 // Two columns, so the chosen provider's options stay close.
                 div()
@@ -1271,7 +1688,41 @@ impl SettingsPanel {
         if current == ProviderId::Off {
             return rows;
         }
-        rows.push(Self::heading(&format!("{} options", current.label()), &theme));
+        rows.push(Self::heading(&crate::i18n::t_with("{0} options", &[("0", (current.label()))]), &theme));
+        // Google's terms, said where Antigravity is chosen (see the FAQ it links).
+        if current == ProviderId::Antigravity {
+            rows.push(Self::row(
+                "Google's terms",
+                Some(
+                    "Antigravity's docs invite any editor to run `agy acp`, but its FAQ says using it from other \
+                     apps isn't supported on personal plans, and Google has suspended accounts for it. Your account, \
+                     your call: a Gemini API key avoids the question.",
+                ),
+                div(),
+                &theme,
+            ));
+        }
+        if current.is_acp() && current != ProviderId::AcpAgent {
+            let program = current.acp_agent(&s.ai).map(|a| a.program).unwrap_or_default();
+            let (status, detail) = match ai::find_cli(&program) {
+                Some(path) => ("Installed".to_string(), path.display().to_string()),
+                None => ("Not installed".to_string(), ai::install_hint(current).unwrap_or_default().to_string()),
+            };
+            rows.push(Self::row(
+                &crate::i18n::t_with("The {program} command", &[("program", &program.to_string())]),
+                Some(&detail),
+                div().text_size(px(ui::T_MD)).text_color(theme.muted).child(status),
+                &theme,
+            ));
+        }
+        if current == ProviderId::AcpAgent {
+            rows.push(Self::stacked_row(
+                "Command",
+                Some("What starts the agent's ACP side, run in the project (`my-agent --acp`)"),
+                Self::wide_field(&self.address, &theme),
+                &theme,
+            ));
+        }
         if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
             let program = if current == ProviderId::ClaudeCode { "claude" } else { "codex" };
             let (status, detail) = match ai::find_cli(program) {
@@ -1279,7 +1730,7 @@ impl SettingsPanel {
                 None => ("Not installed".to_string(), ai::install_hint(current).unwrap_or_default().to_string()),
             };
             rows.push(Self::row(
-                &format!("The {program} command"),
+                &crate::i18n::t_with("The {program} command", &[("program", program)]),
                 Some(&detail),
                 div().text_size(px(ui::T_MD)).text_color(theme.muted).child(status),
                 &theme,
@@ -1288,10 +1739,22 @@ impl SettingsPanel {
         if current.uses_api_key() {
             let get = current.key_url().map(|u| format!(" · get one at {u}")).unwrap_or_default();
             let (status, label) = match self.has_key {
-                Some(true) => (format!("Kept in {}{get}", crate::ai::KEY_STORE), "Change…"),
-                Some(false) => (format!("Not set yet{get}"), "Set API Key…"),
+                Some(true) => (
+                    crate::i18n::t_with(
+                        "Kept in {0}{get}",
+                        &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
+                    ),
+                    "Change…",
+                ),
+                Some(false) => (crate::i18n::t_with("Not set yet{get}", &[("get", &get.to_string())]), "Set API Key…"),
                 // Not read yet this session (reading it can ask for permission).
-                None => (format!("Kept in {}{get}", crate::ai::KEY_STORE), "Set API Key…"),
+                None => (
+                    crate::i18n::t_with(
+                        "Kept in {0}{get}",
+                        &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
+                    ),
+                    "Set API Key…",
+                ),
             };
             rows.push(Self::row(
                 "API key",
@@ -1303,22 +1766,70 @@ impl SettingsPanel {
             ));
         }
         let model = s.ai.model(current);
-        rows.push(Self::stacked_row(
-            "Model",
-            Some(if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
-                "For edits, answers and tasks; when empty, the one chosen in the tool"
-            } else {
-                "For edits, answers and tasks; when empty, the first one below"
-            }),
-            div().flex().flex_col().gap(px(8.)).child(Self::wide_field(&self.model, &theme)).child(Self::model_chips(
-                "model",
-                self.chips_for(current, current.recommended()),
-                model,
-                &self.model,
+        // An agent's models, as it names them; its own default first.
+        if current.is_acp() {
+            let detail = match &self.agent_models {
+                None => "Asking it which it has…".to_string(),
+                Some(Err(why)) => why.clone(),
+                Some(Ok(_)) => "For answers and tasks; edits in the code too".to_string(),
+            };
+            let mut chips = vec![(String::new(), "Its default".to_string())];
+            if let Some(Ok(models)) = &self.agent_models {
+                chips.extend(models.iter().cloned());
+            }
+            let chosen = model.clone().unwrap_or_default();
+            let input = self.model.clone();
+            rows.push(Self::stacked_row(
+                "Model",
+                Some(&detail),
+                div().flex().flex_wrap().gap(px(6.)).children(chips.into_iter().enumerate().map(|(i, (id, name))| {
+                    let active = chosen == id;
+                    let input = input.clone();
+                    div()
+                        .id(("agent-model", i))
+                        .flex()
+                        .items_center()
+                        .h(px(ui::CONTROL))
+                        .px(px(10.))
+                        .rounded(px(ui::R_CONTROL))
+                        .border_1()
+                        .text_size(px(ui::T_SM))
+                        .cursor_pointer()
+                        .when(active, |d| {
+                            d.border_color(theme.caret).bg(theme.accent_soft).text_color(theme.foreground)
+                        })
+                        .when(!active, |d| {
+                            d.border_color(theme.line_strong)
+                                .text_color(theme.muted)
+                                .hover(|d| d.text_color(theme.foreground).bg(ui::hover_on_raised(&theme)))
+                        })
+                        .child(name)
+                        .active(|s| s.opacity(0.7))
+                        .on_click(move |_, _, cx| input.update(cx, |input, cx| input.set_text(&id, cx)))
+                })),
                 &theme,
-            )),
-            &theme,
-        ));
+            ));
+        }
+        if !current.is_acp() {
+            rows.push(Self::stacked_row(
+                "Model",
+                Some(if matches!(current, ProviderId::ClaudeCode | ProviderId::Codex) {
+                    "For edits, answers and tasks; when empty, the one chosen in the tool"
+                } else {
+                    "For edits, answers and tasks; when empty, the first one below"
+                }),
+                div().flex().flex_col().gap(px(8.)).child(Self::wide_field(&self.model, &theme)).child(
+                    Self::model_chips(
+                        "model",
+                        self.chips_for(current, current.recommended()),
+                        model,
+                        &self.model,
+                        &theme,
+                    ),
+                ),
+                &theme,
+            ));
+        }
         if !current.efforts().is_empty() {
             let effort = s.ai.effort(current);
             let options = current.efforts().iter().map(|e| (*e, e.label().to_string())).collect();
@@ -1343,13 +1854,7 @@ impl SettingsPanel {
         rows.push(Self::heading("AI suggestions", &theme));
         rows.push(Self::row(
             "Suggest code as you type",
-            Some(&format!(
-                "Names from the file at once, then the AI's guess when you pause; {} takes it, {} a word, {} a line, {} another",
-                key(&crate::editor::AcceptGhost, cx),
-                key(&crate::editor::AcceptGhostWord, cx),
-                key(&crate::editor::AcceptGhostLine, cx),
-                key(&crate::editor::NextGhost, cx),
-            )),
+            Some(&crate::i18n::t_with("Names from the file at once, then the AI's guess when you pause; {0} takes it, {1} a word, {2} a line, {3} another", &[("0", &(key(&crate::editor::AcceptGhost, cx)).to_string()), ("1", &(key(&crate::editor::AcceptGhostWord, cx)).to_string()), ("2", &(key(&crate::editor::AcceptGhostLine, cx)).to_string()), ("3", &(key(&crate::editor::NextGhost, cx)).to_string())])),
             Self::toggle("ai-completions", s.ai.completions, &theme, cx, |s| s.ai.completions = !s.ai.completions),
             &theme,
         ));
@@ -1391,11 +1896,17 @@ impl SettingsPanel {
                 if source.uses_api_key() {
                     let get = source.key_url().map(|u| format!(" · get one at {u}")).unwrap_or_default();
                     let (status, label) = match self.suggestions_key {
-                        Some(true) => (format!("Kept in {}{get}", crate::ai::KEY_STORE), "Change…"),
-                        _ => (format!("Not set yet{get}"), "Set API Key…"),
+                        Some(true) => (
+                            crate::i18n::t_with(
+                                "Kept in {0}{get}",
+                                &[("0", (crate::ai::KEY_STORE)), ("get", &get.to_string())],
+                            ),
+                            "Change…",
+                        ),
+                        _ => (crate::i18n::t_with("Not set yet{get}", &[("get", &get.to_string())]), "Set API Key…"),
                     };
                     rows.push(Self::row(
-                        &format!("{} key for suggestions", source.label()),
+                        &crate::i18n::t_with("{0} key for suggestions", &[("0", (source.label()))]),
                         Some(&status),
                         Self::button("suggestions-key", label, &theme).active(|s| s.opacity(0.7)).on_click(
                             cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -1432,10 +1943,12 @@ impl SettingsPanel {
         }
         rows.push(Self::row(
             "Ask and edit",
-            Some(&format!(
-                "{} edits or answers at the cursor; “Ask About This File” is in {}",
-                key(&crate::editor::InlineAssist, cx),
-                key(&crate::workspace::ShowCommands, cx),
+            Some(&crate::i18n::t_with(
+                "{0} edits or answers at the cursor; “Ask About This File” is in {1}",
+                &[
+                    ("0", &(key(&crate::editor::InlineAssist, cx)).to_string()),
+                    ("1", &(key(&crate::workspace::ShowCommands, cx)).to_string()),
+                ],
             )),
             div(),
             &theme,
@@ -1446,11 +1959,13 @@ impl SettingsPanel {
         let used = if month.requests == 0 {
             "Nothing yet this month".to_string()
         } else {
-            format!(
-                "{} tokens in {} requests, {} of them read from the provider's cache (cheaper, sooner)",
-                crate::ai_usage::short(month.usage.total()),
-                month.requests,
-                crate::ai_usage::short(month.usage.cached)
+            crate::i18n::t_with(
+                "{0} tokens in {1} requests, {2} of them read from the provider's cache (cheaper, sooner)",
+                &[
+                    ("0", &(crate::ai_usage::short(month.usage.total())).to_string()),
+                    ("1", &month.requests.to_string()),
+                    ("2", &(crate::ai_usage::short(month.usage.cached)).to_string()),
+                ],
             )
         };
         rows.push(Self::row("This month", Some(&used), div(), &theme));
@@ -1550,12 +2065,13 @@ impl SettingsPanel {
         let f_key = pressed.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=20).contains(&n)));
         // (On a Mac ⌥ with a letter types too: ⌥Z an Â.)
         if crate::user_keys::types_something(&typed) {
-            self.key_note = Some((ix, format!("That key types: {}", crate::user_keys::ADD_TO_TYPING)));
+            self.key_note =
+                Some((ix, crate::i18n::t_with("That key types: {0}", &[("0", (crate::user_keys::ADD_TO_TYPING))])));
             return;
         }
         if !(m.platform || m.control || m.alt || f_key) {
             let add = if cfg!(target_os = "macos") { "add ⌘, ⌃ or ⌥" } else { "add Ctrl or Alt" };
-            self.key_note = Some((ix, format!("That key has a use: {add}")));
+            self.key_note = Some((ix, crate::i18n::t_with("That key has a use: {add}", &[("add", add)])));
             return;
         }
         let shown = gpui::KeyBinding::new(&typed, gpui::NoAction, None);
@@ -1572,8 +2088,11 @@ impl SettingsPanel {
         self.key_note = Some((
             ix,
             match before {
-                Some(other) => format!("{shown} now, no longer {other}"),
-                None => format!("{shown} now"),
+                Some(other) => crate::i18n::t_with(
+                    "{shown} now, no longer {other}",
+                    &[("shown", &shown.to_string()), ("other", other.as_ref())],
+                ),
+                None => crate::i18n::t_with("{shown} now", &[("shown", &shown.to_string())]),
             },
         ));
         settings::update(cx, |s| s.keys = keys);
@@ -1655,7 +2174,7 @@ impl SettingsPanel {
                             .border_color(theme.caret)
                             .text_size(px(ui::T_SM))
                             .text_color(theme.foreground)
-                            .child("Press the keys…")
+                            .child(crate::i18n::t("Press the keys…"))
                             .into_any_element()
                     } else {
                         match keys {
@@ -1663,7 +2182,7 @@ impl SettingsPanel {
                             None => div()
                                 .text_size(px(ui::T_SM))
                                 .text_color(theme.muted)
-                                .child("Add keys")
+                                .child(crate::i18n::t("Add keys"))
                                 .into_any_element(),
                         }
                     };
@@ -1714,6 +2233,10 @@ impl Focusable for SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (The catalog, asked for the first time Extensions shows.)
+        if self.section == Section::Extensions {
+            self.load_catalog(cx);
+        }
         // The provider can change elsewhere (the palette); keep the fields in step.
         let ai = &cx.global::<Settings>().ai;
         if ai.provider != self.fields_for || ai.suggestion_provider() != self.suggestions_for {
@@ -1746,14 +2269,19 @@ impl Render for SettingsPanel {
                     .text_size(px(ui::T_XL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child("Settings"),
+                    .child(crate::i18n::t("Settings")),
             )
             // Typing as soon as Settings opens searches it.
             .child(ui::field(&theme).mx(px(2.)).mb(px(10.)).child(self.search.clone()))
             .children(Section::ALL.into_iter().map(|section| {
                 let active = Some(section) == current;
-                div()
-                    .id(section.label())
+                by_keys(div().id(section.label()), &theme)
+                    .on_action(cx.listener(move |this, _: &Activate, _, cx| {
+                        this.section = section;
+                        this.stop_recording(cx);
+                        this.search.update(cx, |search, cx| search.set_text("", cx));
+                        cx.notify();
+                    }))
                     .px(px(10.))
                     .py(px(6.))
                     .rounded(px(ui::R_CONTROL))
@@ -1764,7 +2292,7 @@ impl Render for SettingsPanel {
                         d.text_color(theme.muted)
                             .hover(|d| d.bg(ui::hover_on_raised(&theme)).text_color(theme.foreground))
                     })
-                    .child(section.label())
+                    .child(crate::i18n::t(section.label()))
                     .active(|s| s.opacity(0.7))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.section = section;
@@ -1778,9 +2306,9 @@ impl Render for SettingsPanel {
                 // Settings of the project's own, over these: how many, and where to change them.
                 let set_here = crate::settings::project_keys().len();
                 let label = match set_here {
-                    0 => "For this project…".to_string(),
+                    0 => crate::i18n::t("For this project…").to_string(),
                     1 => "1 project setting…".to_string(),
-                    n => format!("{n} project settings…"),
+                    n => crate::i18n::t_with("{n} project settings…", &[("n", &n.to_string())]),
                 };
                 div()
                     .id("project-json")
@@ -1807,7 +2335,7 @@ impl Render for SettingsPanel {
                     .text_color(theme.muted)
                     .cursor_pointer()
                     .hover(|d| d.text_color(theme.foreground))
-                    .child("Edit as JSON…")
+                    .child(crate::i18n::t("Edit as JSON…"))
                     .active(|s| s.opacity(0.7))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                         cx.emit(SettingsPanelEvent::Run(Box::new(crate::workspace::OpenSettingsFile)))
@@ -1817,6 +2345,8 @@ impl Render for SettingsPanel {
             .key_context("SettingsPanel")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::close))
+            .on_action(|_: &NextControl, window, _| window.focus_next())
+            .on_action(|_: &PreviousControl, window, _| window.focus_prev())
             // Clicks inside shouldn't reach the backdrop, which closes it.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(780.))
@@ -1851,6 +2381,28 @@ impl Render for SettingsPanel {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    /// Tab goes through the sections (and the controls after), Return picks one.
+    #[gpui::test]
+    fn sections_and_controls_by_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::default());
+            cx.set_global(Theme::oled());
+            cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+            bind_keys(cx);
+            crate::text_input::bind_keys(cx);
+        });
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let lsp = cx.new(|_| crate::lsp_store::LspStore::new(std::path::PathBuf::from("/tmp")));
+            SettingsPanel::new(Vec::new(), lsp, cx)
+        });
+        panel.update_in(cx, |panel, window, cx| window.focus(&panel.search.focus_handle(cx)));
+        cx.run_until_parked();
+        // First the sections: the second is Editor.
+        cx.simulate_keystrokes("tab tab enter");
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, _| p.section == Section::Editor));
+    }
 
     /// Every section draws, with and without an AI provider. (Only reads settings: nothing is saved.)
     #[gpui::test]

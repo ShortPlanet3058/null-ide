@@ -5,8 +5,8 @@
 use super::{GitView, GitViewEvent};
 use crate::github::{self, Account, Checks, Issue, Pull};
 use crate::theme::Theme;
-use crate::ui::{self, px};
-use gpui::{ClickEvent, Context, Window, div, prelude::*};
+use crate::ui::{self, Pressable as _, px};
+use gpui::{Context, Window, div, prelude::*};
 
 gpui::actions!(git_view, [CreatePull, CancelPull]);
 
@@ -214,9 +214,11 @@ impl GitView {
                         for input in [&this.pr_title, &this.pr_body, &this.pr_base] {
                             input.update(cx, |input, cx| input.set_text("", cx));
                         }
-                        format!("Opened {url}")
+                        crate::i18n::t_with("Opened {url}", &[("url", &url.to_string())])
                     }
-                    Err(error) => format!("Couldn't open the pull request: {error}"),
+                    Err(error) => {
+                        crate::i18n::t_with("Couldn't open the pull request: {error}", &[("error", &error.to_string())])
+                    }
                 };
                 cx.emit(GitViewEvent::Said(said));
                 cx.emit(GitViewEvent::Changed);
@@ -239,7 +241,9 @@ impl GitView {
             Some(Account::SignedOut) => {
                 Some("gh isn't signed in to GitHub: run “gh auth login” in the terminal".into())
             }
-            Some(Account::Failed(error)) => Some(format!("Couldn't ask GitHub: {error}")),
+            Some(Account::Failed(error)) => {
+                Some(crate::i18n::t_with("Couldn't ask GitHub: {error}", &[("error", &error.to_string())]))
+            }
             Some(Account::SignedIn(_)) => None,
         };
         if let Some(said) = said {
@@ -253,7 +257,7 @@ impl GitView {
                     d.child(
                         div().flex().px(px(ui::INSET)).pt(px(8.)).text_size(px(ui::T_SM)).child(
                             ui::link("github-retry", if self.github.reading { "Asking…" } else { "Try Again" }, &theme)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_github(cx))),
+                                .on_press(&theme, cx.listener(|this, _: &(), _, cx| this.refresh_github(cx))),
                         ),
                     )
                 })
@@ -281,7 +285,7 @@ impl GitView {
                 .mb(px(8.))
                 .cursor_pointer()
                 .child(ui::card(&theme).child(pull_row(&pull, false, &theme)))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::ShowPull(number))))
+                .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::ShowPull(number))))
                 .into_any_element()
         } else if self.github.creating {
             self.render_create_form(&theme, cx)
@@ -296,17 +300,13 @@ impl GitView {
                 .items_center()
                 .gap(px(8.))
                 .text_size(px(ui::T_SM))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted)
-                        .child(format!("{} has no pull request", branch.unwrap_or_default())),
-                )
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(crate::i18n::t_with(
+                    "{0} has no pull request",
+                    &[("0", &(branch.unwrap_or_default()).to_string())],
+                )))
                 .child(
                     link("github-create", "Create…".into())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_create_form(window, cx))),
+                        .on_press(&theme, cx.listener(|this, _: &(), window, cx| this.open_create_form(window, cx))),
                 )
                 .into_any_element()
         };
@@ -327,21 +327,40 @@ impl GitView {
                 .cursor_pointer()
                 .when(!on, |c| c.hover(|s| s.text_color(theme.foreground)))
                 .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.github.list = which;
-                    cx.notify();
-                }))
+                .on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), _, cx| {
+                        this.github.list = which;
+                        cx.notify();
+                    }),
+                )
         };
         let other_state = if self.github.closed { "Show Open" } else { "Show Closed" };
         let chips = ui::segmented(&theme)
             .mx(px(12.))
             .mb(px(8.))
-            .child(chip("github-pulls", format!("Pull requests {}", self.github.pulls.len()), List::Pulls, cx))
-            .child(chip("github-issues", format!("Issues {}", self.github.issues.len()), List::Issues, cx))
-            .child(chip("github-for-you", format!("For you {for_you}"), List::ForYou, cx));
+            .child(chip(
+                "github-pulls",
+                crate::i18n::t_with("Pull requests {0}", &[("0", &(self.github.pulls.len()).to_string())]),
+                List::Pulls,
+                cx,
+            ))
+            .child(chip(
+                "github-issues",
+                crate::i18n::t_with("Issues {0}", &[("0", &(self.github.issues.len()).to_string())]),
+                List::Issues,
+                cx,
+            ))
+            .child(chip(
+                "github-for-you",
+                crate::i18n::t_with("For you {for_you}", &[("for_you", &for_you.to_string())]),
+                List::ForYou,
+                cx,
+            ));
         let state_link = (self.github.list != List::ForYou).then(|| {
-            ui::link("github-state", other_state, &theme).px(px(10.)).pt(px(8.)).text_size(px(ui::T_XS)).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+            ui::link("github-state", other_state, &theme).px(px(10.)).pt(px(8.)).text_size(px(ui::T_XS)).on_press(
+                &theme,
+                cx.listener(|this, _: &(), _, cx| {
                     this.github.closed = !this.github.closed;
                     this.refresh_github(cx);
                 }),
@@ -359,7 +378,7 @@ impl GitView {
                         .rounded(px(ui::R_ROW))
                         .hover(|s| s.bg(ui::hover(&theme)))
                         .child(pull_row(pull, asked, &theme))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::ShowPull(number))))
+                        .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::ShowPull(number))))
                         .into_any_element(),
                 );
             }
@@ -374,7 +393,7 @@ impl GitView {
                         .rounded(px(ui::R_ROW))
                         .hover(|s| s.bg(ui::hover(&theme)))
                         .child(issue_row(issue, &theme))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::ShowIssue(number))))
+                        .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::ShowIssue(number))))
                         .into_any_element(),
                 );
             }
@@ -430,10 +449,15 @@ impl GitView {
                     .py(px(10.))
                     .text_size(px(ui::T_XS))
                     .text_color(theme.muted)
-                    .child(div().flex_1().truncate().child(format!("Signed in as {login} (gh)")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(crate::i18n::t_with("Signed in as {login} (gh)", &[("login", &login.to_string())])),
+                    )
                     .child(
                         ui::link("github-refresh", if self.github.reading { "Refreshing…" } else { "Refresh" }, &theme)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_github(cx))),
+                            .on_press(&theme, cx.listener(|this, _: &(), _, cx| this.refresh_github(cx))),
                     ),
             )
             .into_any_element()
@@ -485,15 +509,19 @@ impl GitView {
                             .cursor_pointer()
                             .text_color(theme.muted)
                             .child(ui::checkbox(draft, false, theme))
-                            .child("Draft")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.github.draft = !this.github.draft;
-                                cx.notify();
-                            })),
+                            .child(crate::i18n::t("Draft"))
+                            .on_press(
+                                theme,
+                                cx.listener(|this, _: &(), _, cx| {
+                                    this.github.draft = !this.github.draft;
+                                    cx.notify();
+                                }),
+                            ),
                     )
                     .child(div().flex_1())
-                    .child(ui::link("github-cancel", "Cancel", theme).on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_pull(&CancelPull, window, cx)),
+                    .child(ui::link("github-cancel", "Cancel", theme).on_press(
+                        theme,
+                        cx.listener(|this, _: &(), window, cx| this.cancel_pull(&CancelPull, window, cx)),
                     ))
                     .child(
                         ui::primary_button(
@@ -501,16 +529,18 @@ impl GitView {
                             if self.github.sending {
                                 "Pushing…".to_string()
                             } else {
-                                format!("Create {}", ui::keys(&CreatePull, "⌘↵", cx))
+                                crate::i18n::t_with(
+                                    "Create {0}",
+                                    &[("0", &(ui::keys(&CreatePull, "⌘↵", cx)).to_string())],
+                                )
                             },
                             ready,
                             theme,
                         )
                         .when(ready, |b| {
-                            b.on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.create_pull(&CreatePull, window, cx)
-                                }),
+                            b.on_press(
+                                theme,
+                                cx.listener(|this, _: &(), window, cx| this.create_pull(&CreatePull, window, cx)),
                             )
                         }),
                     ),
@@ -544,13 +574,13 @@ fn pull_row(pull: &Pull, asked: bool, theme: &Theme) -> gpui::Div {
         Checks::Passed(_) => said.push("checks passed".into()),
         Checks::Running => said.push("checks running".into()),
         Checks::Failed(1) => said.push("1 check failed".into()),
-        Checks::Failed(n) => said.push(format!("{n} checks failed")),
+        Checks::Failed(n) => said.push(crate::i18n::t_with("{n} checks failed", &[("n", &n.to_string())])),
         Checks::None => {}
     }
     match pull.comments {
         0 => {}
         1 => said.push("1 comment".into()),
-        n => said.push(format!("{n} comments")),
+        n => said.push(crate::i18n::t_with("{n} comments", &[("n", &n.to_string())])),
     }
     match pull.review.as_str() {
         "APPROVED" => said.push("approved".into()),
@@ -571,7 +601,7 @@ fn issue_row(issue: &Issue, theme: &Theme) -> gpui::Div {
     match issue.comments {
         0 => {}
         1 => said.push("1 comment".into()),
-        n => said.push(format!("{n} comments")),
+        n => said.push(crate::i18n::t_with("{n} comments", &[("n", &n.to_string())])),
     }
     row(dot, issue.title.clone(), issue.number, said.join(" · "), theme)
 }

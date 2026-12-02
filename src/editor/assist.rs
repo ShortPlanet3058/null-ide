@@ -19,7 +19,10 @@ use gpui::{
 use lsp_types::DiagnosticSeverity;
 use std::ops::Range;
 
-actions!(inline_ai, [SubmitPrompt, CancelPrompt, KeepChange, UndoChange, CloseNote, AskFollowUp, CloseFollowUp]);
+actions!(
+    inline_ai,
+    [SubmitPrompt, CancelPrompt, KeepChange, UndoChange, CloseNote, AskFollowUp, CloseFollowUp, SwitchAskChange]
+);
 
 /// Esc while the AI writes, with the keys in the code (a click there): it stops it. After
 /// the review's and the suggestions' keys, so it's this Esc that counts then.
@@ -32,6 +35,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", SubmitPrompt, Some("AiPrompt")),
         KeyBinding::new("escape", CancelPrompt, Some("AiPrompt")),
+        // Change or Ask, chosen (else a question asks, the rest changes).
+        KeyBinding::new("shift-tab", SwitchAskChange, Some("AiPrompt")),
         KeyBinding::new("tab", KeepChange, Some("Editor && ai_change")),
         KeyBinding::new("escape", UndoChange, Some("Editor && ai_change")),
         KeyBinding::new("escape", CloseNote, Some("Editor && ai_note")),
@@ -94,6 +99,8 @@ pub(super) struct Prompting {
     sends: String,
     /// Opened to ask about the code, not to change it.
     ask_only: bool,
+    /// Change or Ask as chosen (Some(true): ask); None: a question asks, the rest changes.
+    mode: Option<bool>,
     writing: bool,
     /// What the AI has written so far, shown as it arrives.
     preview: String,
@@ -126,7 +133,7 @@ pub(super) struct Note {
     /// What else the question goes with (a failed test run's output).
     extra: String,
     question: String,
-    answer: String,
+    pub(super) answer: String,
     /// A follow-up question, once the answer's there.
     follow_up: Entity<TextInput>,
     /// Rows it takes beyond its first, with several lines typed.
@@ -279,6 +286,7 @@ impl Editor {
             error: if ask_only { None } else { error },
             sends,
             ask_only,
+            mode: ask_only.then_some(true),
             writing: false,
             preview: String::new(),
             failed: None,
@@ -318,13 +326,40 @@ impl Editor {
             (Some(error), true) => format!("Fix this error: {error}"),
             (None, true) => return,
         };
-        if prompt.ask_only || is_question(&typed) {
+        if prompt.mode.unwrap_or_else(|| is_question(&typed)) {
             return self.ask_question(instruction, window, cx);
         }
         // The field goes while the change is written: the keys go to its "Writing…" bar,
         // where Esc stops it and nothing typed reaches the code being rewritten.
         window.focus(&self.writing_focus);
         self.write_change(instruction, cx);
+    }
+
+    fn switch_ask_change(&mut self, _: &SwitchAskChange, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_mut() else { return };
+        let typed = prompt.input.read(cx).text().trim().to_string();
+        let asking = prompt.mode.unwrap_or_else(|| is_question(&typed));
+        prompt.mode = Some(!asking);
+        cx.notify();
+    }
+
+    /// The next of the provider's suggested models (the chip under ⌘I's field).
+    fn next_model(&mut self, cx: &mut Context<Self>) {
+        let ai = cx.global::<Settings>().ai.clone();
+        let id = ai.active();
+        // (An agent's: those it said it has.)
+        let models: Vec<String> = match crate::ai::agent_models(id, &ai) {
+            Some(models) => models.into_iter().map(|(m, _)| m).collect(),
+            None => id.recommended().iter().map(|r| r.model.to_string()).collect(),
+        };
+        if models.is_empty() {
+            return;
+        }
+        let now = ai.model(id).unwrap_or_default();
+        let at = models.iter().position(|m| *m == now).map_or(0, |i| (i + 1) % models.len());
+        let next = models[at].clone();
+        crate::settings::update(cx, |s| s.ai.providers.entry(id.key().into()).or_default().model = Some(next));
+        cx.notify();
     }
 
     pub(super) fn cancel_prompt(&mut self, _: &CancelPrompt, window: &mut Window, cx: &mut Context<Self>) {
@@ -338,7 +373,10 @@ impl Editor {
     fn say_hidden_left_out(&mut self, cx: &mut Context<Self>) {
         let hidden = super::invisible::without_hidden(&self.buffer.to_string()).1;
         if hidden > 0 {
-            let message = format!("Hidden text in this file ({hidden} characters) is left out of what the AI reads.");
+            let message = crate::i18n::t_with(
+                "Hidden text in this file ({hidden} characters) is left out of what the AI reads.",
+                &[("hidden", &hidden.to_string())],
+            );
             self.show_notice(self.selection.head, message, cx);
         }
     }
@@ -398,6 +436,7 @@ impl Editor {
                         })
                         .ok();
                     }
+                    AiEvent::Step(_) | AiEvent::Ran(_) | AiEvent::Wanted(_) => {}
                     AiEvent::Done => {
                         let text = std::mem::take(&mut text);
                         let instruction = instruction.clone();
@@ -456,11 +495,49 @@ impl Editor {
             self.prompt = Some(Prompting { writing: false, failed: Some(failed.into()), task: None, ..prompt });
             return cx.notify();
         }
+        self.write_in_change(lines, prompt.original, text, instruction, cx);
+    }
+
+    /// Code from elsewhere (the AI drawer's Apply) put in as a change to keep (⇥) or undo
+    /// (Esc): in place of the lines selected, else after the caret's line.
+    pub fn propose_code(&mut self, code: &str, instruction: String, cx: &mut Context<Self>) {
+        let mut text = ai::strip_code_fence(code);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let lines = self.selected_line_span().unwrap_or_else(|| {
+            let (line, _) = self.caret_point();
+            let after = (line + 1).min(self.buffer.len_lines());
+            after..after
+        });
+        let original = self.buffer.slice(self.line_range_chars(&lines)).to_string();
+        // (A file without a last line break, code added at its end: one first.)
+        if lines.is_empty() && lines.start == self.buffer.len_lines() {
+            let end = self.buffer.len_chars();
+            if end > 0 && self.buffer.slice(end - 1..end) != "\n" {
+                text.insert(0, '\n');
+            }
+        }
+        self.ai_change = None;
+        self.write_in_change(lines, original, text, instruction, cx);
+    }
+
+    /// `text` in place of `lines` (which read `original`), shown as a change: what's gone
+    /// struck through above what came, to keep or undo.
+    fn write_in_change(
+        &mut self,
+        lines: Range<usize>,
+        original: String,
+        text: String,
+        instruction: String,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.line_range_chars(&lines);
         self.record_undo(EditKind::Other);
         self.buffer.replace(range.clone(), &text);
 
-        let old: Vec<&str> = prompt.original.lines().collect();
-        let diff = similar::TextDiff::from_lines(prompt.original.as_str(), text.as_str());
+        let old: Vec<&str> = original.lines().collect();
+        let diff = similar::TextDiff::from_lines(original.as_str(), text.as_str());
         let mut removed = Vec::new();
         let mut added = Vec::new();
         for op in diff.ops() {
@@ -595,6 +672,7 @@ impl Editor {
                                 note.answer.push_str(&text);
                                 false
                             }
+                            AiEvent::Step(_) | AiEvent::Ran(_) | AiEvent::Wanted(_) => false,
                             AiEvent::Done => true,
                             AiEvent::Failed(message) => {
                                 note.failed = Some(message);
@@ -672,6 +750,14 @@ impl Editor {
     /// Esc in the note's field: back to the code (the note stays).
     pub(super) fn close_follow_up(&mut self, _: &CloseFollowUp, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    /// The question and its answer carried on in the drawer, the note under the code closed.
+    pub(super) fn answer_to_drawer(&mut self, cx: &mut Context<Self>) {
+        let Some(note) = self.note.take() else { return };
+        cx.emit(super::EditorEvent::ContinueInDrawer { question: note.question.clone(), answer: note.answer.clone() });
+        self.rebuild_blocks();
         cx.notify();
     }
 
@@ -807,7 +893,8 @@ impl Editor {
         if let Some(prompt) = &self.prompt {
             blocks.push(Block {
                 before_line: prompt.lines.start,
-                rows: 1 + prompt.added_rows,
+                // (Its field, and under it Change/Ask, what goes with it, the model.)
+                rows: 2 + prompt.added_rows,
                 kind: BlockKind::Prompt,
             });
             // The new code appears line by line as it's written, above the code it replaces.
@@ -855,7 +942,7 @@ impl Editor {
                 }
             }
             // (Text only looked at, as a commit has it: nothing to keep or undo.)
-            if let Some(index) = self.current_hunk().filter(|_| !self.view_only) {
+            if let Some(index) = self.current_hunk().filter(|_| !self.view_only && !review.live) {
                 let hunk = &review.hunks[index];
                 blocks.push(Block {
                     before_line: hunk.new.end.max(hunk.new.start),
@@ -919,7 +1006,8 @@ impl Editor {
         if self.prompt.as_ref().is_some_and(|p| p.writing) {
             context.add("ai_writing");
         }
-        if self.review.is_some() {
+        // (A task's changes shown while it works: nothing to decide yet, ⇥ and Esc the code's.)
+        if self.review.as_ref().is_some_and(|r| !r.live) {
             context.add("review");
         }
         if self.note.is_some() {
@@ -963,63 +1051,144 @@ impl Editor {
                     };
                     let failed_long = prompt.failed.as_ref().filter(|f| f.len() > 60).cloned();
                     // Several lines typed: what's beside the field stays by its first.
-                    let tall = block.rows > 1;
+                    let tall = prompt.added_rows > 0;
                     // What goes with it, while nothing's wrong and nothing's being written.
                     let sends = (!prompt.writing && prompt.failed.is_none()).then(|| prompt.sends.clone());
+                    let typed = prompt.input.read(cx).text().trim().to_string();
+                    let asking = prompt.mode.unwrap_or_else(|| prompt.ask_only || is_question(&typed));
+                    let ai = cx.global::<Settings>().ai.clone();
+                    let model = ai.model(ai.active()).unwrap_or_default();
+                    let model_label = if model.is_empty() {
+                        ai.active().label().to_string()
+                    } else {
+                        format!("{} · {}", ai.active().label(), crate::ai::model_name(ai.active(), &ai, &model))
+                    };
+                    let switch_keys = crate::palette::shortcut(&SwitchAskChange, cx).unwrap_or_else(|| "⇧⇥".into());
+                    // Everything sized from the code's line (the rows it takes are lines): the
+                    // bar never spills over the code, whatever the interface's size.
+                    let (text, small, chip) = (lh * 0.62, lh * 0.5, lh - gpui::px(6.));
+                    let mark = lh * 0.8;
+                    let mode_chip = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+                        div()
+                            .id(id)
+                            .h(chip)
+                            .px(lh * 0.35)
+                            .flex()
+                            .items_center()
+                            .rounded(gpui::px(4.))
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(theme.hairline).text_color(theme.foreground))
+                            .when(!on, |d| d.hover(|s| s.text_color(theme.foreground)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                if let Some(prompt) = this.prompt.as_mut() {
+                                    prompt.mode = Some(id == "ai-ask");
+                                }
+                                cx.notify();
+                            }))
+                    };
+                    let chips = div()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .h(lh)
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .text_size(small)
+                        .line_height(lh)
+                        .text_color(theme.faint)
+                        // (In line with the field's text: the ✦'s room left empty.)
+                        .child(div().flex_none().w(mark))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(gpui::px(2.))
+                                .text_color(theme.muted)
+                                .child(mode_chip("ai-change", "Change", !asking, cx))
+                                .child(mode_chip("ai-ask", "Ask", asking, cx)),
+                        )
+                        .child(ui::key_words(&crate::i18n::t_with(
+                            "{switch_keys} switch",
+                            &[("switch_keys", &switch_keys.to_string())],
+                        )))
+                        .children(sends.map(|sends| div().min_w_0().truncate().child(sends)))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("ai-model")
+                                .flex_none()
+                                .h(chip)
+                                .flex()
+                                .items_center()
+                                .px(lh * 0.35)
+                                .rounded(gpui::px(4.))
+                                .border_1()
+                                .border_color(theme.hairline)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .tooltip(ui::tip("The next suggested model", None))
+                                .child(model_label)
+                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.next_model(cx))),
+                        );
                     out.push(
                         place(div())
-                            // While it writes, the keys are here (see `writing_focus`).
-                            .when(prompt.writing, |d| d.track_focus(&self.writing_focus))
-                            // A click on it stays on it (not, through it, in the code below).
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .key_context("AiPrompt")
-                            .on_action(cx.listener(Self::submit_prompt))
-                            .on_action(cx.listener(Self::cancel_prompt))
                             .flex()
-                            .when(tall, |d| d.items_start().pt(px(4.)))
-                            .when(!tall, |d| d.items_center())
-                            .gap(px(10.))
-                            .px(px(10.))
-                            .rounded(px(ui::R_CONTROL))
-                            .border_1()
-                            .border_color(if prompt.writing { theme.caret.opacity(0.5) } else { theme.hairline })
-                            .bg(theme.raised)
-                            .text_size(px(ui::T_MD))
-                            .child(div().text_color(theme.caret).child("✦"))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_color(theme.foreground)
-                                    .children(status.map(|s| div().text_color(theme.muted).child(s)))
-                                    .when(!prompt.writing, |d| d.child(prompt.input.clone())),
+                                    .h(lh * (1 + prompt.added_rows) as f32)
+                                    .w_full()
+                                    // While it writes, the keys are here (see `writing_focus`).
+                                    .when(prompt.writing, |d| d.track_focus(&self.writing_focus))
+                                    // A click on it stays on it (not, through it, in the code below).
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .key_context("AiPrompt")
+                                    .on_action(cx.listener(Self::submit_prompt))
+                                    .on_action(cx.listener(Self::cancel_prompt))
+                                    .on_action(cx.listener(Self::switch_ask_change))
+                                    .flex()
+                                    .when(tall, |d| d.items_start().pt(px(4.)))
+                                    .when(!tall, |d| d.items_center())
+                                    .gap(px(10.))
+                                    .px(px(10.))
+                                    .rounded(px(ui::R_CONTROL))
+                                    .border_1()
+                                    .border_color(if prompt.writing {
+                                        theme.caret.opacity(0.5)
+                                    } else {
+                                        theme.hairline
+                                    })
+                                    .bg(theme.raised)
+                                    .text_size(text)
+                                    .line_height(lh * 0.9)
+                                    .child(div().flex_none().w(mark).text_color(theme.caret).child("✦"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_color(theme.foreground)
+                                            .children(status.map(|s| div().text_color(theme.muted).child(s)))
+                                            .when(!prompt.writing, |d| d.child(prompt.input.clone())),
+                                    )
+                                    .children(failed_long.map(|f| {
+                                        div()
+                                            .max_w(px(360.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_color(theme.error)
+                                            .child(f)
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(small)
+                                            .text_color(if prompt.failed.is_some() { theme.error } else { theme.muted })
+                                            .child(ui::key_words(hint)),
+                                    ),
                             )
-                            .children(sends.map(|sends| {
-                                div()
-                                    .flex_none()
-                                    .max_w(px(420.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_size(px(ui::T_XS))
-                                    .text_color(theme.faint)
-                                    .child(sends)
-                            }))
-                            .children(failed_long.map(|f| {
-                                div()
-                                    .max_w(px(360.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(theme.error)
-                                    .child(f)
-                            }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(ui::T_XS))
-                                    .text_color(if prompt.failed.is_some() { theme.error } else { theme.muted })
-                                    .child(ui::key_words(hint)),
-                            )
+                            .child(chips)
                             .into_any_element(),
                     );
                 }
@@ -1071,7 +1240,7 @@ impl Editor {
                                 d.child(if *more == 1 {
                                     "1 more change".to_string()
                                 } else {
-                                    format!("{more} more changes")
+                                    crate::i18n::t_with("{more} more changes", &[("more", &more.to_string())])
                                 })
                             })
                             .into_any_element(),
@@ -1127,7 +1296,7 @@ impl Editor {
                     if let Some(failed) = &note.failed {
                         body.push(div().text_color(theme.error).child(failed.clone()).into_any_element());
                     } else if note.answer.trim().is_empty() {
-                        body.push(div().text_color(theme.muted).child("Thinking…").into_any_element());
+                        body.push(div().text_color(theme.muted).child(crate::i18n::t("Thinking…")).into_any_element());
                     } else {
                         body.extend(answer(&note.answer));
                     }
@@ -1162,10 +1331,24 @@ impl Editor {
                                         .text_color(theme.muted)
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(theme.foreground))
-                                        .child("Keep as note")
+                                        .child(crate::i18n::t("Keep as note"))
                                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                             this.keep_answer_as_note(cx)
                                         })),
+                                )
+                                // A conversation growing: on in the drawer, with room for it.
+                                .child(
+                                    div()
+                                        .id("answer-to-drawer")
+                                        .flex_none()
+                                        .text_size(px(ui::T_XS))
+                                        .text_color(theme.muted)
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(theme.foreground))
+                                        .child(crate::i18n::t("Continue in ✦"))
+                                        .on_click(
+                                            cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.answer_to_drawer(cx)),
+                                        ),
                                 )
                             })
                     });
@@ -1253,7 +1436,7 @@ impl Editor {
                                             .text_color(theme.faint)
                                             .cursor_pointer()
                                             .hover(|s| s.text_color(theme.muted))
-                                            .child("Reply…")
+                                            .child(crate::i18n::t("Reply…"))
                                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
                                                 cx.emit(EditorEvent::ReplyAsked(id))
                                             })),

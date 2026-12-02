@@ -5,10 +5,10 @@
 use crate::git::{self, FileStatus};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
-use crate::ui::{self, px};
+use crate::ui::{self, Pressable as _, px};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window,
-    actions, div, prelude::*, svg,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Subscription, Task, Window, actions, div,
+    prelude::*, svg,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -19,10 +19,41 @@ mod github_tab;
 pub use branches::Branches;
 pub use github_tab::GitHub;
 
-actions!(git_view, [CommitChanges]);
+actions!(
+    git_view,
+    [
+        CommitChanges,
+        GitDown,
+        GitUp,
+        GitToggle,
+        GitOpen,
+        GitUnfold,
+        GitFold,
+        GitNextTab,
+        GitPreviousTab,
+        GitToMessage,
+        GitToList
+    ]
+);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-enter", CommitChanges, Some("GitMessage"))]);
+    // The lists (changes, history) with the keys: arrows through them, Space in or out
+    // of the commit, Return to open, → ← to unfold and fold a file's changes, [ ] for
+    // the panel's tabs, Tab to the message (Esc there, back).
+    let list = Some("GitList");
+    cx.bind_keys([
+        KeyBinding::new("secondary-enter", CommitChanges, Some("GitMessage")),
+        KeyBinding::new("escape", GitToList, Some("GitMessage")),
+        KeyBinding::new("down", GitDown, list),
+        KeyBinding::new("up", GitUp, list),
+        KeyBinding::new("space", GitToggle, list),
+        KeyBinding::new("enter", GitOpen, list),
+        KeyBinding::new("right", GitUnfold, list),
+        KeyBinding::new("left", GitFold, list),
+        KeyBinding::new("]", GitNextTab, list),
+        KeyBinding::new("[", GitPreviousTab, list),
+        KeyBinding::new("tab", GitToMessage, list),
+    ]);
     branches::bind_keys(cx);
     github_tab::bind_keys(cx);
 }
@@ -201,6 +232,16 @@ pub struct GitView {
     /// The window's folders when it has several (each its repository), to pick from.
     repos: Vec<PathBuf>,
     focus_handle: FocusHandle,
+    /// The changes' or the history's list, with the keys (see `bind_keys`).
+    list_focus: FocusHandle,
+    /// Where the keys are in the changes: a file (by its place in `files`), or one of its
+    /// parts once unfolded.
+    cursor: Option<(usize, Option<usize>)>,
+    /// Where the keys are in the history (its place among those shown).
+    history_cursor: usize,
+    history_scroll: gpui::UniformListScrollHandle,
+    /// Whether the list had the keys when last drawn (its picked row shows only then).
+    list_focused: bool,
     /// None until read: then whether this is a repository.
     pub repository: Option<bool>,
     pub files: Vec<ChangedFile>,
@@ -368,6 +409,11 @@ impl GitView {
             root,
             repos: Vec::new(),
             focus_handle: cx.focus_handle(),
+            list_focus: cx.focus_handle(),
+            cursor: None,
+            history_cursor: 0,
+            history_scroll: gpui::UniformListScrollHandle::new(),
+            list_focused: false,
             repository: None,
             files: Vec::new(),
             branch: None,
@@ -432,7 +478,7 @@ impl GitView {
                 .cursor_pointer()
                 .when(!on, |p| p.hover(|s| s.text_color(theme.foreground)))
                 .child(crate::roots::ProjectRoots::label_among(&repos, &repo))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::PickRepo(repo.clone()))))
+                .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::PickRepo(repo.clone()))))
         });
         Some(div().px(px(12.)).pt(px(10.)).child(ui::segmented(&theme).children(pieces)).into_any_element())
     }
@@ -602,7 +648,10 @@ impl GitView {
         if let Some(file) = self.files.iter().find(|f| f.status == FileStatus::Conflicted) {
             let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             cx.emit(GitViewEvent::Committed(
-                Err(format!("{name} still has conflicts: resolve them first.")),
+                Err(crate::i18n::t_with(
+                    "{name} still has conflicts: resolve them first.",
+                    &[("name", &name.to_string())],
+                )),
                 Vec::new(),
             ));
             return;
@@ -632,14 +681,19 @@ impl GitView {
                     let mut texts = Vec::new();
                     for (path, chosen) in partly {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let (current, encoding) =
-                            crate::encoding::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+                        let (current, encoding) = crate::encoding::read(&path).map_err(|e| {
+                            crate::i18n::t_with(
+                                "Couldn't read {name}: {e}",
+                                &[("name", &name.to_string()), ("e", &e.to_string())],
+                            )
+                        })?;
                         let base = git::committed_text(&path, encoding).unwrap_or_default();
                         let hunks: Vec<Range<usize>> =
                             git::diff(&base, &current).into_iter().map(|h| h.lines).collect();
                         if hunks.len() != chosen.len() || hunks.iter().zip(&chosen).any(|(h, (lines, _))| h != lines) {
-                            return Err(format!(
-                                "{name} changed since its changes were listed: look at them again, then commit."
+                            return Err(crate::i18n::t_with(
+                                "{name} changed since its changes were listed: look at them again, then commit.",
+                                &[("name", &name.to_string())],
                             ));
                         }
                         let keep: Vec<bool> = chosen.iter().map(|(_, kept)| *kept).collect();
@@ -670,6 +724,152 @@ impl GitView {
     #[cfg(all(test, unix))]
     pub fn toggle_file_for_test(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.toggle_file(ix, cx);
+    }
+
+    /// The list (of changes, or commits) gets the keys, its first row picked.
+    pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cursor.is_none() {
+            self.cursor = self.rows_by_keys().first().copied();
+        }
+        window.focus(&self.list_focus);
+        cx.notify();
+    }
+
+    /// The row the keys are on: the one picked, while it's still there, else the first.
+    fn current(&self) -> Option<(usize, Option<usize>)> {
+        let rows = self.rows_by_keys();
+        self.cursor.filter(|c| rows.contains(c)).or(rows.first().copied())
+    }
+
+    /// The rows the keys go through in the changes, in the list's order.
+    fn rows_by_keys(&self) -> Vec<(usize, Option<usize>)> {
+        let mut rows = Vec::new();
+        for entry in &self.changes_entries {
+            if let Entry::File { ix, parts } = entry {
+                rows.push((*ix, None));
+                rows.extend((0..*parts).map(|p| (*ix, Some(p))));
+            }
+        }
+        rows
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.tab == Tab::History {
+            let n = self.history_shown.len();
+            if n > 0 {
+                self.history_cursor = (self.history_cursor as isize + by).clamp(0, n as isize - 1) as usize;
+                self.history_scroll.scroll_to_item(self.history_cursor, gpui::ScrollStrategy::Center);
+            }
+            return cx.notify();
+        }
+        let rows = self.rows_by_keys();
+        let at = self.current().and_then(|c| rows.iter().position(|r| *r == c));
+        let next = match at {
+            Some(at) => (at as isize + by).clamp(0, rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.cursor = rows.get(next).copied();
+        // In sight: the list's entry holding it.
+        if let Some((file, _)) = self.cursor
+            && let Some(entry) =
+                self.changes_entries.iter().position(|e| matches!(e, Entry::File { ix, .. } if *ix == file))
+        {
+            self.changes_list.scroll_to_reveal_item(entry);
+        }
+        cx.notify();
+    }
+
+    fn down(&mut self, _: &GitDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    fn up(&mut self, _: &GitUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    fn toggle(&mut self, _: &GitToggle, _: &mut Window, cx: &mut Context<Self>) {
+        // (The keys stay with that file as it moves between In this commit and Left out.)
+        self.cursor = self.current();
+        match self.cursor {
+            Some((file, None)) if self.tab == Tab::Changes => self.toggle_file(file, cx),
+            Some((file, Some(part))) if self.tab == Tab::Changes => self.toggle_part(file, part, cx),
+            _ => {}
+        }
+    }
+
+    fn open(&mut self, _: &GitOpen, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::History {
+            let Some(&i) = self.history_shown.get(self.history_cursor) else { return };
+            let commit = self.history[i].clone();
+            self.shown = Some(commit.id.clone());
+            cx.emit(GitViewEvent::ShowCommit(commit));
+            return cx.notify();
+        }
+        if let Some(file) = self.current().and_then(|(f, _)| self.files.get(f)) {
+            cx.emit(GitViewEvent::Open(file.path.clone()));
+        }
+    }
+
+    fn unfold(&mut self, _: &GitUnfold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, None)) = self.current()
+            && let Some(file) = self.files.get_mut(f)
+            && file.parts.len() > 1
+        {
+            file.unfolded = true;
+            cx.notify();
+        }
+    }
+
+    fn fold(&mut self, _: &GitFold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((f, _)) = self.current()
+            && let Some(file) = self.files.get_mut(f)
+        {
+            file.unfolded = false;
+            self.cursor = Some((f, None));
+            cx.notify();
+        }
+    }
+
+    fn next_tab(&mut self, _: &GitNextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(1, window, cx);
+    }
+
+    fn previous_tab(&mut self, _: &GitPreviousTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(-1, window, cx);
+    }
+
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut tabs = vec![Tab::Changes, Tab::History, Tab::Branches];
+        if self.on_github == Some(true) {
+            tabs.push(Tab::GitHub);
+        }
+        let at = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        let next = tabs[(at + by).rem_euclid(tabs.len() as isize) as usize];
+        self.show_tab(next, cx);
+        // (Branches and GitHub have fields of their own: the keys stay on the panel.)
+        window.focus(&self.list_focus);
+    }
+
+    fn go_to_message(&mut self, _: &GitToMessage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Changes && !self.files.is_empty() {
+            window.focus(&self.summary.focus_handle(cx));
+        }
+    }
+
+    fn back_to_list(&mut self, _: &GitToList, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_list(window, cx);
+    }
+
+    /// ✦ Draft from the keys (⌘K): a message for the files in the commit.
+    pub fn draft(&mut self, cx: &mut Context<Self>) {
+        let files = self.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
+        cx.emit(GitViewEvent::Draft(files));
+    }
+
+    /// Review from the keys (⌘K): the files in the commit read by AI first.
+    pub fn review(&mut self, cx: &mut Context<Self>) {
+        let files = self.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
+        cx.emit(GitViewEvent::Review(files));
     }
 
     fn toggle_file(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -731,6 +931,7 @@ impl GitView {
                             .collect()
                     }),
                 )
+                .track_scroll(self.history_scroll.clone())
                 .flex_1()
                 .min_h_0()
                 .text_size(px(ui::T_SM)),
@@ -754,6 +955,7 @@ impl GitView {
             let commit = self.history[i].clone();
             let row = self.graph.get(i).cloned();
             let selected = self.shown.as_deref() == Some(commit.id.as_str());
+            let by_keys = self.list_focused && self.history_shown.get(self.history_cursor) == Some(&i);
             let refs: Vec<String> = commit
                 .refs
                 .iter()
@@ -830,7 +1032,8 @@ impl GitView {
                 .pr(px(12.))
                 .cursor_pointer()
                 .when(selected, |r| r.bg(theme.hairline))
-                .when(!selected, |r| r.hover(|s| s.bg(ui::hover(&theme))))
+                .when(by_keys, |r| r.bg(theme.accent_soft))
+                .when(!selected && !by_keys, |r| r.hover(|s| s.bg(ui::hover(&theme))))
                 .children(graph)
                 .child(
                     div()
@@ -853,13 +1056,16 @@ impl GitView {
                                 }),
                         ),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.shown = Some(id.clone());
-                    if let Some(commit) = this.history.iter().find(|c| c.id == id).cloned() {
-                        cx.emit(GitViewEvent::ShowCommit(commit));
-                    }
-                    cx.notify();
-                }))
+                .on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), _, cx| {
+                        this.shown = Some(id.clone());
+                        if let Some(commit) = this.history.iter().find(|c| c.id == id).cloned() {
+                            cx.emit(GitViewEvent::ShowCommit(commit));
+                        }
+                        cx.notify();
+                    }),
+                )
         }
         .into_any_element()
     }
@@ -875,8 +1081,8 @@ impl GitView {
                 .text_color(if on { theme.foreground } else { theme.muted })
                 .when(on, |t| t.border_b_1().border_color(theme.line_strong))
                 .when(!on, |t| t.hover(|s| s.text_color(theme.foreground)))
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_tab(which, cx)))
+                .child(crate::i18n::t(label))
+                .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.show_tab(which, cx)))
         };
         div()
             .flex()
@@ -970,7 +1176,7 @@ impl GitView {
             (a, b) => format!("↑{a} ↓{b}"),
         };
         let button = |id: &'static str, label: &'static str, event: fn() -> GitViewEvent| {
-            ui::button(id, label, &theme).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event())))
+            ui::button(id, label, &theme).on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(event())))
         };
         Some(
             ui::card(&theme)
@@ -1000,13 +1206,17 @@ impl GitView {
         let commit_label = if self.committing {
             "Committing…".to_string()
         } else if kept == 1 {
-            format!("Commit 1 file {}", ui::keys(&CommitChanges, "⌘↵", cx))
+            crate::i18n::t_with("Commit 1 file {0}", &[("0", &(ui::keys(&CommitChanges, "⌘↵", cx)).to_string())])
         } else {
-            format!("Commit {kept} files {}", ui::keys(&CommitChanges, "⌘↵", cx))
+            crate::i18n::t_with(
+                "Commit {kept} files {0}",
+                &[("kept", &kept.to_string()), ("0", &(ui::keys(&CommitChanges, "⌘↵", cx)).to_string())],
+            )
         };
         ui::card(&theme)
             .key_context("GitMessage")
             .on_action(cx.listener(Self::ask_commit))
+            .on_action(cx.listener(Self::back_to_list))
             .mx(px(12.))
             .mt(px(10.))
             .p(px(10.))
@@ -1022,24 +1232,26 @@ impl GitView {
                     .items_center()
                     .gap(px(8.))
                     .when(ai, |d| {
-                        d.child(ui::link("git-draft", "✦ Draft", &theme).text_size(px(ui::T_SM)).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
+                        d.child(ui::link("git-draft", "✦ Draft", &theme).text_size(px(ui::T_SM)).on_press(
+                            &theme,
+                            cx.listener(|this, _: &(), _, cx| {
                                 let files = this.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
                                 cx.emit(GitViewEvent::Draft(files));
-                            },
-                        )))
+                            }),
+                        ))
                         .child(
-                            ui::link("git-review", "Review", &theme).text_size(px(ui::T_SM)).on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
+                            ui::link("git-review", "Review", &theme).text_size(px(ui::T_SM)).on_press(
+                                &theme,
+                                cx.listener(|this, _: &(), _, cx| {
                                     let files = this.files.iter().filter(|f| f.kept).map(|f| f.path.clone()).collect();
                                     cx.emit(GitViewEvent::Review(files));
-                                },
-                            )),
+                                }),
+                            ),
                         )
                     })
                     .child(div().flex_1())
                     .child(ui::primary_button("git-commit", commit_label, can_commit, &theme).when(can_commit, |b| {
-                        b.on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::CommitAsked)))
+                        b.on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitViewEvent::CommitAsked)))
                     })),
             )
             .into_any_element()
@@ -1066,6 +1278,9 @@ impl GitView {
         let many = file.parts.len() > 1;
         let unfolded = file.unfolded;
         let partly = file.partly();
+        let current = self.current();
+        let by_keys = self.list_focused && current == Some((ix, None));
+        let part_by_keys = |p: usize| self.list_focused && current == Some((ix, Some(p)));
         let row = div()
             .id(("git-file", ix))
             .flex()
@@ -1074,12 +1289,13 @@ impl GitView {
             .px(px(10.))
             .h(px(ui::ROW))
             .rounded(px(ui::R_ROW))
+            .when(by_keys, |r| r.bg(theme.accent_soft))
             .hover(|s| s.bg(ui::hover(&theme)))
             .child(
                 ui::checkbox(file.kept, partly, &theme)
                     .cursor_pointer()
                     .id(("git-keep", ix))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_file(ix, cx))),
+                    .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.toggle_file(ix, cx))),
             )
             .child(
                 div()
@@ -1102,7 +1318,7 @@ impl GitView {
                             .text_size(px(ui::T_SM))
                             .child(format!("{folder}{note}")),
                     )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::Open(path.clone())))),
+                    .on_press(&theme, cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::Open(path.clone())))),
             )
             .when(many, |r| {
                 r.child(
@@ -1120,23 +1336,29 @@ impl GitView {
                                     0.
                                 }))),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(f) = this.files.get_mut(ix) {
-                                f.unfolded = !f.unfolded;
-                            }
-                            cx.notify();
-                        })),
+                        .on_press(
+                            &theme,
+                            cx.listener(move |this, _: &(), _, cx| {
+                                if let Some(f) = this.files.get_mut(ix) {
+                                    f.unfolded = !f.unfolded;
+                                }
+                                cx.notify();
+                            }),
+                        ),
                 )
             })
             .child(counts(file.added, file.removed, &theme, cx));
         let parts = (many && unfolded).then(|| {
             div().flex().flex_col().pl(px(34.)).children(file.parts.iter().enumerate().map(|(p, part)| {
                 let lines = if part.lines.is_empty() {
-                    format!("At line {}", part.lines.start + 1)
+                    crate::i18n::t_with("At line {0}", &[("0", &(part.lines.start + 1).to_string())])
                 } else if part.lines.len() == 1 {
-                    format!("Line {}", part.lines.start + 1)
+                    crate::i18n::t_with("Line {0}", &[("0", &(part.lines.start + 1).to_string())])
                 } else {
-                    format!("Lines {}–{}", part.lines.start + 1, part.lines.end)
+                    crate::i18n::t_with(
+                        "Lines {0}–{1}",
+                        &[("0", &(part.lines.start + 1).to_string()), ("1", &part.lines.end.to_string())],
+                    )
                 };
                 div()
                     .id(gpui::SharedString::from(format!("git-part-{ix}-{p}")))
@@ -1144,13 +1366,15 @@ impl GitView {
                     .items_center()
                     .gap(px(8.))
                     .h(px(ui::ROW_SM))
+                    .rounded(px(ui::R_ROW))
+                    .when(part_by_keys(p), |r| r.bg(theme.accent_soft))
                     .text_size(px(ui::T_SM))
                     .text_color(theme.muted)
                     .cursor_pointer()
                     .child(ui::checkbox(part.kept, false, &theme))
                     .child(div().flex_none().child(lines))
                     .child(div().min_w_0().truncate().text_color(theme.muted).code_font(cx).child(part.label.clone()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_part(ix, p, cx)))
+                    .on_press(&theme, cx.listener(move |this, _: &(), _, cx| this.toggle_part(ix, p, cx)))
             }))
         });
         div().px(px(6.)).flex().flex_col().child(row).children(parts).into_any_element()
@@ -1176,6 +1400,7 @@ impl Render for GitView {
             self.focus_message = false;
             window.focus(&self.summary.focus_handle(cx));
         }
+        self.list_focused = self.list_focus.is_focused(window);
         let repos = self.render_repos(cx);
         let tabs = self.render_tabs(cx);
         let shown = match self.tab {
@@ -1184,7 +1409,7 @@ impl Render for GitView {
             Tab::GitHub => self.render_github(cx),
             Tab::History => self.render_history(cx),
         };
-        div()
+        ui::controls(div())
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
@@ -1192,7 +1417,25 @@ impl Render for GitView {
             .text_size(px(ui::T_MD))
             .children(repos)
             .child(tabs)
-            .child(div().flex_1().min_h_0().child(shown))
+            .child(
+                div()
+                    // (Only while the list itself has the keys: typing in a field inside
+                    // it, the message or a filter, keeps Space, arrows and brackets.)
+                    .when(self.list_focused, |d| d.key_context("GitList"))
+                    .track_focus(&self.list_focus)
+                    .on_action(cx.listener(Self::down))
+                    .on_action(cx.listener(Self::up))
+                    .on_action(cx.listener(Self::toggle))
+                    .on_action(cx.listener(Self::open))
+                    .on_action(cx.listener(Self::unfold))
+                    .on_action(cx.listener(Self::fold))
+                    .on_action(cx.listener(Self::next_tab))
+                    .on_action(cx.listener(Self::previous_tab))
+                    .on_action(cx.listener(Self::go_to_message))
+                    .flex_1()
+                    .min_h_0()
+                    .child(shown),
+            )
     }
 }
 

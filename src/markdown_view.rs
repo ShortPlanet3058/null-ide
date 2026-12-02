@@ -335,6 +335,21 @@ fn parse_lines_at(lines: &[&str]) -> (Vec<Block>, Vec<usize>) {
             i += 1;
             continue;
         }
+        // HTML, as READMEs start with (`<p align="center"><img …></p>`): read as the
+        // Markdown it stands for, up to a blank line (where an HTML block ends).
+        if html_block_start(trimmed) {
+            let end = (i..lines.len()).find(|&j| lines[j].trim().is_empty()).unwrap_or(lines.len());
+            let html = lines[i..end].join("\n");
+            i = end;
+            if let Some(markdown) = crate::html_markdown::markdown(&html) {
+                let converted: Vec<&str> = markdown.lines().collect();
+                // (Its blocks all start where the HTML did.)
+                if let Some(_deeper) = Deeper::new() {
+                    blocks.extend(parse_lines_at(&converted).0);
+                }
+            }
+            continue;
+        }
         // A formula on lines of its own: `$$ … $$`, as a ```math block (when it closes:
         // a `$$` left open is text).
         let closes_later = || last_close.is_some_and(|last| last > i);
@@ -496,6 +511,18 @@ fn parse_lines_at(lines: &[&str]) -> (Vec<Block>, Vec<usize>) {
 
 /// Whether a line (not indented) starts a block of its own: a heading, a fence, a quote,
 /// a list item, a rule.
+/// A line that starts an HTML block: a tag (`<p …>`, `</div>`, `<img/>`), not an
+/// autolink (`<https://…>`) or a comparison.
+fn html_block_start(trimmed: &str) -> bool {
+    let rest = trimmed.strip_prefix("</").or_else(|| trimmed.strip_prefix('<'));
+    let Some(rest) = rest else { return false };
+    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let after = rest[name.len()..].chars().next();
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && matches!(after, None | Some(' ' | '>' | '/' | '\t'))
+        && trimmed.contains('>')
+}
+
 fn starts_block(line: &str) -> bool {
     let t = line.trim_start();
     heading(t).is_some() || fence_of(t).is_some() || t.starts_with('>') || list_marker(line).is_some() || is_rule(t)
@@ -646,9 +673,9 @@ fn list(lines: &[&str], start: usize, first: Marker) -> (Block, usize) {
                 content.push(String::new());
             } else if indent >= marker.content {
                 content.push(line[marker.content.min(indent)..].to_string());
-            } else if list_marker(line).is_some()
-                || indent < marker.content && content.last().is_some_and(|l| l.is_empty())
-            {
+            } else if starts_block(line) || indent < marker.content && content.last().is_some_and(|l| l.is_empty()) {
+                // (Only text follows lazily: a heading, a quote, a fence, a rule or another
+                // list starts after the item, as it does after a paragraph.)
                 break;
             } else {
                 content.push(line.trim().to_string());
@@ -1410,7 +1437,19 @@ pub struct Style {
     pub tick: Option<Ticker>,
     /// Boxes drawn so far, to number them.
     pub tasks: std::cell::Cell<usize>,
+    /// The links drawn so far, top to bottom: each one's block (at the top level) and
+    /// address, for the keys to go through them.
+    pub links: std::cell::RefCell<Vec<(usize, String)>>,
+    /// The top-level block being drawn.
+    pub block: std::cell::Cell<usize>,
+    /// The link the keys are on (counting as `links` does), lit.
+    pub lit_link: Option<usize>,
+    /// Under each code block, what can be done with it (the AI drawer's Apply and Copy):
+    /// made from its language and its text.
+    pub code_actions: Option<CodeActions>,
 }
+
+pub type CodeActions = Rc<dyn Fn(&str, &str) -> AnyElement>;
 
 /// The source lines of the task list's boxes (`- [ ] milk`), top to bottom, as the preview
 /// draws them: not in front matter or code, and inside quotes too.
@@ -1531,7 +1570,14 @@ pub fn task_toggled(line: &str) -> Option<String> {
 /// Each block drawn, in order (the preview scrolls to them one by one).
 pub fn render_blocks(blocks: &[(usize, Block)], style: &Style) -> Vec<AnyElement> {
     let mut counter = 0;
-    blocks.iter().map(|(_, b)| render_block(b, style, &mut counter, style.theme.foreground)).collect()
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, (_, b))| {
+            style.block.set(i);
+            render_block(b, style, &mut counter, style.theme.foreground)
+        })
+        .collect()
 }
 
 /// `color` is the text's: muted in a quote or a done task.
@@ -1547,8 +1593,15 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 3 => 17.,
                 _ => 15.,
             };
+            // More room above than under: a heading goes with what follows it, whatever
+            // comes before (a list ending right above it too).
             let heading = div()
-                .pt(px(if *level <= 2 { 8. } else { 4. }))
+                .pt(px(match level {
+                    1 => 12.,
+                    2 => 18.,
+                    3 => 12.,
+                    _ => 8.,
+                }))
                 .text_size(px(size))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(px(size * 1.3))
@@ -1629,7 +1682,7 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 .collect();
             highlights
                 .retain(|(r, _)| r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-            div()
+            let code = div()
                 .id(("code", id))
                 .px(px(14.))
                 .py(px(10.))
@@ -1640,8 +1693,13 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .whitespace_nowrap()
-                .child(StyledText::new(text.clone()).with_highlights(highlights))
-                .into_any_element()
+                .child(StyledText::new(text.clone()).with_highlights(highlights));
+            match (&style.code_actions, block) {
+                (Some(actions), Block::Code { language, .. }) => {
+                    div().flex().flex_col().gap(px(6.)).child(code).child(actions(language, text)).into_any_element()
+                }
+                _ => code.into_any_element(),
+            }
         }
         Block::Quote(blocks) => div()
             .pl(px(14.))
@@ -1696,32 +1754,41 @@ fn render_block(block: &Block, style: &Style, counter: &mut usize, color: gpui::
                     }
                     (None, None) => div().mt(px(9.)).size(px(5.)).rounded_full().bg(theme.muted).into_any_element(),
                 };
-                div().flex().gap(px(10.)).child(div().w(px(18.)).flex_none().flex().justify_end().child(mark)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .when(item.task == Some(true), |d| d.text_color(theme.muted))
-                        .children(item.blocks.iter().map(|b| {
-                            let color = if item.task == Some(true) { theme.muted } else { color };
-                            render_block(b, style, counter, color)
-                        })),
-                )
+                // The mark in the margin, the item's blocks the full width beside it: text
+                // that wraps is measured at the width it's drawn at (in a row beside the mark,
+                // it was measured as one line, and what came after the list ran into it).
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .pl(px(28.))
+                    .child(div().absolute().left_0().top_0().w(px(18.)).flex().justify_end().child(mark))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .when(item.task == Some(true), |d| d.text_color(theme.muted))
+                            .children(item.blocks.iter().map(|b| {
+                                let color = if item.task == Some(true) { theme.muted } else { color };
+                                render_block(b, style, counter, color)
+                            })),
+                    )
             }))
             .into_any_element(),
         Block::Table { head, align, rows } => {
             let cell = |content: &Vec<Inline>, column: usize, header: bool, n: usize| {
                 let a = align.get(column).copied().unwrap_or(Align::Left);
+                // (Its text wraps within the column: a long cell no longer runs over the next.)
                 div()
                     .flex_1()
+                    .flex_basis(px(0.))
                     .min_w(px(60.))
                     .px(px(10.))
                     .py(px(6.))
-                    .flex()
-                    .when(a == Align::Center, |d| d.justify_center())
-                    .when(a == Align::Right, |d| d.justify_end())
+                    .overflow_hidden()
+                    .when(a == Align::Center, |d| d.text_center())
+                    .when(a == Align::Right, |d| d.text_right())
                     .when(header, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(rich(
                         content,
@@ -1816,16 +1883,28 @@ fn image(alt: &str, url: &str, written: Option<&Written>, style: &Style) -> AnyE
     if local && file.is_file() {
         let alt = alt.to_string();
         let faint = theme.faint;
-        return crate::svg_image::image(&file)
-            .max_w_full()
-            .with_fallback(move || div().text_color(faint).child(alt.clone()).into_any_element())
-            .into_any_element();
+        let picture = crate::svg_image::image(&file)
+            .with_fallback(move || div().text_color(faint).child(alt.clone()).into_any_element());
+        // As wide as the page allows, up to its own width, and as tall as that makes it:
+        // (gpui keeps a picture's own height when only its width shrinks, leaving a gap).
+        return match image_width(&file) {
+            Some(width) => {
+                div().w_full().max_w(px(width)).child(picture.w_full().h(gpui::relative(1.))).into_any_element()
+            }
+            None => picture.max_w_full().into_any_element(),
+        };
     }
     // Images from the web aren't fetched: their description stands in.
     div()
         .text_color(theme.faint)
         .child(if alt.is_empty() { url.to_string() } else { alt.to_string() })
         .into_any_element()
+}
+
+/// A picture file's width, from its header (SVGs drawn at their own size are left to gpui).
+fn image_width(file: &Path) -> Option<f32> {
+    let is_svg = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    (!is_svg).then(|| image::image_dimensions(file).ok()).flatten().map(|(w, _)| w as f32)
 }
 
 /// Inline text with its styles, links clickable. Built from runs, so code can be in the
@@ -1836,7 +1915,20 @@ fn rich(content: &[Inline], style: &Style, id: usize, color: gpui::Hsla, weight:
     let mut links: Vec<(Range<usize>, String)> = Vec::new();
     let mut code: Vec<Range<usize>> = Vec::new();
     flatten(content, &style.theme, HighlightStyle::default(), &mut text, &mut highlights, &mut links, &mut code);
+    // Each link counted, for the keys; the one they're on lit.
+    let mut lit: Option<Range<usize>> = None;
+    {
+        let mut drawn = style.links.borrow_mut();
+        for (range, url) in &links {
+            if style.lit_link == Some(drawn.len()) {
+                lit = Some(range.clone());
+            }
+            drawn.push((style.block.get(), url.clone()));
+        }
+    }
+    let lit_color = style.theme.caret.opacity(0.28);
     let mut cuts: Vec<usize> = vec![0, text.len()];
+    cuts.extend(lit.iter().flat_map(|r| [r.start, r.end]));
     cuts.extend(highlights.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(code.iter().flat_map(|r| [r.start, r.end]));
     cuts.sort_unstable();
@@ -1859,7 +1951,10 @@ fn rich(content: &[Inline], style: &Style, id: usize, color: gpui::Hsla, weight:
                 len: b - a,
                 font,
                 color: look.color.unwrap_or(color),
-                background_color: look.background_color,
+                background_color: match &lit {
+                    Some(r) if r.start <= a && b <= r.end => Some(lit_color),
+                    _ => look.background_color,
+                },
                 underline: look.underline,
                 strikethrough: look.strikethrough,
             }
@@ -2132,6 +2227,19 @@ mod tests {
         // (U+3000, as a line of Japanese starts: text, not indentation.)
         let blocks = parse("- item\n\u{3000}続き\n");
         assert_eq!(blocks.len(), 1);
+    }
+
+    /// A heading (or a quote, a fence) right under a list, no blank line between: after
+    /// the list, not in its last item. Plain text there still goes on the item.
+    #[test]
+    fn a_heading_right_after_a_list_ends_it() {
+        let blocks = parse("- one\n- two\n## Next\n1. a\n");
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert!(matches!(blocks[1], Block::Heading(2, _)), "{blocks:?}");
+        for after in ["> quoted", "```", "---"] {
+            assert!(parse(&format!("- one\n{after}\n")).len() > 1, "{after}");
+        }
+        assert_eq!(parse("- one\ngoes on\n").len(), 1);
     }
 
     #[test]
@@ -2524,5 +2632,23 @@ mod continuation_tests {
         assert!(super::written_image("data:image/png;base64,***").is_none());
         assert!(super::written_image("data:image/tiff;base64,AAAA").is_none());
         assert!(super::written_image("picture.png").is_none());
+    }
+}
+
+#[cfg(test)]
+mod html_block_tests {
+    use super::*;
+
+    #[test]
+    fn html_in_a_readme_reads_as_what_it_stands_for() {
+        let source = "<h1 align=\"center\">Null</h1>\n\n<p align=\"center\"><strong>Calm.</strong> <a href=\"https://x.test\">Site</a></p>\n\nAfter <https://y.test> and a < b.\n";
+        let blocks = parse(source);
+        assert!(matches!(&blocks[0], Block::Heading(1, text) if plain_text(text) == "Null"), "{blocks:?}");
+        let Block::Paragraph(p) = &blocks[1] else { panic!("{blocks:?}") };
+        assert!(p.iter().any(|i| matches!(i, Inline::Strong(_))));
+        assert!(p.iter().any(|i| matches!(i, Inline::Link { url, .. } if url == "https://x.test")));
+        // An autolink and a comparison stay Markdown.
+        assert!(matches!(&blocks[2], Block::Paragraph(_)));
+        assert!(!html_block_start("<https://y.test>") && !html_block_start("< b") && html_block_start("</div>"));
     }
 }

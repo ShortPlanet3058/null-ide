@@ -114,7 +114,11 @@ impl SwitchTrack for Div {
 
 /// A heading over a group of rows, in small capitals.
 pub fn section_heading(text: &str, theme: &Theme) -> Div {
-    div().text_size(px(T_XS)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted).child(text.to_uppercase())
+    div()
+        .text_size(px(T_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.muted)
+        .child(crate::i18n::t(text.to_string()).to_uppercase())
 }
 
 /// The keys that run `action` now (this keymap's, or the person's own), else `fallback`:
@@ -174,7 +178,7 @@ pub fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, th
         // (Strong enough to show on raised surfaces too, where buttons often sit.)
         .hover(|d| d.bg(hover_on_raised(theme)))
         .active(|d| d.opacity(0.7))
-        .child(label.into())
+        .child(crate::i18n::t(label))
 }
 
 /// The one main action of a place, in the accent; dimmed and inert when it can't be done.
@@ -194,7 +198,7 @@ pub fn primary_button(
         .items_center()
         .rounded(px(R_CONTROL))
         .text_size(px(T_SM))
-        .child(label.into());
+        .child(crate::i18n::t(label));
     if enabled {
         button
             .bg(theme.caret)
@@ -217,7 +221,7 @@ pub fn link(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, them
         .cursor_pointer()
         .hover(|d| d.text_color(theme.foreground))
         .active(|d| d.opacity(0.7))
-        .child(label.into())
+        .child(crate::i18n::t(label))
 }
 
 /// A small square button holding an icon (close, add…), with what it does on hover.
@@ -275,7 +279,7 @@ pub fn sidebar_heading(text: &str, theme: &Theme) -> Div {
 
 /// What a list says when it has nothing to show.
 pub fn empty_state(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().px(px(INSET)).pt(px(12.)).text_size(px(T_SM)).text_color(theme.muted).child(text.into())
+    div().px(px(INSET)).pt(px(12.)).text_size(px(T_SM)).text_color(theme.muted).child(crate::i18n::t(text))
 }
 
 /// A raised card (a branch, a pull request) on the sidebar or a page, framed so it shows on
@@ -393,7 +397,7 @@ pub fn tip(
     label: impl Into<SharedString>,
     action: Option<Box<dyn gpui::Action>>,
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
-    let label = label.into();
+    let label = crate::i18n::t(label);
     move |_, cx| {
         let keys = action.as_ref().and_then(|a| crate::palette::shortcut(a.as_ref(), cx));
         cx.new(|_| Tip { label: label.clone(), keys }).into()
@@ -412,5 +416,100 @@ pub fn index_at_x(line: &gpui::LineLayout, x: gpui::Pixels) -> usize {
     match last {
         Some(glyph) if x < (glyph.position.x + line.width) / 2. => glyph.index,
         _ => index,
+    }
+}
+
+// ---------- controls by keys ----------
+
+gpui::actions!(controls, [Activate, NextControl, PreviousControl]);
+
+/// Space or Return on a control (see [`Pressable::on_press`]) does what a click does; Tab
+/// and Shift+Tab go from control to control in a panel marked with [`controls`].
+pub fn bind_control_keys(cx: &mut gpui::App) {
+    use gpui::KeyBinding;
+    let control = Some("Control");
+    cx.bind_keys([KeyBinding::new("space", Activate, control), KeyBinding::new("enter", Activate, control)]);
+    // (The pages with a context of their own take Tab through their controls too.)
+    for panel in ["Controls", "CommitPage", "GitHubPage"] {
+        cx.bind_keys([
+            KeyBinding::new("tab", NextControl, Some(panel)),
+            KeyBinding::new("shift-tab", PreviousControl, Some(panel)),
+        ]);
+    }
+}
+
+/// A panel whose controls Tab goes through.
+pub fn controls(panel: Div) -> Div {
+    use gpui::InteractiveElement as _;
+    tabbing(panel.key_context("Controls"))
+}
+
+/// Tab and Shift+Tab handled on `panel` (its context bound to them in `bind_control_keys`).
+pub fn tabbing(panel: Div) -> Div {
+    use gpui::InteractiveElement as _;
+    panel
+        .on_action(|_: &NextControl, window, _| window.focus_next())
+        .on_action(|_: &PreviousControl, window, _| window.focus_prev())
+}
+
+/// A clickable thing the keys reach too: a stop for Tab, lit while it has the keys, and
+/// Space or Return doing what a click does.
+pub trait Pressable: Sized {
+    fn on_press(self, theme: &Theme, press: impl Fn(&(), &mut gpui::Window, &mut gpui::App) + 'static) -> Self;
+}
+
+impl Pressable for gpui::Stateful<Div> {
+    fn on_press(self, theme: &Theme, press: impl Fn(&(), &mut gpui::Window, &mut gpui::App) + 'static) -> Self {
+        use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+        let press = std::rc::Rc::new(press);
+        let by_key = press.clone();
+        // (A tint, not a border: nothing moves when the keys arrive.)
+        let lit = theme.accent_soft;
+        self.tab_index(0)
+            .key_context("Control")
+            .focus(move |s| s.bg(lit))
+            .on_click(move |_, window, cx| press(&(), window, cx))
+            .on_action(move |_: &Activate, window, cx| by_key(&(), window, cx))
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    use gpui::{Context, InteractiveElement as _, Render, Window};
+
+    struct Two {
+        panel: gpui::FocusHandle,
+        pressed: Vec<usize>,
+    }
+
+    impl Render for Two {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<Theme>().clone();
+            controls(div()).track_focus(&self.panel).children((0..2).map(|i| {
+                div().id(("control", i)).size(gpui::px(20.)).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), _, cx| {
+                        this.pressed.push(i);
+                        cx.notify();
+                    }),
+                )
+            }))
+        }
+    }
+
+    /// From the panel: Tab to the first control, Space presses it; Tab, Return the second.
+    #[gpui::test]
+    fn controls_are_pressed_by_keys(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::oled());
+            bind_control_keys(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Two { panel: cx.focus_handle().tab_stop(true), pressed: Vec::new() });
+        view.update_in(cx, |v, window, _| window.focus(&v.panel));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab space tab enter");
+        assert_eq!(view.read_with(cx, |v, _| v.pressed.clone()), [0, 1]);
     }
 }

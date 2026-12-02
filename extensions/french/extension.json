@@ -1,0 +1,10 @@
+{
+  // Null's interface in French. Its fr.json is also where another language starts.
+  "id": "french",
+  "name": "Français",
+  "version": "0.1.0",
+  "description": "L'interface de Null en français",
+  "author": "Null",
+  "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/extensions/french",
+  "translations": [{ "language": "fr", "name": "Français", "file": "fr.json" }]
+}

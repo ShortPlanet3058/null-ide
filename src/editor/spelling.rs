@@ -138,7 +138,7 @@ impl Editor {
             .take(GUESSES)
             .map(|guess| command(guess.clone(), CHANGE, &guess))
             .collect();
-        fixes.push(command(format!("Learn “{word}”"), LEARN, &word));
+        fixes.push(command(crate::i18n::t_with("Learn “{word}”", &[("word", &word.to_string())]), LEARN, &word));
         self.close_completion(cx);
         self.close_hover(cx);
         self.fix_menu = Some(FixMenu {

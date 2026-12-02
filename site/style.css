@@ -176,11 +176,6 @@ h2 { font-size: clamp(38px, 5.6vw, 72px); }
 .km-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
 .km-row span { font: 500 14px/1 var(--mono); color: var(--soft); padding: 12px 18px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line-2); border-bottom-width: 3px; transition: transform .25s var(--ease), border-color .25s, color .25s; }
 .km-row span:hover { transform: translateY(2px); border-bottom-width: 1px; margin-bottom: 2px; color: var(--amber); }
-.extend { text-align: center; max-width: 640px; margin: 90px auto 0; padding: 0 var(--gutter); }
-.extend p { margin: 0; font-size: clamp(22px, 2.6vw, 32px); font-weight: 600; letter-spacing: -0.02em; }
-.extend .extend-sub { margin-top: 14px; font-size: 17px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
-.extend-link { display: inline-block; margin-top: 24px; padding: 12px 20px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); text-decoration: none; font-weight: 500; transition: border-color .25s, color .25s; }
-.extend-link:hover { border-color: var(--amber); color: var(--amber); }
 
 /* ---------- the trailer ---------- */
 .trailer { max-width: calc(var(--width) + 2 * var(--gutter)); margin: 0 auto; padding: clamp(40px, 8vh, 100px) var(--gutter); }
@@ -197,6 +192,17 @@ h2 { font-size: clamp(38px, 5.6vw, 72px); }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(242, 179, 91, .45); } 70%, 100% { box-shadow: 0 0 0 28px rgba(242, 179, 91, 0); } }
 
 /* ---------- download ---------- */
+/* ---------- extensions ---------- */
+.exts { padding: clamp(60px, 10vh, 120px) 0 clamp(40px, 8vh, 90px); }
+.ext-cards { max-width: calc(var(--width) + 2 * var(--gutter)); margin: 60px auto 0; padding: 0 var(--gutter); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.ext-card { display: block; padding: 30px 28px 28px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); color: var(--text); text-decoration: none; transition: border-color .4s, transform .5s var(--ease); }
+.ext-card:hover { border-color: var(--line-2); transform: translateY(-4px); }
+.ext-card .kind { font: 500 12px/1.2 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--amber); }
+.ext-card h3 { font-size: 28px; margin: 18px 0 0; }
+.ext-card p { margin: 10px 0 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
+.ext-note { max-width: calc(var(--width) + 2 * var(--gutter)); margin: 28px auto 0; padding: 0 var(--gutter); color: var(--muted); font-size: 15px; }
+.ext-buttons { max-width: calc(var(--width) + 2 * var(--gutter)); margin-left: auto; margin-right: auto; padding: 0 var(--gutter); margin-top: 24px; }
+
 .download { padding: clamp(80px, 14vh, 160px) 0 clamp(60px, 10vh, 120px); }
 .platforms { max-width: calc(var(--width) + 2 * var(--gutter)); margin: 60px auto 0; padding: 0 var(--gutter); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .platform { position: relative; display: flex; flex-direction: column; align-items: flex-start; padding: 34px 30px 30px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); transition: border-color .4s, transform .5s var(--ease), box-shadow .5s; }
@@ -265,6 +271,7 @@ h2 { font-size: clamp(38px, 5.6vw, 72px); }
   .ai-media { order: -1; }
   .ai-glow { width: 100%; right: 0; top: 30%; }
   .platforms { grid-template-columns: 1fr; }
+  .ext-cards { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
@@ -302,3 +309,15 @@ h2 { font-size: clamp(38px, 5.6vw, 72px); }
 .ext-meta a { color: var(--soft); }
 .page .ext-empty { color: var(--muted); }
 .page .ext-empty::marker { content: none; }
+
+/* ---------- the extension guide ---------- */
+.page .back { margin: 0 0 18px; font-size: 14px; }
+.page .back a { color: var(--muted); text-decoration: none; }
+.page .back a:hover { color: var(--text); }
+.page ol { padding-left: 22px; }
+.page ol li::marker { color: var(--amber); font-family: var(--mono); font-size: .9em; }
+.page code { color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; }
+.page pre.code { margin: 16px 0 20px; padding: 16px 18px; overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; font: 13.5px/1.65 var(--mono); color: var(--soft); }
+.page pre.code code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; }
+.page .guide-link { display: inline-block; margin-top: 6px; padding: 12px 20px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); text-decoration: none; font-weight: 500; transition: border-color .25s, color .25s; }
+.page .guide-link:hover { border-color: var(--amber); color: var(--amber); }

@@ -4,8 +4,8 @@
 use super::{GitView, GitViewEvent};
 use crate::git;
 use crate::theme::Theme;
-use crate::ui::{self, px};
-use gpui::{ClickEvent, Context, Focusable as _, PromptLevel, Window, div, prelude::*};
+use crate::ui::{self, Pressable as _, px};
+use gpui::{Context, Focusable as _, PromptLevel, Window, div, prelude::*};
 
 gpui::actions!(git_view, [NameBranch, RenameBranch, CancelRename]);
 
@@ -45,7 +45,12 @@ impl GitView {
             this.update(cx, |this, cx| {
                 this.repository = Some(branch.is_some());
                 if let Some(branch) = &branch {
-                    this.branch_name.update(cx, |input, _| input.set_placeholder(format!("New branch from {branch}…")));
+                    this.branch_name.update(cx, |input, _| {
+                        input.set_placeholder(crate::i18n::t_with(
+                            "New branch from {branch}…",
+                            &[("branch", &branch.to_string())],
+                        ))
+                    });
                 }
                 this.branch = branch;
                 this.branches = read;
@@ -93,7 +98,10 @@ impl GitView {
             let result = result.await;
             let renamed = result.is_ok();
             let said = match result {
-                Ok(()) => format!("Renamed {old} to {new}."),
+                Ok(()) => crate::i18n::t_with(
+                    "Renamed {old} to {new}.",
+                    &[("old", &old.to_string()), ("new", &new.to_string())],
+                ),
                 Err(error) => error,
             };
             this.update(cx, |this, cx| {
@@ -120,7 +128,7 @@ impl GitView {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Delete the branch {name}?"),
+            &crate::i18n::t_with("Delete the branch {name}?", &[("name", &name.to_string())]),
             Some("Only on this computer: a remote's copy stays."),
             &["Delete", "Cancel"],
             cx,
@@ -137,7 +145,7 @@ impl GitView {
                     crate::modal::ask(
                         window,
                         PromptLevel::Warning,
-                        &format!("{name} has commits merged nowhere else."),
+                        &crate::i18n::t_with("{name} has commits merged nowhere else.", &[("name", &name.to_string())]),
                         Some("If you delete it, those commits are hard to get back."),
                         &["Delete Anyway", "Cancel"],
                         cx,
@@ -153,7 +161,7 @@ impl GitView {
             }
             this.update(cx, |this, cx| {
                 let said = match result {
-                    Ok(()) => format!("Deleted {name}."),
+                    Ok(()) => crate::i18n::t_with("Deleted {name}.", &[("name", &name.to_string())]),
                     Err(error) => error,
                 };
                 this.picked = None;
@@ -170,7 +178,7 @@ impl GitView {
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
-            &format!("Discard “{}”?", set.message),
+            &crate::i18n::t_with("Discard “{0}”?", &[("0", &set.message.to_string())]),
             Some("These changes can't be brought back afterwards."),
             &["Discard", "Cancel"],
             cx,
@@ -264,11 +272,14 @@ impl GitView {
                         div().flex_1().min_w_0().truncate().code_font(cx).text_size(px(ui::T_SM)).child(name.clone()),
                     )
                     .child(div().flex_none().text_size(px(ui::T_XS)).text_color(theme.muted).child(counts))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.picked =
-                            if this.picked.as_deref() == Some(pick.as_str()) { None } else { Some(pick.clone()) };
-                        cx.notify();
-                    }))
+                    .on_press(
+                        &theme,
+                        cx.listener(move |this, _: &(), _, cx| {
+                            this.picked =
+                                if this.picked.as_deref() == Some(pick.as_str()) { None } else { Some(pick.clone()) };
+                            cx.notify();
+                        }),
+                    )
                     .into_any_element(),
             );
             if !picked {
@@ -278,32 +289,39 @@ impl GitView {
             if !branch.current {
                 let (a, b, c) = (name.clone(), name.clone(), name.clone());
                 actions = actions
-                    .child(link(format!("switch-{name}"), "Switch").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
+                    .child(link(format!("switch-{name}"), "Switch").on_press(
+                        &theme,
+                        cx.listener(move |_, _: &(), _, cx| {
                             cx.emit(GitViewEvent::SwitchTo(git::Branch {
                                 name: a.clone(),
                                 current: false,
                                 remote: false,
                                 when: String::new(),
                             }))
-                        },
-                    )))
-                    .child(link(format!("merge-{name}"), "Merge In").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
+                        }),
+                    ))
+                    .child(link(format!("merge-{name}"), "Merge In").on_press(
+                        &theme,
+                        cx.listener(move |_, _: &(), _, cx| {
                             cx.emit(GitViewEvent::Join { branch: b.clone(), rebase: false })
-                        },
-                    )))
-                    .child(link(format!("rebase-{name}"), "Rebase Onto").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::Join { branch: c.clone(), rebase: true }),
-                    )));
+                        }),
+                    ))
+                    .child(link(format!("rebase-{name}"), "Rebase Onto").on_press(
+                        &theme,
+                        cx.listener(move |_, _: &(), _, cx| {
+                            cx.emit(GitViewEvent::Join { branch: c.clone(), rebase: true })
+                        }),
+                    ));
             }
             let (r, d) = (name.clone(), name.clone());
-            actions = actions.child(link(format!("rename-{name}"), "Rename").on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.start_rename(r.clone(), window, cx)),
+            actions = actions.child(link(format!("rename-{name}"), "Rename").on_press(
+                &theme,
+                cx.listener(move |this, _: &(), window, cx| this.start_rename(r.clone(), window, cx)),
             ));
             if !branch.current {
-                actions = actions.child(link(format!("delete-{name}"), "Delete").on_click(
-                    cx.listener(move |this, _: &ClickEvent, window, cx| this.delete_branch(d.clone(), window, cx)),
+                actions = actions.child(link(format!("delete-{name}"), "Delete").on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| this.delete_branch(d.clone(), window, cx)),
                 ));
             }
             local_rows.push(actions.into_any_element());
@@ -333,11 +351,17 @@ impl GitView {
                                 .text_color(theme.muted)
                                 .child(short.clone()),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.picked =
-                                if this.picked.as_deref() == Some(pick.as_str()) { None } else { Some(pick.clone()) };
-                            cx.notify();
-                        }))
+                        .on_press(
+                            &theme,
+                            cx.listener(move |this, _: &(), _, cx| {
+                                this.picked = if this.picked.as_deref() == Some(pick.as_str()) {
+                                    None
+                                } else {
+                                    Some(pick.clone())
+                                };
+                                cx.notify();
+                            }),
+                        )
                         .into_any_element(),
                 );
                 if picked {
@@ -346,27 +370,30 @@ impl GitView {
                     remote_sections.push(
                         actions_row()
                             .when(!here, |row| {
-                                row.child(link(format!("switch-{full}"), "Switch").on_click(cx.listener(
-                                    move |_, _: &ClickEvent, _, cx| {
+                                row.child(link(format!("switch-{full}"), "Switch").on_press(
+                                    &theme,
+                                    cx.listener(move |_, _: &(), _, cx| {
                                         cx.emit(GitViewEvent::SwitchTo(git::Branch {
                                             name: a.clone(),
                                             current: false,
                                             remote: true,
                                             when: String::new(),
                                         }))
-                                    },
-                                )))
+                                    }),
+                                ))
                             })
-                            .child(link(format!("merge-{full}"), "Merge In").on_click(cx.listener(
-                                move |_, _: &ClickEvent, _, cx| {
+                            .child(link(format!("merge-{full}"), "Merge In").on_press(
+                                &theme,
+                                cx.listener(move |_, _: &(), _, cx| {
                                     cx.emit(GitViewEvent::Join { branch: b.clone(), rebase: false })
-                                },
-                            )))
-                            .child(link(format!("rebase-{full}"), "Rebase Onto").on_click(cx.listener(
-                                move |_, _: &ClickEvent, _, cx| {
+                                }),
+                            ))
+                            .child(link(format!("rebase-{full}"), "Rebase Onto").on_press(
+                                &theme,
+                                cx.listener(move |_, _: &(), _, cx| {
                                     cx.emit(GitViewEvent::Join { branch: c.clone(), rebase: true })
-                                },
-                            )))
+                                }),
+                            ))
                             .into_any_element(),
                     );
                 }
@@ -394,13 +421,13 @@ impl GitView {
                         git::ago(set.time, now)
                     )),
                 ))
-                .child(link(format!("bring-back-{index}"), "Bring Back").on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::BringBack(brought.clone()))),
+                .child(link(format!("bring-back-{index}"), "Bring Back").on_press(
+                    &theme,
+                    cx.listener(move |_, _: &(), _, cx| cx.emit(GitViewEvent::BringBack(brought.clone()))),
                 ))
-                .child(ui::icon_button(("drop-set-aside", index), "icons/x.svg", "Discard", &theme).on_click(
-                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.drop_set_aside(dropped.clone(), window, cx)
-                    }),
+                .child(ui::icon_button(("drop-set-aside", index), "icons/x.svg", "Discard", &theme).on_press(
+                    &theme,
+                    cx.listener(move |this, _: &(), window, cx| this.drop_set_aside(dropped.clone(), window, cx)),
                 ))
         });
         div()
@@ -436,7 +463,7 @@ impl GitView {
                 div().flex().items_center().pr(px(16.)).child(div().flex_1().child(heading("Set aside"))).child(
                     div().pt(px(10.)).text_size(px(ui::T_SM)).child(
                         link("set-aside-now".into(), "Set Changes Aside")
-                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(GitViewEvent::SetAside))),
+                            .on_press(&theme, cx.listener(|_, _: &(), _, cx| cx.emit(GitViewEvent::SetAside))),
                     ),
                 ),
             )

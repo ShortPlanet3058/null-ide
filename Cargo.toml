@@ -1,6 +1,6 @@
 [package]
 name = "null-ide"
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 license-file = "LICENSE"
 description = "A calm, fast code editor where nothing gets in your way."
@@ -82,6 +82,11 @@ tree-sitter-c-sharp = "0.23.5"
 tree-sitter-ruby = "0.23.1"
 tree-sitter-php = "0.25.1"
 tree-sitter-lua = "0.5.0"
+# PDF files shown as their pages (pure Rust, drawn on the CPU; the standard fonts inside).
+hayro = "0.9"
+# Extensions' code: WebAssembly, interpreted (pure Rust, no compiler at run time), with
+# nothing of the computer in reach and a limit on how long it runs.
+wasmi = { version = "2.0.4", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
 
 # The Mac's own spell checker and color panel. Already built for GPUI: only the parts used are named.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -121,6 +126,8 @@ embed-resource = "3"
 gpui = { version = "0.2.2", features = ["runtime_shaders", "test-support"] }
 # (Already in the build, with gpui: names the map a keyboard mapper of a test's returns.)
 gpui_collections = "0.2.2"
+# Tests write small extensions as WebAssembly text.
+wasmi = { version = "2.0.4", default-features = false, features = ["std", "stable", "validate", "auto-dispatch", "wat"] }
 
 # Debug builds keep line numbers for backtraces but not full debug info: target/ once
 # reached 77 GB of it on a small disk.
