@@ -22,13 +22,14 @@ showing you the change, and nowhere at all when it's off.
 ## Why Null
 
 - **Your code first.** One quiet window, a true-black theme that's easy on the eyes all day
-  (and five others, light ones too), type set with care.
+  (and six others, light ones too), type set with care.
 - **Fast.** Native and drawn on the GPU: it opens at once, big files included, and keeps up
   with your typing on a project of tens of thousands of files.
 - **Everything, one keystroke away.** ⌘P goes to any file; ⌘K changes a setting or runs
   any command; menus and hints always name your keys.
-- **AI when you ask.** Your Claude or ChatGPT plan, an API key (several are free), or a model
-  on your own computer, or none at all.
+- **AI when you ask.** Ask, or hand it a task; every change is shown in the file, line by
+  line, to keep or undo. Your Claude, ChatGPT or Google AI plan, an API key (several are
+  free), or a model on your own computer, or none at all.
 - **Your hands already know it.** Keys from VS Code, JetBrains, Sublime Text or Zed, or Vim.
 
 ## What it does
@@ -56,6 +57,8 @@ switch branches, resolve conflicts in place, review pull requests.</td>
   files changed on disk are never silently written over.
 - **Folders anywhere**: inside WSL on Windows, or on a server over SSH with your own keys;
   the terminal, git, language servers and the debugger run where the files are.
+- **Extensions**: themes, languages, language servers, snippets, sandboxed commands, and
+  Null in French, from Settings → Extensions. [Make your own](docs/extension-guide.md).
 - **Up to date in one click**: Null says when a new version is out (if you ask it to) and
   installs it when you click Update, checked against its signed release.
 
@@ -88,6 +91,7 @@ please [open an issue](https://github.com/ShortPlanet3058/null-ide/issues).
 | ⌘K | Ctrl+K | Quick settings, and every command |
 | ⌘⇧F | Ctrl+Shift+F | Search the project |
 | ⌘I | Ctrl+I | Ask AI to change the code here (when it's on) |
+| ⌥⌘I | Ctrl+Alt+I | The AI bubble: ask, or hand it a task |
 | ⌃⇧G | Ctrl+Shift+G | The changes to commit |
 | ⌘, | Ctrl+, | All settings |
 

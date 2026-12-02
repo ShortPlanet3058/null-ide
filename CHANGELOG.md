@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Extensions: themes, languages, language servers, snippets, shortcuts and commands
   made by others, in Settings → Extensions (⌘K, "Extensions…"). Install from the
