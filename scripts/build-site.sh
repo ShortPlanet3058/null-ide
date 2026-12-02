@@ -26,4 +26,17 @@ for page in "$out"/*.html; do
     sed -i.bak -E "s#\"(style\.css|site\.js|media/[A-Za-z0-9_.-]+\.(mp4|jpg))\"#\"\1?v=$version\"#g" "$page"
     rm "$page.bak"
 done
+# The sitemap search engines read (Google Search Console): every page, the front page as
+# the site's own address. Made here, so a new page is in it without anyone remembering.
+site_url="https://null-ide.com"
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    echo "  <url><loc>$site_url/</loc></url>"
+    for page in "$out"/*.html; do
+        name="$(basename "$page")"
+        [ "$name" = index.html ] || echo "  <url><loc>$site_url/$name</loc></url>"
+    done
+    echo '</urlset>'
+} > "$out/sitemap.xml"
 echo "$out"
