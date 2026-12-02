@@ -744,8 +744,17 @@ pub fn catalog() -> Result<Vec<Listed>, String> {
         Err(e) if e.contains("404") => return Ok(Vec::new()),
         Err(_) => return Err("The catalog can't be reached right now.".into()),
     };
-    let list: Value = serde_json::from_slice(&bytes).map_err(|_| "The catalog can't be read.".to_string())?;
-    let entries = list["extensions"].as_array().cloned().unwrap_or_default();
+    read_catalog(&bytes)
+}
+
+/// The catalog's entries, from its file: `{ "extensions": [ … ] }` (a bare list too).
+/// Entries that can't be read, or don't come over https, are left out.
+fn read_catalog(bytes: &[u8]) -> Result<Vec<Listed>, String> {
+    let list: Value = serde_json::from_slice(bytes).map_err(|_| "The catalog can't be read.".to_string())?;
+    let entries = match list {
+        Value::Array(entries) => entries,
+        list => list["extensions"].as_array().cloned().unwrap_or_default(),
+    };
     Ok(entries
         .into_iter()
         .filter_map(|e| serde_json::from_value::<Listed>(e).ok())
@@ -1009,6 +1018,29 @@ mod tests {
         assert!(!command.for_file("main.rs"));
         assert!(!command.for_file("Makefile"));
         assert!(Command { files: vec![], ..command }.for_file("Makefile"));
+    }
+
+    /// The catalog the site publishes (site/extensions/index.json) reads whole: every entry
+    /// Null's own, from null-ide.com, with its checksum. (A 0.3.0 found it empty: the file
+    /// was a bare list, read as `{ "extensions": … }`.)
+    #[test]
+    fn the_published_catalog_reads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("site/extensions/index.json");
+        let listed = read_catalog(&std::fs::read(path).unwrap()).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["french", "zig", "encode"]);
+        for entry in &listed {
+            assert!(entry.download.starts_with("https://null-ide.com/extensions/"), "{}", entry.download);
+            assert_eq!(entry.sha256.len(), 64, "{}", entry.id);
+        }
+        // Either shape reads.
+        assert_eq!(
+            read_catalog(br#"[{"id":"a","name":"A","version":"1","download":"https://x/a.zip","sha256":"0"}]"#)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(read_catalog(b"{}").unwrap().is_empty());
     }
 
     #[test]
