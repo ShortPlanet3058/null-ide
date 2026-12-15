@@ -3,7 +3,7 @@
 
 use super::{Editor, EditorEvent, Selection};
 use crate::lsp::path_for;
-use crate::lsp_store::{LspStore, Readiness};
+use crate::lsp::store::{LspStore, Readiness};
 use crate::markdown;
 use gpui::{App, Context, Entity};
 use lsp_types::{DiagnosticSeverity, HoverContents, MarkedString, Position, TextDocumentContentChangeEvent};
@@ -596,8 +596,8 @@ impl Editor {
 
     /// Where the symbol at the caret's type is defined, or where it's implemented: one
     /// place is gone to, several are listed.
-    pub(super) fn go_to_target(&mut self, target: crate::lsp_store::Target, cx: &mut Context<Self>) {
-        use crate::lsp_store::Target;
+    pub(super) fn go_to_target(&mut self, target: crate::lsp::store::Target, cx: &mut Context<Self>) {
+        use crate::lsp::store::Target;
         let offset = self.selection.head;
         if let Some(message) = self.not_ready_message(cx) {
             return self.show_notice(offset, message, cx);

@@ -1,6 +1,11 @@
 //! Turns markdown from language servers and AI answers into simple blocks to draw:
 //! code blocks, and paragraphs of plain text.
 
+pub mod from_html;
+pub mod html;
+pub mod links;
+pub mod view;
+
 use regex::Regex;
 use std::sync::LazyLock;
 

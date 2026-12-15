@@ -194,10 +194,10 @@ fn git_lists_do_what_their_rows_say(cx: &mut gpui::TestAppContext) {
     // Review Changes (from the History tab, left showing): the Git view at its changes,
     // read again; a file's row opens it with its changes to review.
     let view = workspace.read_with(cx, |w, _| w.git_view.clone());
-    view.update(cx, |v, cx| v.show_tab(crate::git_view::Tab::History, cx));
+    view.update(cx, |v, cx| v.show_tab(crate::git::view::Tab::History, cx));
     settle(cx);
     workspace.update_in(cx, |w, window, cx| w.review_changes(&ReviewChanges, window, cx));
-    assert!(view.read_with(cx, |v, _| v.tab == crate::git_view::Tab::Changes));
+    assert!(view.read_with(cx, |v, _| v.tab == crate::git::view::Tab::Changes));
     for _ in 0..100 {
         settle(cx);
         if view.read_with(cx, |v, _| v.files.len() == 2) {
@@ -230,7 +230,7 @@ fn git_lists_do_what_their_rows_say(cx: &mut gpui::TestAppContext) {
     let a = dunce::canonicalize(dir.join("a.txt")).unwrap();
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
-        w.git_view_event(&view, &crate::git_view::GitViewEvent::Open(a.clone()), window, cx)
+        w.git_view_event(&view, &crate::git::view::GitViewEvent::Open(a.clone()), window, cx)
     });
     settle(cx);
     workspace.update(cx, |w, cx| {
@@ -455,9 +455,9 @@ fn a_task_s_change_undone_in_review_is_undone_on_disk(cx: &mut gpui::TestAppCont
     workspace.update_in(cx, |w, window, cx| {
         w.ai_task = Some(AiTaskRun {
             title: "shout".into(),
-            state: TaskState::Review(vec![crate::ai_task::FileChange {
+            state: TaskState::Review(vec![crate::ai::task::FileChange {
                 path: file.clone(),
-                kind: crate::ai_task::ChangeKind::Changed,
+                kind: crate::ai::task::ChangeKind::Changed,
                 added: 1,
                 removed: 1,
                 before: "one\ntwo\nthree\n".into(),
@@ -508,9 +508,9 @@ fn a_task_s_changes_decided_in_the_bubble(cx: &mut gpui::TestAppContext) {
     workspace.update(cx, |w, cx| {
         w.ai_task = Some(AiTaskRun {
             title: "shout".into(),
-            state: TaskState::Review(vec![crate::ai_task::FileChange {
+            state: TaskState::Review(vec![crate::ai::task::FileChange {
                 path: file.clone(),
-                kind: crate::ai_task::ChangeKind::Changed,
+                kind: crate::ai::task::ChangeKind::Changed,
                 added: 3,
                 removed: 2,
                 before: before.into(),
@@ -572,7 +572,7 @@ fn a_task_s_changes_show_in_open_files_as_it_works(cx: &mut gpui::TestAppContext
             child: Default::default(),
             stop: Default::default(),
             yours: HashSet::new(),
-            before: Some(Arc::new(crate::ai_task::Snapshot::take(&dir))),
+            before: Some(Arc::new(crate::ai::task::Snapshot::take(&dir))),
             asking: None,
             _task: None,
         });
@@ -1974,7 +1974,7 @@ fn undoing_a_task_leaves_your_own_edits(cx: &mut gpui::TestAppContext) {
     });
     let root = dir.clone();
     let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
-    let snapshot = crate::ai_task::Snapshot::take(&dir);
+    let snapshot = crate::ai::task::Snapshot::take(&dir);
     // The task changes a and c; you save b meanwhile.
     std::fs::write(dir.join("a.txt"), "by the task\n").unwrap();
     std::fs::write(dir.join("c.txt"), "by the task\n").unwrap();
@@ -2644,7 +2644,7 @@ fn imports_are_organized_on_save(cx: &mut gpui::TestAppContext) {
         workspace.update_in(cx, |w, window, cx| w.open_file(path.clone(), window, cx));
         let ready = |cx: &mut gpui::VisualTestContext| {
             workspace.read_with(cx, |w, cx| {
-                matches!(w.lsp.read(cx).readiness(&path), Some(crate::lsp_store::Readiness::Ready { .. }))
+                matches!(w.lsp.read(cx).readiness(&path), Some(crate::lsp::store::Readiness::Ready { .. }))
             })
         };
         for _ in 0..600 {
@@ -2752,7 +2752,7 @@ fn changes_are_committed_in_part(cx: &mut gpui::TestAppContext) {
     });
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
-        w.git_view_event(&view, &crate::git_view::GitViewEvent::CommitAsked, window, cx)
+        w.git_view_event(&view, &crate::git::view::GitViewEvent::CommitAsked, window, cx)
     });
     for _ in 0..200 {
         cx.run_until_parked();
@@ -2791,7 +2791,7 @@ fn changes_are_committed_in_part(cx: &mut gpui::TestAppContext) {
     view.update(cx, |v, cx| v.summary.update(cx, |input, cx| input.set_text("More", cx)));
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
-        w.git_view_event(&view, &crate::git_view::GitViewEvent::CommitAsked, window, cx)
+        w.git_view_event(&view, &crate::git::view::GitViewEvent::CommitAsked, window, cx)
     });
     for _ in 0..100 {
         cx.run_until_parked();
@@ -2833,7 +2833,7 @@ fn a_commit_from_the_history(cx: &mut gpui::TestAppContext) {
     let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(root, window, cx));
     workspace.update_in(cx, |w, window, cx| {
         w.show_changes(&ShowChanges, window, cx);
-        w.git_view.update(cx, |v, cx| v.show_tab(crate::git_view::Tab::History, cx));
+        w.git_view.update(cx, |v, cx| v.show_tab(crate::git::view::Tab::History, cx));
     });
     let view = workspace.read_with(cx, |w, _| w.git_view.clone());
     for _ in 0..200 {
@@ -2847,7 +2847,7 @@ fn a_commit_from_the_history(cx: &mut gpui::TestAppContext) {
     assert_eq!(second.subject, "second");
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
-        w.git_view_event(&view, &crate::git_view::GitViewEvent::ShowCommit(second), window, cx)
+        w.git_view_event(&view, &crate::git::view::GitViewEvent::ShowCommit(second), window, cx)
     });
     let page = workspace.read_with(cx, |w, _| w.git_page.as_ref().map(|(p, _)| p.clone())).expect("shown");
     for _ in 0..200 {
@@ -2876,7 +2876,7 @@ fn a_commit_from_the_history(cx: &mut gpui::TestAppContext) {
         w.open_file(dir.join("b.txt"), window, cx);
         let view = w.git_view.clone();
         let second = view.read(cx).history[0].clone();
-        w.git_view_event(&view, &crate::git_view::GitViewEvent::ShowCommit(second), window, cx)
+        w.git_view_event(&view, &crate::git::view::GitViewEvent::ShowCommit(second), window, cx)
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("secondary-w");
@@ -2933,7 +2933,7 @@ fn a_branch_merged_in(cx: &mut gpui::TestAppContext) {
     wait_for(cx, &|w| w.branch.is_some());
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
-        let join = crate::git_view::GitViewEvent::Join { branch: "side".into(), rebase: false };
+        let join = crate::git::view::GitViewEvent::Join { branch: "side".into(), rebase: false };
         w.git_view_event(&view, &join, window, cx)
     });
     wait_for(cx, &|w| w.joining.is_some() && !w.to_settle.is_empty());
@@ -3029,7 +3029,7 @@ esac
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    *crate::github::FAKE.lock().unwrap() = Some(fake);
+    *crate::git::github::FAKE.lock().unwrap() = Some(fake);
 
     cx.update(|cx| {
         cx.set_global(Settings::default());
@@ -3050,18 +3050,18 @@ esac
     }
     workspace.update_in(cx, |w, window, cx| {
         w.show_changes(&ShowChanges, window, cx);
-        w.git_view.update(cx, |v, cx| v.show_tab(crate::git_view::Tab::GitHub, cx));
+        w.git_view.update(cx, |v, cx| v.show_tab(crate::git::view::Tab::GitHub, cx));
     });
     let view = workspace.read_with(cx, |w, _| w.git_view.clone());
     wait(cx, &mut |cx| view.read_with(cx, |v, _| v.github.pulls.len() == 1));
     view.read_with(cx, |v, _| {
-        assert_eq!(v.github.account, Some(crate::github::Account::SignedIn("ada".into())));
+        assert_eq!(v.github.account, Some(crate::git::github::Account::SignedIn("ada".into())));
         assert_eq!(v.github.pulls[0].title, "Add b");
         assert!(v.github.mine.is_none(), "main has no pull request");
     });
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
-        w.git_view_event(&view, &crate::git_view::GitViewEvent::ShowPull(5), window, cx)
+        w.git_view_event(&view, &crate::git::view::GitViewEvent::ShowPull(5), window, cx)
     });
     let page = workspace.read_with(cx, |w, _| w.github_page.as_ref().map(|(p, _)| p.clone())).expect("shown");
     wait(cx, &mut |cx| page.read_with(cx, |p, _| p.detail.is_some()));
@@ -3091,10 +3091,10 @@ esac
         asked_for.contains("api --hostname github.com repos/o/r/pulls/5/comments/11/replies -X POST -f body=Because."),
         "{asked_for}"
     );
-    cx.dispatch_action(crate::github_page::CloseGitHubPage);
+    cx.dispatch_action(crate::git::github_page::CloseGitHubPage);
     cx.run_until_parked();
     assert!(workspace.read_with(cx, |w, _| w.github_page.is_none()));
-    *crate::github::FAKE.lock().unwrap() = None;
+    *crate::git::github::FAKE.lock().unwrap() = None;
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -4123,7 +4123,7 @@ fn files_with_errors_stand_out(cx: &mut gpui::TestAppContext) {
             w.lsp.update(cx, |lsp, cx| {
                 let diagnostic = lsp_types::Diagnostic { severity, message: "x".into(), ..Default::default() };
                 lsp.set_diagnostics(file, severity.map(|_| diagnostic).into_iter().collect());
-                cx.emit(crate::lsp_store::LspEvent::DiagnosticsChanged);
+                cx.emit(crate::lsp::store::LspEvent::DiagnosticsChanged);
             })
         });
         cx.run_until_parked();

@@ -17,7 +17,7 @@ pub fn clipboard_html() -> Option<String> {
         use objc2_foundation::NSString;
         let board = NSPasteboard::generalPasteboard();
         // Null's own Markdown, copied as rich text: the Markdown is the text already.
-        if board.stringForType(&NSString::from_str(crate::markdown_html::OWN_COPY)).is_some() {
+        if board.stringForType(&NSString::from_str(crate::markdown::html::OWN_COPY)).is_some() {
             return None;
         }
         let html = board.stringForType(unsafe { NSPasteboardTypeHTML })?;

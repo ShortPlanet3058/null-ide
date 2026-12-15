@@ -163,8 +163,8 @@ impl Editor {
             let byte = text.char_indices().nth(col).map_or(text.len(), |(b, _)| b);
             if self.is_markdown()
                 && !self.in_fence(line)
-                && crate::markdown_view::task_box(&text).is_some_and(|b| b.contains(&byte) || b.end == byte)
-                && let Some(ticked) = crate::markdown_view::toggle_task(&text)
+                && crate::markdown::view::task_box(&text).is_some_and(|b| b.contains(&byte) || b.end == byte)
+                && let Some(ticked) = crate::markdown::view::toggle_task(&text)
             {
                 let start = self.buffer.line_to_char(line);
                 let caret = self.selection;

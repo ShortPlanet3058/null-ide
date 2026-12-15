@@ -1,7 +1,10 @@
 //! Debugging a program with lldb-dap: start it with the breakpoints set, see where it
 //! stopped, step through it, and read what it printed.
 
-use crate::dap::{AdapterMessage, DebugAdapter};
+pub mod dap;
+pub mod launch;
+
+use crate::debugger::dap::{AdapterMessage, DebugAdapter};
 use futures::StreamExt;
 use gpui::{Context, EventEmitter, Task};
 use serde_json::{Value, json};
@@ -393,9 +396,9 @@ impl Debugger {
             self.output.clear();
         }
         self.program = Some(program.clone());
-        let Some(adapter_path) = crate::dap::find_adapter_for(&cwd) else {
+        let Some(adapter_path) = crate::debugger::dap::find_adapter_for(&cwd) else {
             self.state = DebugState::Idle;
-            return self.append_output(&format!("{}\n", crate::dap::GET_ADAPTER), cx);
+            return self.append_output(&format!("{}\n", crate::debugger::dap::GET_ADAPTER), cx);
         };
         let (adapter, mut messages) = match DebugAdapter::spawn(&adapter_path, &cwd) {
             Ok(started) => started,

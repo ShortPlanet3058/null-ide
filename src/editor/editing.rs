@@ -231,16 +231,16 @@ impl Editor {
             return false;
         }
         let before: String = line_text.chars().take(col).collect();
-        let Some((next, empty)) = crate::markdown_view::continuation(&before) else { return false };
+        let Some((next, empty)) = crate::markdown::view::continuation(&before) else { return false };
         // Inside a fenced code block, Enter is just Enter.
         let mut fence: Option<String> = None;
         for l in 0..line {
             let text = self.buffer.line_text(l);
             let text = text.trim_start();
             match &fence {
-                Some(open) if crate::markdown_view::closes(text, open) => fence = None,
+                Some(open) if crate::markdown::view::closes(text, open) => fence = None,
                 Some(_) => {}
-                None => fence = crate::markdown_view::fence_of(text).map(str::to_string),
+                None => fence = crate::markdown::view::fence_of(text).map(str::to_string),
             }
         }
         if fence.is_some() {
@@ -253,7 +253,7 @@ impl Editor {
             return true;
         }
         // A list numbered all the same on purpose (`1.` `1.`) goes on that way.
-        let next = match self.list_lines(line).and_then(|(lines, at)| crate::markdown_view::same_number(&lines, at)) {
+        let next = match self.list_lines(line).and_then(|(lines, at)| crate::markdown::view::same_number(&lines, at)) {
             Some(n) => {
                 let indent = next.len() - next.trim_start().len();
                 let digits = next[indent..].chars().take_while(char::is_ascii_digit).count();
@@ -283,7 +283,7 @@ impl Editor {
         }
         let Some((lines, at)) = self.list_lines(line) else { return };
         let start_line = line - at;
-        let changes = crate::markdown_view::renumbered(&lines, at);
+        let changes = crate::markdown::view::renumbered(&lines, at);
         if changes.is_empty() {
             return;
         }
@@ -335,7 +335,7 @@ impl Editor {
             let line = self.buffer.point(self.selection.head).0;
             let text = self.buffer.line_text(line);
             let is_item =
-                crate::markdown_view::continuation(&text).is_some_and(|(next, _)| !next.trim().starts_with('>'));
+                crate::markdown::view::continuation(&text).is_some_and(|(next, _)| !next.trim().starts_with('>'));
             if is_item {
                 return self.indent_lines(cx);
             }
@@ -410,7 +410,7 @@ impl Editor {
             && self.is_markdown()
             && self.extra.is_empty()
             && !self.in_fence(self.buffer.point(self.selection.range().start).0)
-            && let Some(table) = crate::markdown_view::table_from_cells(&text)
+            && let Some(table) = crate::markdown::view::table_from_cells(&text)
         {
             let (_, column) = self.buffer.point(self.selection.range().start);
             let table = if column > 0 { format!("\n\n{table}") } else { table };
@@ -427,7 +427,7 @@ impl Editor {
             && self.extra.is_empty()
             && !self.in_fence(self.buffer.point(self.selection.range().start).0)
             && let Some(markdown) =
-                crate::html_markdown::clipboard_html().and_then(|html| formatted_paste(&html, &text))
+                crate::markdown::from_html::clipboard_html().and_then(|html| formatted_paste(&html, &text))
         {
             // Blocks (headings, lists…) go on lines of their own; a phrase goes in the line.
             let range = self.selection.range();

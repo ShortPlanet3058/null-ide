@@ -174,7 +174,7 @@ pub enum LocationKind {
     /// A definition, with the word that defines it (`fn`, `class`...).
     Symbol(&'static str),
     /// A file an AI task changed, with the lines added and removed.
-    FileChange(crate::ai_task::ChangeKind, usize, usize),
+    FileChange(crate::ai::task::ChangeKind, usize, usize),
     /// A commit in a file's history: its subject, then (after a tab) who and when.
     Commit,
     /// A notice shown lately: what it said, then (after a tab) when.
@@ -1572,7 +1572,7 @@ impl Palette {
                     | LocationKind::Notice => accent,
                 };
                 if let LocationKind::FileChange(kind, added, removed) = location.kind {
-                    use crate::ai_task::ChangeKind;
+                    use crate::ai::task::ChangeKind;
                     let text = StyledText::new(location.text.clone()).with_highlights(highlights_in(&location.text, 0));
                     let (dot, place) = match kind {
                         // (A file that isn't text has no lines to count.)

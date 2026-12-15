@@ -127,7 +127,7 @@ fn footnotes_are_marked_here_and_written_at_the_end(cx: &mut TestAppContext) {
         e.step_history(true, cx);
         assert_eq!(e.buffer.to_string(), "# Essay\n\nA claim.[^1] Another.\n\n[^1]: Source.\n");
     });
-    assert_eq!(crate::markdown_view::next_footnote("x[^note] y[^7] z[^2]"), 8);
+    assert_eq!(crate::markdown::view::next_footnote("x[^note] y[^7] z[^2]"), 8);
     // At the very end of the text (where a footnote often goes), with or without a last
     // line break.
     for (text, expected) in

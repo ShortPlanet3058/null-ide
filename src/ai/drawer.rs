@@ -112,8 +112,8 @@ pub struct Step {
 #[derive(Clone, Debug)]
 pub struct Asking {
     pub title: String,
-    pub detail: crate::acp::Detail,
-    pub options: Vec<crate::acp::PermissionOption>,
+    pub detail: crate::ai::acp::Detail,
+    pub options: Vec<crate::ai::acp::PermissionOption>,
 }
 
 pub enum DrawerEvent {
@@ -420,7 +420,7 @@ impl AiDrawer {
         let this = cx.entity().downgrade();
         let asked = asked.to_string();
         let actions_theme = theme.clone();
-        let code_actions: crate::markdown_view::CodeActions = Rc::new(move |_language, code| {
+        let code_actions: crate::markdown::view::CodeActions = Rc::new(move |_language, code| {
             let (this, code, asked) = (this.clone(), code.to_string(), asked.clone());
             let copy = code.clone();
             let (apply_id, copy_id) = (
@@ -444,14 +444,14 @@ impl AiDrawer {
                 }))
                 .into_any_element()
         });
-        let style = crate::markdown_view::Style {
+        let style = crate::markdown::view::Style {
             theme: theme.clone(),
             ui_font: fonts.ui.clone(),
             code_font: fonts.code.clone(),
             code_features: crate::fonts::code_features(cx.global::<Settings>().ligatures),
             base: std::path::PathBuf::new(),
             open: Rc::new(|target, _, cx| {
-                if let crate::markdown_view::Follow::Web(url) = target {
+                if let crate::markdown::view::Follow::Web(url) = target {
                     cx.open_url(&url)
                 }
             }),
@@ -462,12 +462,12 @@ impl AiDrawer {
             lit_link: None,
             code_actions: Some(code_actions),
         };
-        let blocks = crate::markdown_view::parse_located(text);
+        let blocks = crate::markdown::view::parse_located(text);
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
-            .children(crate::markdown_view::render_blocks(&blocks, &style))
+            .children(crate::markdown::view::render_blocks(&blocks, &style))
             .into_any_element()
     }
 

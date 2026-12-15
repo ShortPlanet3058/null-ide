@@ -250,7 +250,7 @@ impl Editor {
             .map(|(r, s)| (r.start.max(start) - start..r.end.min(end) - start, theme.syntax(*s)))
             .collect();
         let font = cx.try_global::<crate::fonts::Fonts>().map(|f| f.code.to_string()).unwrap_or_default();
-        crate::markdown_html::colored_code(
+        crate::markdown::html::colored_code(
             &self.buffer.slice(range),
             &pieces,
             theme.foreground,

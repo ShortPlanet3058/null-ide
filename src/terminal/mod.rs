@@ -1,6 +1,10 @@
 //! The built-in terminal: a real shell in a PTY, emulated by `alacritty_terminal`
 //! and drawn with GPUI.
 
+pub mod ai;
+pub mod links;
+pub mod watch;
+
 use crate::fonts::{CodeFont, Fonts};
 use crate::theme::Theme;
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -441,7 +445,7 @@ pub struct Shell {
     events: mpsc::UnboundedReceiver<TermEvent>,
     size: GridSize,
     cwd: PathBuf,
-    watch: Option<crate::terminal_watch::Foreground>,
+    watch: Option<crate::terminal::watch::Foreground>,
     /// The shell's process, to ask which folder it's in.
     pid: Option<i32>,
 }
@@ -464,7 +468,7 @@ impl Shell {
         } else if cfg!(windows) {
             Some(crate::shell::windows_program())
         } else {
-            std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(crate::terminal_watch::account_shell)
+            std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(crate::terminal::watch::account_shell)
         };
         let args: Vec<String> = if let Some((_, args, _)) = server.clone() {
             args
@@ -512,7 +516,8 @@ impl Shell {
         // ssh or wsl.exe is all it would see. Its prompt coming back says a command ended.)
         let elsewhere = server.is_some() || wsl.is_some();
         #[cfg(unix)]
-        let watch = if elsewhere { None } else { crate::terminal_watch::Foreground::new(pty.file(), pty.child().id()) };
+        let watch =
+            if elsewhere { None } else { crate::terminal::watch::Foreground::new(pty.file(), pty.child().id()) };
         #[cfg(not(unix))]
         let watch = None;
         #[cfg(unix)]
@@ -545,13 +550,13 @@ impl TerminalView {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     let now = watch.as_ref().and_then(|watch| watch.program());
                     let group = now.as_ref().map(|(group, _)| *group);
-                    let folder = pid.and_then(crate::terminal_watch::folder_of).filter(|f| f.is_dir());
+                    let folder = pid.and_then(crate::terminal::watch::folder_of).filter(|f| f.is_dir());
                     let name = now.as_ref().map(|(_, name)| name.clone());
-                    let finished = crate::terminal_watch::step(
+                    let finished = crate::terminal::watch::step(
                         &mut running,
                         now,
                         std::time::Instant::now(),
-                        crate::terminal_watch::group_alive,
+                        crate::terminal::watch::group_alive,
                     );
                     let Ok(()) = this.update(cx, |this, cx| {
                         // Gone to another folder (`cd`): its tab says so.
@@ -995,9 +1000,9 @@ impl TerminalView {
     /// ("me@mac:~/code/app"), or the one it started in.
     fn shell_folder(&self) -> PathBuf {
         // (The program in front first: a shell started in it, `poetry shell`, has its own.)
-        let folder = self.running_group.and_then(crate::terminal_watch::folder_of);
+        let folder = self.running_group.and_then(crate::terminal::watch::folder_of);
         if let Some(folder) =
-            folder.or_else(|| self.shell_pid.and_then(crate::terminal_watch::folder_of)).filter(|f| f.is_dir())
+            folder.or_else(|| self.shell_pid.and_then(crate::terminal::watch::folder_of)).filter(|f| f.is_dir())
         {
             return folder;
         }
@@ -1153,15 +1158,15 @@ impl TerminalView {
             return false;
         }
         let typed = self.line_typed();
-        let Some((erase, asked)) = typed.as_deref().and_then(crate::terminal_ai::asked_on_line) else {
+        let Some((erase, asked)) = typed.as_deref().and_then(crate::terminal::ai::asked_on_line) else {
             return false;
         };
-        let words = crate::terminal_ai::terminal_words(&self.root);
+        let words = crate::terminal::ai::terminal_words(&self.root);
         let folder = self.shell_folder();
         let task = cx.spawn(async move |this, cx| {
             let shown = crate::shell::path_text(&folder);
-            let names = cx.background_executor().spawn(async move { crate::terminal_ai::names_in(&folder) }).await;
-            let prompt = crate::terminal_ai::command_prompt(&asked, &words, &shown, &names);
+            let names = cx.background_executor().spawn(async move { crate::terminal::ai::names_in(&folder) }).await;
+            let prompt = crate::terminal::ai::command_prompt(&asked, &words, &shown, &names);
             let mut events = crate::ai::stream(ai, prompt);
             let mut answer = String::new();
             let mut failed = None;
@@ -1178,7 +1183,7 @@ impl TerminalView {
             }
             this.update(cx, |this, cx| {
                 this.ai = None;
-                match (failed, crate::terminal_ai::command_in(&answer)) {
+                match (failed, crate::terminal::ai::command_in(&answer)) {
                     (Some(error), _) => cx.emit(TerminalEvent::Notice(crate::i18n::t_with(
                         "Couldn't write the command: {error}",
                         &[("error", &error.to_string())],
@@ -1217,8 +1222,8 @@ impl TerminalView {
         if !ai.ready() {
             return;
         }
-        let words = crate::terminal_ai::terminal_words(&self.root);
-        let prompt = crate::terminal_ai::explain_prompt(
+        let words = crate::terminal::ai::terminal_words(&self.root);
+        let prompt = crate::terminal::ai::explain_prompt(
             &ran.command,
             &ran.output,
             &words,
@@ -1261,7 +1266,7 @@ impl TerminalView {
     /// What went wrong was explained, with a command to fix it: that command, from ⌘K.
     pub fn suggested_fix(&self) -> Option<String> {
         match &self.ai {
-            Some(TerminalAi::Explaining { answer, .. }) => crate::terminal_ai::explanation(answer).1,
+            Some(TerminalAi::Explaining { answer, .. }) => crate::terminal::ai::explanation(answer).1,
             _ => None,
         }
     }
@@ -1304,7 +1309,7 @@ impl TerminalView {
             return;
         }
         let ran = Ran { name, command, folder: run.folder, output };
-        self.went_wrong = crate::terminal_ai::went_wrong(&ran.command, &ran.output).then(|| ran.clone());
+        self.went_wrong = crate::terminal::ai::went_wrong(&ran.command, &ran.output).then(|| ran.clone());
         cx.emit(TerminalEvent::Ran(ran));
     }
 
@@ -1446,10 +1451,10 @@ impl TerminalView {
                 })
                 .collect()
         };
-        let (columns, link) = crate::terminal_links::link_at(&row, point.column.0)?;
+        let (columns, link) = crate::terminal::links::link_at(&row, point.column.0)?;
         let target = match link {
-            crate::terminal_links::Link::Url(url) => LinkTarget::Url(url),
-            crate::terminal_links::Link::File { path, line, column } => {
+            crate::terminal::links::Link::Url(url) => LinkTarget::Url(url),
+            crate::terminal::links::Link::File { path, line, column } => {
                 LinkTarget::File(self.find_file(&path)?, line, column)
             }
         };
@@ -1819,7 +1824,7 @@ impl TerminalView {
                     .into_any_element(),
             ),
             Some(TerminalAi::Explaining { command, answer, done, scroll, .. }) => {
-                let (text, fix) = crate::terminal_ai::explanation(answer);
+                let (text, fix) = crate::terminal::ai::explanation(answer);
                 Some(
                     div()
                         .id("ai-explain")

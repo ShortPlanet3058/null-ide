@@ -3,7 +3,7 @@
 //! asked for again once typing pauses.
 
 use super::Editor;
-use crate::lsp_store::Readiness;
+use crate::lsp::store::Readiness;
 use gpui::{Context, Task};
 use std::time::Duration;
 

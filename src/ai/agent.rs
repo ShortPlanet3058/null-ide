@@ -94,7 +94,7 @@ fn writable(root: &Path, path: &Path) -> Result<(), String> {
 
 /// A file that may hold secrets (`ai_context::holds_secrets`): never read for AI.
 fn kept_from_ai(path: &Path) -> Result<(), String> {
-    if crate::ai_context::holds_secrets(path) {
+    if crate::ai::context::holds_secrets(path) {
         return Err("Null keeps that file away from AI: it may hold secrets.".into());
     }
     Ok(())
@@ -130,7 +130,7 @@ fn run_command(
     let tx = std::sync::Mutex::new(tx);
     on_event(TaskEvent::Asks(crate::ai::Asking {
         title: "Run a command".into(),
-        detail: crate::acp::Detail { command: Some(command.to_string()), diffs: Vec::new() },
+        detail: crate::ai::acp::Detail { command: Some(command.to_string()), diffs: Vec::new() },
         options: crate::ai::yes_or_no(),
         answer: std::sync::Arc::new(move |option| {
             tx.lock().unwrap_or_else(|e| e.into_inner()).send(option).ok();
@@ -230,7 +230,7 @@ pub fn run_tool(
             let regex = regex::Regex::new(&arg("pattern")).map_err(|e| format!("Not a valid pattern: {e}"))?;
             let mut found = Vec::new();
             for entry in ignore::WalkBuilder::new(root).build().filter_map(Result::ok) {
-                if !entry.file_type().is_some_and(|t| t.is_file()) || crate::ai_context::holds_secrets(entry.path()) {
+                if !entry.file_type().is_some_and(|t| t.is_file()) || crate::ai::context::holds_secrets(entry.path()) {
                     continue;
                 }
                 let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
@@ -334,7 +334,7 @@ fn openai_loop(
     on_event: &mut dyn FnMut(TaskEvent),
 ) -> Result<String, String> {
     if id == ProviderId::Ollama {
-        crate::ollama::ensure_running(base);
+        crate::ai::ollama::ensure_running(base);
     }
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     let tools: Vec<Value> = tools()
@@ -361,7 +361,7 @@ fn openai_loop(
             return Err(crate::ai::error_message(status, &text));
         }
         let reply: Value = serde_json::from_str(&text).map_err(|e| format!("An answer Null couldn't read: {e}"))?;
-        crate::ai_usage::Usage::from_openai(&reply["usage"]).into_iter().for_each(crate::ai_usage::record);
+        crate::ai::usage::Usage::from_openai(&reply["usage"]).into_iter().for_each(crate::ai::usage::record);
         let mut message = reply["choices"][0]["message"].clone();
         let mut calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
         // A small model writes its call as text (`{"name": "read_file", ...}`) instead of
@@ -497,7 +497,7 @@ fn claude_loop(
             return Err(crate::ai::error_message(status, &text));
         }
         let reply: Value = serde_json::from_str(&text).map_err(|e| format!("An answer Null couldn't read: {e}"))?;
-        crate::ai_usage::record(crate::ai_usage::Usage::from_anthropic(&reply["usage"]));
+        crate::ai::usage::record(crate::ai::usage::Usage::from_anthropic(&reply["usage"]));
         let content = reply["content"].as_array().cloned().unwrap_or_default();
         let calls: Vec<&Value> = content.iter().filter(|b| b["type"] == "tool_use").collect();
         if stop.load(Ordering::Relaxed) && !calls.is_empty() {

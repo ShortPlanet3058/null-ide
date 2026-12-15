@@ -186,12 +186,12 @@ impl Editor {
     fn open_preview_link(&mut self, cx: &mut Context<Self>) {
         let Some((_, url)) = self.preview_link.and_then(|i| self.preview_links.get(i)).cloned() else { return };
         let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
-        match crate::markdown_view::follow(&url, &base) {
-            Some(crate::markdown_view::Follow::Web(url)) => cx.open_url(&url),
-            Some(crate::markdown_view::Follow::File(path)) => {
+        match crate::markdown::view::follow(&url, &base) {
+            Some(crate::markdown::view::Follow::Web(url)) => cx.open_url(&url),
+            Some(crate::markdown::view::Follow::File(path)) => {
                 cx.emit(EditorEvent::GoTo { path, range: Default::default() })
             }
-            Some(crate::markdown_view::Follow::Heading(anchor)) => self.scroll_preview_to(&anchor, cx),
+            Some(crate::markdown::view::Follow::Heading(anchor)) => self.scroll_preview_to(&anchor, cx),
             None => {}
         }
     }
@@ -201,8 +201,8 @@ impl Editor {
         // Numbered as anchors are: a second "Install" is #install-1.
         let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let found = blocks.iter().position(|(_, block)| {
-            let crate::markdown_view::Block::Heading(_, text) = block else { return false };
-            let base = crate::markdown_view::slug(&crate::markdown_view::plain_text(text));
+            let crate::markdown::view::Block::Heading(_, text) = block else { return false };
+            let base = crate::markdown::view::slug(&crate::markdown::view::plain_text(text));
             let n = seen.entry(base.clone()).or_insert(0);
             let numbered = if *n == 0 { base } else { format!("{base}-{n}") };
             *n += 1;
@@ -346,7 +346,7 @@ impl Editor {
                 } else {
                     text
                 };
-                let blocks = Rc::new(crate::markdown_view::parse_located(&text));
+                let blocks = Rc::new(crate::markdown::view::parse_located(&text));
                 self.markdown = Some((revision, blocks.clone()));
                 blocks
             }
@@ -360,20 +360,20 @@ impl Editor {
             let (this, drawn) = (this.clone(), drawn.clone());
             Rc::new(move |task: usize, _: &mut Window, cx: &mut App| {
                 this.update(cx, |editor, cx| editor.tick_task(task, drawn.get(), cx)).ok();
-            }) as crate::markdown_view::Ticker
+            }) as crate::markdown::view::Ticker
         };
-        let style = crate::markdown_view::Style {
+        let style = crate::markdown::view::Style {
             theme: theme.clone(),
             ui_font: fonts.ui.clone(),
             code_font: fonts.code.clone(),
             code_features: crate::fonts::code_features(cx.global::<Settings>().ligatures),
             base: self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default(),
             open: Rc::new(move |target, _, cx| match target {
-                crate::markdown_view::Follow::Web(url) => cx.open_url(&url),
-                crate::markdown_view::Follow::File(path) => {
+                crate::markdown::view::Follow::Web(url) => cx.open_url(&url),
+                crate::markdown::view::Follow::File(path) => {
                     this.update(cx, |_, cx| cx.emit(EditorEvent::GoTo { path, range: Default::default() })).ok();
                 }
-                crate::markdown_view::Follow::Heading(anchor) => {
+                crate::markdown::view::Follow::Heading(anchor) => {
                     this.update(cx, |editor, cx| editor.scroll_preview_to(&anchor, cx)).ok();
                 }
             }),
@@ -427,7 +427,7 @@ impl Editor {
                     .text_color(theme.foreground)
                     .children(
                         {
-                            let rendered = crate::markdown_view::render_blocks(&blocks, &style);
+                            let rendered = crate::markdown::view::render_blocks(&blocks, &style);
                             drawn.set(style.tasks.get());
                             self.preview_links = style.links.take();
                             if self.preview_link.is_some_and(|i| i >= self.preview_links.len()) {

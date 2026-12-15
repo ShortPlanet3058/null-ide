@@ -1,7 +1,7 @@
 //! A Markdown file as a page of its own (Export as HTML): what the preview shows, written
 //! as HTML with a little CSS, to open in a browser, print to PDF or send.
 
-use crate::markdown_view::{Align, Block, Callout, Inline};
+use crate::markdown::view::{Align, Block, Callout, Inline};
 
 /// The whole page for `source`, titled `title`.
 pub fn page(source: &str, title: &str) -> String {
@@ -14,7 +14,7 @@ pub fn page(source: &str, title: &str) -> String {
 
 /// `source` as HTML elements, without a page around them.
 fn body(source: &str) -> String {
-    let blocks: Vec<Block> = crate::markdown_view::parse_located(source).into_iter().map(|(_, b)| b).collect();
+    let blocks: Vec<Block> = crate::markdown::view::parse_located(source).into_iter().map(|(_, b)| b).collect();
     let mut anchors = Anchors::default();
     let mut body = String::new();
     for block in &blocks {
@@ -99,8 +99,8 @@ pub fn colored_code(
 
 /// The page's title: its first heading, if it has one.
 pub fn title(source: &str) -> Option<String> {
-    crate::markdown_view::parse_located(source).into_iter().find_map(|(_, block)| match block {
-        Block::Heading(_, content) => Some(crate::markdown_view::plain_text(&content)),
+    crate::markdown::view::parse_located(source).into_iter().find_map(|(_, block)| match block {
+        Block::Heading(_, content) => Some(crate::markdown::view::plain_text(&content)),
         _ => None,
     })
 }
@@ -112,7 +112,7 @@ struct Anchors(std::collections::HashMap<String, usize>);
 
 impl Anchors {
     fn next(&mut self, content: &[Inline]) -> String {
-        let base = crate::markdown_view::slug(&crate::markdown_view::plain_text(content));
+        let base = crate::markdown::view::slug(&crate::markdown::view::plain_text(content));
         let n = self.0.entry(base.clone()).or_insert(0);
         let anchor = if *n == 0 { base } else { format!("{base}-{n}") };
         *n += 1;
@@ -308,7 +308,7 @@ mod tests {
         );
         // And read back as the same Markdown.
         assert_eq!(
-            crate::html_markdown::markdown(&html).as_deref(),
+            crate::markdown::from_html::markdown(&html).as_deref(),
             Some("# Notes\n\nSome **bold** and a [link](https://x.dev).")
         );
     }

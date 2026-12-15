@@ -1,5 +1,10 @@
 //! A minimal Language Server Protocol client: JSON-RPC over a child process's stdio.
 
+pub mod log;
+pub mod node;
+pub mod servers;
+pub mod store;
+
 use futures::channel::{mpsc, oneshot};
 use lsp_types::notification::Notification;
 use lsp_types::request::Request;
@@ -202,7 +207,7 @@ impl LanguageServer {
                     line.clear();
                     match reader.read_until(b'\n', &mut line) {
                         Ok(0) => break,
-                        Ok(_) => crate::server_log::append(&name, &String::from_utf8_lossy(&line)),
+                        Ok(_) => crate::lsp::log::append(&name, &String::from_utf8_lossy(&line)),
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(_) => break,
                     }
@@ -248,7 +253,7 @@ impl LanguageServer {
             }
             // The server exited: fail whatever is still waiting.
             replies.lock().unwrap().clear();
-            crate::server_log::append(&stopped_name, "(stopped)");
+            crate::lsp::log::append(&stopped_name, "(stopped)");
         })?;
 
         let server = Self {

@@ -6,7 +6,7 @@ use crate::fonts::CodeFont;
 use crate::fonts::Fonts;
 use crate::git;
 use crate::key_prompt::{KeyPrompt, KeyPromptEvent};
-use crate::lsp_store::{LspStore, Readiness};
+use crate::lsp::store::{LspStore, Readiness};
 use crate::menus::{self, Quit, ToggleFadeWhileTyping, ToggleSmoothMotion, ToggleWordWrap};
 use crate::palette::{Category, Command, Palette, PaletteEvent, PaletteKind, PaletteOptions, PathFor, format_keys};
 use crate::project_search::{ProjectSearch, ProjectSearchEvent};
@@ -843,7 +843,7 @@ struct AiTaskRun {
     yours: HashSet<PathBuf>,
     /// The project as it was before the task (once copied): its changes shown in open
     /// files as it works.
-    before: Option<Arc<crate::ai_task::Snapshot>>,
+    before: Option<Arc<crate::ai::task::Snapshot>>,
     /// A question the task waits on (may it run this?): where the answer goes.
     #[allow(clippy::type_complexity)]
     asking: Option<Arc<dyn Fn(Option<String>) + Send + Sync>>,
@@ -864,7 +864,7 @@ enum TaskState {
     /// At work (its steps shown in AI's bubble).
     Running,
     /// Done: the files it changed, still to review.
-    Review(Vec<crate::ai_task::FileChange>),
+    Review(Vec<crate::ai::task::FileChange>),
 }
 
 /// A tab being dragged: to another place in the tabs, or to the other side.
@@ -986,13 +986,13 @@ pub struct Workspace {
     sidebar_tests: bool,
     /// The sidebar shows the Changes tab (git).
     sidebar_git: bool,
-    git_view: Entity<crate::git_view::GitView>,
+    git_view: Entity<crate::git::view::GitView>,
     /// AI's bubble (⌥⌘I), in the bottom right corner: its conversation or task.
-    ai_drawer: Entity<crate::ai_drawer::AiDrawer>,
+    ai_drawer: Entity<crate::ai::drawer::AiDrawer>,
     /// A commit looked at, in the place of the code (until a file's opened, or Esc).
-    git_page: Option<(Entity<crate::commit_page::CommitPage>, Subscription)>,
+    git_page: Option<(Entity<crate::git::commit_page::CommitPage>, Subscription)>,
     /// A pull request (or issue) looked at, the same way.
-    github_page: Option<(Entity<crate::github_page::GitHubPage>, Subscription)>,
+    github_page: Option<(Entity<crate::git::github_page::GitHubPage>, Subscription)>,
     /// A merge (rebase, cherry-pick, revert) git is waiting in, and the files in it with
     /// conflicts left.
     joining: Option<git::JoiningState>,
@@ -1238,7 +1238,7 @@ impl Workspace {
         // This project's own settings, over yours, while its window is in front.
         crate::settings::use_project(&root, cx);
         let project_search = cx.new(|cx| ProjectSearch::new(root.clone(), cx));
-        let git_view = cx.new(|cx| crate::git_view::GitView::new(root.clone(), cx));
+        let git_view = cx.new(|cx| crate::git::view::GitView::new(root.clone(), cx));
         let lsp = cx.new(|_| LspStore::new(root.clone()));
         let ignore_rules = vec![(root.clone(), crate::project_index::ignore_rules(&root))];
         let tree = cx.new(|cx| {
@@ -1316,16 +1316,16 @@ impl Workspace {
             }),
             cx.observe(&lsp, |_, _, cx| cx.notify()),
             cx.subscribe(&lsp, |this, _, event, cx| match event {
-                crate::lsp_store::LspEvent::Installed(result) => {
+                crate::lsp::store::LspEvent::Installed(result) => {
                     let message = match result {
                         Ok(name) => crate::i18n::t_with("{name} is installed", &[("name", name)]),
                         Err(reason) => reason.clone(),
                     };
                     this.show_notice(message, cx);
                 }
-                crate::lsp_store::LspEvent::ApplyEdit(edit) => this.apply_fix_edit(edit.clone(), cx),
+                crate::lsp::store::LspEvent::ApplyEdit(edit) => this.apply_fix_edit(edit.clone(), cx),
                 // Files with errors stand out in the files.
-                crate::lsp_store::LspEvent::DiagnosticsChanged => {
+                crate::lsp::store::LspEvent::DiagnosticsChanged => {
                     let errors = this.lsp.read(cx).files_with_errors();
                     this.tree.update(cx, |tree, cx| tree.set_errors(errors, cx));
                 }
@@ -1396,7 +1396,7 @@ impl Workspace {
             sidebar_tests: false,
             sidebar_git: false,
             git_view,
-            ai_drawer: cx.new(crate::ai_drawer::AiDrawer::new),
+            ai_drawer: cx.new(crate::ai::drawer::AiDrawer::new),
             git_page: None,
             github_page: None,
             joining: None,
@@ -1677,7 +1677,7 @@ impl Workspace {
     /// the one already open, brought up to date.
     fn show_server_log(&mut self, _: &ShowServerLog, window: &mut Window, cx: &mut Context<Self>) {
         const NAME: &str = "Language server log";
-        let log = crate::server_log::text();
+        let log = crate::lsp::log::text();
         let body = if log.is_empty() { "Nothing yet: no language server has started.".to_string() } else { log };
         let text = format!("{body}\n");
         let open = self.tabs.iter().position(|t| t.editor.read(cx).untitled_name.as_deref() == Some(NAME));
@@ -2514,8 +2514,8 @@ impl Workspace {
     /// Installs the language server for the open file, or says what's needed first.
     fn install_language_server(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf)) else { return };
-        let Some(server) = crate::servers::for_path(&path) else { return };
-        if let Err(reason) = crate::servers::can_install_for(server, self.root(cx)) {
+        let Some(server) = crate::lsp::servers::for_path(&path) else { return };
+        if let Err(reason) = crate::lsp::servers::can_install_for(server, self.root(cx)) {
             return self.show_notice(reason, cx);
         }
         self.lsp.update(cx, |lsp, cx| lsp.install(&path, cx));

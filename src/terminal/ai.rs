@@ -175,7 +175,7 @@ pub fn terminal_words(root: &Path) -> String {
             "Windows PowerShell 5.1 on Windows (no && or ||)".into()
         };
     }
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(crate::terminal_watch::account_shell);
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(crate::terminal::watch::account_shell);
     let shell = shell.as_deref().and_then(|s| s.rsplit('/').next()).unwrap_or("sh").to_string();
     let system = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
     format!("{shell} on {system}")

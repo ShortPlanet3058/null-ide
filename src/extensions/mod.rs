@@ -29,7 +29,7 @@ pub use manifest::*;
 pub use registry::*;
 
 use crate::basic_syntax::Basic;
-use crate::servers::Server;
+use crate::lsp::servers::Server;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;

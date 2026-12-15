@@ -503,7 +503,7 @@ fn is_rustup_stub(server: &Server, path: &Path) -> bool {
 pub fn can_install(server: &Server) -> Result<(), String> {
     let no_build = || crate::i18n::t_with("There's no build of {0} for this computer.", &[("0", server.name)]);
     match server.install {
-        Install::Npm(_) if crate::tools::find("npm").is_none() && !crate::node_runtime::available() => {
+        Install::Npm(_) if crate::tools::find("npm").is_none() && !crate::lsp::node::available() => {
             Err(crate::i18n::t_with(
                 "{0} needs Node.js to install. Get it from nodejs.org, then try again.",
                 &[("0", server.name)],
@@ -547,7 +547,7 @@ pub fn can_install(server: &Server) -> Result<(), String> {
 /// none here).
 pub fn install_note(server: &Server) -> Option<&'static str> {
     match server.install {
-        Install::Npm(_) if crate::tools::find("npm").is_none() && crate::node_runtime::available() => {
+        Install::Npm(_) if crate::tools::find("npm").is_none() && crate::lsp::node::available() => {
             Some("Node.js comes with it, for Null's servers only")
         }
         _ => None,
@@ -611,7 +611,7 @@ pub fn install(server: &Server) -> Result<(), String> {
     };
     match server.install {
         Install::Npm(packages) => {
-            let npm = crate::node_runtime::npm()?;
+            let npm = crate::lsp::node::npm()?;
             let mut args =
                 vec!["install", "--prefix", ".", "--no-audit", "--no-fund", "--no-update-notifier", "--loglevel=error"];
             args.extend(packages);
@@ -778,7 +778,7 @@ fn install_script(server: &Server) -> Result<String, String> {
     let home = format!("N=\"$HOME/.local/share/null\"; mkdir -p \"$N/servers\"; {UNTAR}");
     Ok(match server.install {
         Install::Npm(packages) => {
-            let node = crate::node_runtime::linux_build();
+            let node = crate::lsp::node::linux_build();
             format!(
                 "set -e; {home}if ! command -v npm >/dev/null 2>&1; then mkdir -p \"$N/node\"; {}\
                  untar \"$t\" \"$N/node\" 1; rm -f \"$t\"; fi; \

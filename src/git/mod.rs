@@ -2,6 +2,11 @@
 //! current branch, and a line diff. Uses the `git` command, so nothing
 //! happens (quietly) where git isn't installed.
 
+pub mod commit_page;
+pub mod github;
+pub mod github_page;
+pub mod view;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;

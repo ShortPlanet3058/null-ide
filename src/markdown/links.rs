@@ -44,10 +44,10 @@ pub fn code_spans(line: &str) -> Vec<std::ops::Range<usize>> {
 pub fn targets(text: &str) -> Vec<Target<'_>> {
     let mut found = Vec::new();
     let mut fence: Option<&str> = None;
-    for (line, l) in crate::markdown_view::buffer_lines(text).into_iter().enumerate() {
-        if let Some(open) = crate::markdown_view::fence_of(l.trim_start()) {
+    for (line, l) in crate::markdown::view::buffer_lines(text).into_iter().enumerate() {
+        if let Some(open) = crate::markdown::view::fence_of(l.trim_start()) {
             fence = match fence {
-                Some(f) if crate::markdown_view::closes(l.trim_start(), f) => None,
+                Some(f) if crate::markdown::view::closes(l.trim_start(), f) => None,
                 Some(f) => Some(f),
                 None => Some(open),
             };
@@ -211,7 +211,7 @@ pub fn edits_for_move(
     for entry in markdown {
         let file = entry.path();
         let Some(text) = open.get(file).cloned().or_else(|| std::fs::read_to_string(file).ok()) else { continue };
-        let lines: Vec<&str> = crate::markdown_view::buffer_lines(&text);
+        let lines: Vec<&str> = crate::markdown::view::buffer_lines(&text);
         let edits: Vec<lsp_types::TextEdit> = targets(&text)
             .into_iter()
             .filter_map(|t| {

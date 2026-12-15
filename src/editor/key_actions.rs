@@ -100,7 +100,7 @@ impl Editor {
         let last = (line + 500).min(self.buffer.len_lines());
         let texts: Vec<String> = (first..last).map(|l| self.buffer.line_text(l)).collect();
         let lines: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let Some(step) = crate::markdown_view::table_step(&lines, line - first, column, forward) else { return false };
+        let Some(step) = crate::markdown::view::table_step(&lines, line - first, column, forward) else { return false };
         let (start, end) = (first + step.lines.start, first + step.lines.end - 1);
         let range = self.buffer.line_to_char(start)..self.buffer.line_to_char(end) + self.buffer.line_len(end);
         self.edit(range, &step.new.join(self.style.line_ending.text()), EditKind::Other, cx);
@@ -242,19 +242,19 @@ impl Editor {
     }
 
     pub(super) fn go_to_parent_module(&mut self, _: &GoToParentModule, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_target(crate::lsp_store::Target::ParentModule, cx);
+        self.go_to_target(crate::lsp::store::Target::ParentModule, cx);
     }
 
     pub(super) fn open_cargo_toml(&mut self, _: &OpenCargoToml, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_target(crate::lsp_store::Target::CargoToml, cx);
+        self.go_to_target(crate::lsp::store::Target::CargoToml, cx);
     }
 
     pub(super) fn go_to_type_definition(&mut self, _: &GoToTypeDefinition, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_target(crate::lsp_store::Target::TypeDefinition, cx);
+        self.go_to_target(crate::lsp::store::Target::TypeDefinition, cx);
     }
 
     pub(super) fn go_to_implementation(&mut self, _: &GoToImplementation, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_to_target(crate::lsp_store::Target::Implementation, cx);
+        self.go_to_target(crate::lsp::store::Target::Implementation, cx);
     }
 
     /// The file's changes since the last commit, to keep (⇥) or take back (Esc), from the

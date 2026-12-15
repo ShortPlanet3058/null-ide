@@ -341,7 +341,7 @@ fn parse_lines_at(lines: &[&str]) -> (Vec<Block>, Vec<usize>) {
             let end = (i..lines.len()).find(|&j| lines[j].trim().is_empty()).unwrap_or(lines.len());
             let html = lines[i..end].join("\n");
             i = end;
-            if let Some(markdown) = crate::html_markdown::markdown(&html) {
+            if let Some(markdown) = crate::markdown::from_html::markdown(&html) {
                 let converted: Vec<&str> = markdown.lines().collect();
                 // (Its blocks all start where the HTML did.)
                 if let Some(_deeper) = Deeper::new() {

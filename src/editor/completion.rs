@@ -248,7 +248,7 @@ impl Editor {
             self.buffer.to_string()
         } else {
             let Some(dir) = self.path.as_deref().and_then(std::path::Path::parent) else { return false };
-            let path = crate::markdown_links::tidy(&dir.join(file.replace("%20", " ")));
+            let path = crate::markdown::links::tidy(&dir.join(file.replace("%20", " ")));
             let markdown = path.extension().is_some_and(|x| x == "md" || x == "markdown" || x == "mdx");
             // Read as the caret moves: not a huge file.
             let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= 1024 * 1024);
@@ -257,7 +257,7 @@ impl Editor {
                 _ => return false,
             }
         };
-        let items: Vec<CompletionItem> = crate::markdown_view::headings(&source)
+        let items: Vec<CompletionItem> = crate::markdown::view::headings(&source)
             .into_iter()
             .enumerate()
             .map(|(i, (_, heading, anchor))| CompletionItem {

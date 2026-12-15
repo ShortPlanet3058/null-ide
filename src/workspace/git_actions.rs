@@ -510,7 +510,7 @@ impl Workspace {
                     // (A file that holds secrets isn't sent: `.env`, a key.)
                     let changes: Vec<(String, Option<String>, Option<String>)> = files
                         .iter()
-                        .filter(|path| !crate::ai_context::holds_secrets(path))
+                        .filter(|path| !crate::ai::context::holds_secrets(path))
                         .map(|path| {
                             let encoding = crate::encoding::read(path).map(|(_, e)| e).unwrap_or_default();
                             let name = path.strip_prefix(&root).unwrap_or(path).display().to_string();
@@ -807,7 +807,7 @@ impl Workspace {
     pub(super) fn show_changes(&mut self, _: &ShowChanges, window: &mut Window, cx: &mut Context<Self>) {
         self.show_git(window, cx);
         self.git_view.update(cx, |view, cx| {
-            view.show_tab(crate::git_view::Tab::Changes, cx);
+            view.show_tab(crate::git::view::Tab::Changes, cx);
             view.focus_list(window, cx);
         });
     }
@@ -815,10 +815,10 @@ impl Workspace {
     /// A commit from the history, in the place of the code.
     pub(super) fn show_commit(&mut self, commit: git::LogCommit, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.git_root.clone();
-        let page = cx.new(|cx| crate::commit_page::CommitPage::new(root, commit, cx));
+        let page = cx.new(|cx| crate::git::commit_page::CommitPage::new(root, commit, cx));
         self.github_page = None;
         let subscription = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
-            use crate::commit_page::CommitPageEvent;
+            use crate::git::commit_page::CommitPageEvent;
             match event {
                 CommitPageEvent::Close => this.close_commit(window, cx),
                 CommitPageEvent::Said(said) => this.show_notice(said.clone(), cx),
@@ -838,9 +838,9 @@ impl Workspace {
     /// A pull request (or issue) from the GitHub tab, in the place of the code.
     fn show_github(&mut self, number: u64, issue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.git_root.clone();
-        let page = cx.new(|cx| crate::github_page::GitHubPage::new(root, number, issue, cx));
+        let page = cx.new(|cx| crate::git::github_page::GitHubPage::new(root, number, issue, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
-            use crate::github_page::GitHubPageEvent;
+            use crate::git::github_page::GitHubPageEvent;
             match event {
                 GitHubPageEvent::Close => {
                     if this.github_page.is_some() {
@@ -870,12 +870,12 @@ impl Workspace {
 
     pub(super) fn git_view_event(
         &mut self,
-        _: &Entity<crate::git_view::GitView>,
-        event: &crate::git_view::GitViewEvent,
+        _: &Entity<crate::git::view::GitView>,
+        event: &crate::git::view::GitViewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::git_view::GitViewEvent;
+        use crate::git::view::GitViewEvent;
         match event {
             GitViewEvent::Open(path) => {
                 if !self.review_git_file(path, window, cx) {

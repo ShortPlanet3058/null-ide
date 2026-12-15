@@ -556,7 +556,7 @@ impl Workspace {
                     }
                 }
             };
-            links.push(crate::markdown_view::link_to(&dir, &target));
+            links.push(crate::markdown::view::link_to(&dir, &target));
         }
         if !links.is_empty() {
             editor.update(cx, |editor, cx| {

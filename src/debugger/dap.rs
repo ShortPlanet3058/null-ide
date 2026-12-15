@@ -92,7 +92,7 @@ pub fn find_adapter() -> Option<PathBuf> {
     crate::tools::find("lldb-dap")
         // (The Mac's /usr/bin one only asks to install Xcode's tools.)
         .filter(|p| !cfg!(target_os = "macos") || !p.starts_with("/usr/bin"))
-        .or_else(|| crate::servers::xcrun_find("lldb-dap"))
+        .or_else(|| crate::lsp::servers::xcrun_find("lldb-dap"))
         .or_else(|| crate::tools::find("lldb-vscode"))
         .or_else(|| (14..=22).rev().find_map(|v| crate::tools::find(&format!("lldb-dap-{v}"))))
         .or_else(|| (14..=19).rev().find_map(|v| crate::tools::find(&format!("lldb-vscode-{v}"))))

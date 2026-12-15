@@ -89,7 +89,7 @@ use crate::fonts::CodeFont;
 use crate::fonts::Fonts;
 use crate::highlight::{Highlighter, Span};
 use crate::languages;
-use crate::lsp_store::LspStore;
+use crate::lsp::store::LspStore;
 use crate::search::SearchQuery;
 use crate::settings::Settings;
 use crate::theme::Theme;
@@ -114,10 +114,10 @@ fn formatted_paste(html: &str, text: &str) -> Option<String> {
     // Letters only, in lower case: list numbers and CSS's capitals differ between the two.
     let letters =
         |s: &str| s.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).take(200).collect::<String>();
-    if letters(&crate::html_markdown::plain_text(html)) != letters(text) {
+    if letters(&crate::markdown::from_html::plain_text(html)) != letters(text) {
         return None;
     }
-    let markdown = crate::html_markdown::markdown(html)?;
+    let markdown = crate::markdown::from_html::markdown(html)?;
     (words(&markdown) != words(text)).then_some(markdown)
 }
 
@@ -641,7 +641,7 @@ pub struct Editor {
     svg_task: Option<(u64, f32, Task<()>)>,
     /// The parsed document for the preview, and the revision it's of.
     #[allow(clippy::type_complexity)]
-    pub(crate) markdown: Option<(u64, Rc<Vec<(usize, crate::markdown_view::Block)>>)>,
+    pub(crate) markdown: Option<(u64, Rc<Vec<(usize, crate::markdown::view::Block)>>)>,
     /// The source line the preview last scrolled to, following the other side.
     /// A notebook (`.ipynb`) written in as its cells' text: its JSON as last read from disk
     /// or written, which the cells go back into on saving (see `crate::notebook`).
@@ -1395,7 +1395,7 @@ impl Editor {
                 cx,
             );
         }
-        let link = crate::markdown_view::link_to(&dir, &target);
+        let link = crate::markdown::view::link_to(&dir, &target);
         self.single_cursor();
         self.edit(self.selection.range(), &link, EditKind::Other, cx);
     }
@@ -1418,15 +1418,15 @@ impl Editor {
         for line in first..=last {
             let text = self.buffer.line_text(line);
             // Code, and the fences around it, aren't tasks.
-            if self.in_fence(line) || crate::markdown_view::fence_of(text.trim_start()).is_some() {
+            if self.in_fence(line) || crate::markdown::view::fence_of(text.trim_start()).is_some() {
                 continue;
             }
-            let Some(mut new) = crate::markdown_view::task_toggled(&text) else { continue };
+            let Some(mut new) = crate::markdown::view::task_toggled(&text) else { continue };
             // The first line says which way they all go.
-            let ticked = |t: &str| crate::markdown_view::task_box(t).is_some_and(|b| t[b].contains(['x', 'X']));
+            let ticked = |t: &str| crate::markdown::view::task_box(t).is_some_and(|b| t[b].contains(['x', 'X']));
             let wanted = *tick.get_or_insert(ticked(&new));
             if ticked(&new) != wanted
-                && let Some(again) = crate::markdown_view::task_toggled(&new)
+                && let Some(again) = crate::markdown::view::task_toggled(&new)
             {
                 new = again;
             }
@@ -1455,12 +1455,12 @@ impl Editor {
     /// A box clicked in the preview: the `task`th of the `drawn` ones, ticked or unticked in
     /// the text. Left alone if the text doesn't show as many (it changed, or reads differently).
     fn tick_task(&mut self, task: usize, drawn: usize, cx: &mut Context<Self>) {
-        let lines = crate::markdown_view::task_lines(&self.buffer.to_string());
+        let lines = crate::markdown::view::task_lines(&self.buffer.to_string());
         if lines.len() != drawn {
             return;
         }
         let Some(&line) = lines.get(task) else { return };
-        let Some(ticked) = crate::markdown_view::toggle_task(&self.buffer.line_text(line)) else { return };
+        let Some(ticked) = crate::markdown::view::toggle_task(&self.buffer.line_text(line)) else { return };
         let start = self.buffer.line_to_char(line);
         let end = start + self.buffer.line_len(line);
         let selection = self.selection;

@@ -22,10 +22,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-type ServerConfig = crate::servers::Server;
+type ServerConfig = crate::lsp::servers::Server;
 
 fn config_for(path: &Path) -> Option<&'static ServerConfig> {
-    crate::servers::for_path(path)
+    crate::lsp::servers::for_path(path)
 }
 
 /// Work for a server that's still starting up.
@@ -410,7 +410,7 @@ impl LspStore {
         let root = key.1.clone();
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result =
-                cx.background_executor().spawn(async move { crate::servers::install_for(config, &root) }).await;
+                cx.background_executor().spawn(async move { crate::lsp::servers::install_for(config, &root) }).await;
             this.update(cx, |this, cx| {
                 cx.emit(LspEvent::Installed(result.clone().map(|()| config.name)));
                 match result {
@@ -528,13 +528,13 @@ impl LspStore {
         if !self.trusted(&root) {
             return ServerState::Untrusted;
         }
-        let Some(program) = crate::servers::find_for(config, &root) else { return ServerState::Missing };
-        crate::server_log::append(config.name, &format!("starting {}", program.display()));
+        let Some(program) = crate::lsp::servers::find_for(config, &root) else { return ServerState::Missing };
+        crate::lsp::log::append(config.name, &format!("starting {}", program.display()));
         let (server, mut messages) = match LanguageServer::spawn_named(&program, config.args, &root, config.name) {
             Ok(started) => started,
             Err(err) => {
                 eprintln!("null: couldn't start {}: {err}", config.name);
-                crate::server_log::append(config.name, &format!("couldn't start: {err}"));
+                crate::lsp::log::append(config.name, &format!("couldn't start: {err}"));
                 return ServerState::Unavailable;
             }
         };
@@ -704,7 +704,7 @@ impl LspStore {
                     }
                     Err(err) => {
                         eprintln!("null: {} failed to start: {err}", config.name);
-                        crate::server_log::append(config.name, &format!("failed to start: {err}"));
+                        crate::lsp::log::append(config.name, &format!("failed to start: {err}"));
                         this.servers.insert(key, ServerState::Unavailable);
                     }
                 }
@@ -731,7 +731,7 @@ impl LspStore {
                         _ => "",
                     };
                     let text = params.get("message").and_then(|m| m.as_str()).unwrap_or_default();
-                    crate::server_log::append(config.name, &format!("{kind}{text}"));
+                    crate::lsp::log::append(config.name, &format!("{kind}{text}"));
                 }
                 "textDocument/publishDiagnostics" => {
                     let Ok(params) = serde_json::from_value::<PublishDiagnosticsParams>(params) else { return };
@@ -825,7 +825,7 @@ impl LspStore {
     pub fn open(&mut self, path: &Path, text: Rope, cx: &mut Context<Self>) {
         let (Some(uri), Some(_)) = (uri_for(path), config_for(path)) else { return };
         self.documents.insert(path.to_path_buf(), text.clone());
-        let language_id = crate::servers::language_id(path);
+        let language_id = crate::lsp::servers::language_id(path);
         self.with_server(
             path,
             move |server| {
@@ -1488,7 +1488,7 @@ impl LspStore {
             }
         }
         for name in names {
-            crate::server_log::append(name, "restarting: the project's Python environment changed");
+            crate::lsp::log::append(name, "restarting: the project's Python environment changed");
             let open: Vec<(PathBuf, Rope)> = self
                 .documents
                 .iter()

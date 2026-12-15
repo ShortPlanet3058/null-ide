@@ -3,7 +3,7 @@
 //! Read through gh when the tab's shown or refreshed: never on its own.
 
 use super::{GitView, GitViewEvent};
-use crate::github::{self, Account, Checks, Issue, Pull};
+use crate::git::github::{self, Account, Checks, Issue, Pull};
 use crate::theme::Theme;
 use crate::ui::{self, Pressable as _, px};
 use gpui::{Context, Window, div, prelude::*};

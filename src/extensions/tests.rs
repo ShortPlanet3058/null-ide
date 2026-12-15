@@ -88,7 +88,7 @@ fn a_download_needs_its_checksum() {
     };
     assert!(server(spec("abc")).is_err());
     let (server, _) = server(spec(&"a".repeat(64))).unwrap();
-    assert!(matches!(server.install, crate::servers::Install::Download(d) if d.assets.len() == 1));
+    assert!(matches!(server.install, crate::lsp::servers::Install::Download(d) if d.assets.len() == 1));
 }
 
 #[test]
@@ -113,8 +113,8 @@ fn installed_from_a_folder_or_an_unpacked_archive() {
     assert!(crate::theme::own::names().contains(&"Zig Night".to_string()));
     assert!(crate::theme::own::load("Zig Night").is_ok());
     assert_eq!(crate::basic_syntax::for_path(Path::new("a.zon")).map(|b| b.name), Some("Zig"));
-    assert_eq!(crate::servers::for_path(Path::new("a.zig")).map(|s| s.program), Some("zls"));
-    assert_eq!(crate::servers::language_id(Path::new("a.zig")), "zig");
+    assert_eq!(crate::lsp::servers::for_path(Path::new("a.zig")).map(|s| s.program), Some("zls"));
+    assert_eq!(crate::lsp::servers::language_id(Path::new("a.zig")), "zig");
     assert_eq!(keys().get("cmd-k z"), Some(&Some("toggle focus mode".to_string())));
     reload(&["zig".to_string()]);
     assert!(installed().iter().any(|e| e.id == "zig" && !e.enabled));

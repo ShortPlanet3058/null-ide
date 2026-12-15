@@ -17,9 +17,9 @@ impl Workspace {
         let root = self.active_root(cx);
         // The project's own way, in .vscode/launch.json (its first, when it has several).
         let file = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf));
-        let launches = crate::launch::read(&root, file.as_deref());
+        let launches = crate::debugger::launch::read(&root, file.as_deref());
         // (One running the program over one running its tests, as F5 means.)
-        if let Some(launch) = launches.into_iter().min_by_key(crate::launch::Launch::runs_tests) {
+        if let Some(launch) = launches.into_iter().min_by_key(crate::debugger::launch::Launch::runs_tests) {
             return self.debug_launch(root, launch, cx);
         }
         if crate::project_fs::is_file(&root.join("Cargo.toml")) {
@@ -53,7 +53,7 @@ impl Workspace {
 
     /// A launch.json configuration: built first by cargo (with its "cargo" args, or as a
     /// Rust project's program is, which its `preLaunchTask` would do), then its program.
-    fn debug_launch(&mut self, root: PathBuf, launch: crate::launch::Launch, cx: &mut Context<Self>) {
+    fn debug_launch(&mut self, root: PathBuf, launch: crate::debugger::launch::Launch, cx: &mut Context<Self>) {
         if let Some(cargo) = launch.cargo.clone() {
             return self.build_and_debug(root, cargo, Some(launch), cx);
         }
@@ -98,7 +98,7 @@ impl Workspace {
         &mut self,
         root: PathBuf,
         cargo_args: Vec<String>,
-        launch: Option<crate::launch::Launch>,
+        launch: Option<crate::debugger::launch::Launch>,
         cx: &mut Context<Self>,
     ) {
         // launch.json's own program, else what cargo says it built (where it usually goes,

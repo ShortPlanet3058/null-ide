@@ -4,6 +4,14 @@
 //! Subscriptions are used through the official CLIs the person has installed and signed
 //! into; Null never sees those logins.
 
+pub mod acp;
+pub mod agent;
+pub mod context;
+pub mod drawer;
+pub mod ollama;
+pub mod task;
+pub mod usage;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -155,10 +163,10 @@ impl ProviderId {
 
     /// The agent to start, for one that speaks ACP (an ACP agent: its command, set in
     /// Settings, kept as its address).
-    pub fn acp_agent(self, settings: &AiSettings) -> Option<crate::acp::Agent> {
+    pub fn acp_agent(self, settings: &AiSettings) -> Option<crate::ai::acp::Agent> {
         match self {
-            ProviderId::Antigravity => Some(crate::acp::Agent::antigravity()),
-            ProviderId::AcpAgent => settings.base_url(self).and_then(|c| crate::acp::Agent::other(&c)),
+            ProviderId::Antigravity => Some(crate::ai::acp::Agent::antigravity()),
+            ProviderId::AcpAgent => settings.base_url(self).and_then(|c| crate::ai::acp::Agent::other(&c)),
             _ => None,
         }
     }
@@ -1024,14 +1032,14 @@ fn model_ids(list: &Value) -> Vec<String> {
 /// The monthly limit, if one is set: reached, nothing more is sent until next month.
 pub(crate) fn within_limit(limit: Option<u64>) -> Result<(), String> {
     let Some(limit) = limit.filter(|l| *l > 0) else { return Ok(()) };
-    let used = crate::ai_usage::this_months().usage.total();
+    let used = crate::ai::usage::this_months().usage.total();
     if used < limit {
         return Ok(());
     }
     Err(format!(
         "This month's AI limit is reached: {} of {} tokens. Raise it in Settings → AI.",
-        crate::ai_usage::short(used),
-        crate::ai_usage::short(limit)
+        crate::ai::usage::short(used),
+        crate::ai::usage::short(limit)
     ))
 }
 
@@ -1161,7 +1169,7 @@ fn openai_compatible(
     on_text: &mut dyn FnMut(&str),
 ) -> Result<(), Failure> {
     if id == ProviderId::Ollama {
-        crate::ollama::ensure_running(base);
+        crate::ai::ollama::ensure_running(base);
     }
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     let mut request = streaming_agent(base).post(&url).header("Content-Type", "application/json");
@@ -1192,12 +1200,12 @@ fn openai_compatible(
             if let Some(text) = event["choices"][0]["delta"]["content"].as_str() {
                 on_text(text);
             }
-            usage = crate::ai_usage::Usage::from_openai(&event["usage"]).or(usage);
+            usage = crate::ai::usage::Usage::from_openai(&event["usage"]).or(usage);
         }
         true
     })
     .map_err(Failure::Other)?;
-    usage.into_iter().for_each(crate::ai_usage::record);
+    usage.into_iter().for_each(crate::ai::usage::record);
     Ok(())
 }
 
@@ -1253,11 +1261,11 @@ fn claude_api(
     }
     let mut refused = false;
     let mut failure = None;
-    let mut usage = crate::ai_usage::Usage::default();
+    let mut usage = crate::ai::usage::Usage::default();
     read_sse(body.into_reader(), |data| {
         let Ok(event) = serde_json::from_str::<Value>(data) else { return true };
         match event["type"].as_str() {
-            Some("message_start") => usage = crate::ai_usage::Usage::from_anthropic(&event["message"]["usage"]),
+            Some("message_start") => usage = crate::ai::usage::Usage::from_anthropic(&event["message"]["usage"]),
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 on_text(event["delta"]["text"].as_str().unwrap_or_default());
             }
@@ -1272,7 +1280,7 @@ fn claude_api(
         true
     })?;
     if usage.total() > 0 {
-        crate::ai_usage::record(usage);
+        crate::ai::usage::record(usage);
     }
     if let Some(message) = failure {
         return Err(format!("The Claude API reported an error: {message}"));
@@ -1419,7 +1427,7 @@ fn claude_code(
                 if !streamed {
                     on_text(event["result"].as_str().unwrap_or_default());
                 }
-                crate::ai_usage::record(crate::ai_usage::Usage::from_anthropic(&event["usage"]));
+                crate::ai::usage::record(crate::ai::usage::Usage::from_anthropic(&event["usage"]));
             }
             _ => {}
         }
@@ -1469,16 +1477,16 @@ pub enum TaskEvent {
 pub struct Asking {
     pub title: String,
     /// The command it would run, the changes it would make, when it says.
-    pub detail: crate::acp::Detail,
-    pub options: Vec<crate::acp::PermissionOption>,
+    pub detail: crate::ai::acp::Detail,
+    pub options: Vec<crate::ai::acp::PermissionOption>,
     /// Takes the option picked (None: no).
     pub answer: std::sync::Arc<dyn Fn(Option<String>) + Send + Sync>,
 }
 
 /// Allow once or refuse: the options for a question Null asks itself (a built-in task's
 /// command).
-pub fn yes_or_no() -> Vec<crate::acp::PermissionOption> {
-    let option = |id: &str, name: &str, kind: &str| crate::acp::PermissionOption {
+pub fn yes_or_no() -> Vec<crate::ai::acp::PermissionOption> {
+    let option = |id: &str, name: &str, kind: &str| crate::ai::acp::PermissionOption {
         id: id.into(),
         name: name.into(),
         kind: kind.into(),
@@ -1497,29 +1505,29 @@ enum Purpose {
 /// ACP agents started, by program, folder and purpose: kept between questions (starting
 /// one takes seconds).
 #[allow(clippy::type_complexity)]
-static AGENTS: std::sync::Mutex<Vec<(String, std::path::PathBuf, Purpose, std::sync::Arc<crate::acp::Session>)>> =
+static AGENTS: std::sync::Mutex<Vec<(String, std::path::PathBuf, Purpose, std::sync::Arc<crate::ai::acp::Session>)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn acp_session(
-    agent: &crate::acp::Agent,
+    agent: &crate::ai::acp::Agent,
     root: &std::path::Path,
     purpose: Purpose,
-) -> Result<std::sync::Arc<crate::acp::Session>, String> {
+) -> Result<std::sync::Arc<crate::ai::acp::Session>, String> {
     let mut agents = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
     agents.retain(|(.., s)| s.alive());
     if let Some((.., session)) = agents.iter().find(|(p, r, u, _)| *p == agent.program && r == root && *u == purpose) {
         return Ok(session.clone());
     }
-    let session = crate::acp::Session::launch(agent, root)?;
+    let session = crate::ai::acp::Session::launch(agent, root)?;
     agents.push((agent.program.clone(), root.to_path_buf(), purpose, session.clone()));
     Ok(session)
 }
 
 /// Settings agents gave, by program: their models, for Settings to offer.
-static AGENT_OPTIONS: std::sync::Mutex<Vec<(String, Vec<crate::acp::ConfigOption>)>> =
+static AGENT_OPTIONS: std::sync::Mutex<Vec<(String, Vec<crate::ai::acp::ConfigOption>)>> =
     std::sync::Mutex::new(Vec::new());
 
-fn remember_options(agent: &crate::acp::Agent, session: &crate::acp::Session) {
+fn remember_options(agent: &crate::ai::acp::Agent, session: &crate::ai::acp::Session) {
     let options = session.options();
     if options.is_empty() {
         return;
@@ -1555,7 +1563,7 @@ pub fn load_agent_models(id: ProviderId, settings: &AiSettings) -> Result<Vec<(S
     let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
     let empty = std::env::temp_dir().join(format!("null-agent-{}", std::process::id()));
     std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
-    let asked = crate::acp::Session::launch(&agent, &empty).and_then(|session| {
+    let asked = crate::ai::acp::Session::launch(&agent, &empty).and_then(|session| {
         session.renew()?;
         remember_options(&agent, &session);
         Ok(())
@@ -1584,7 +1592,7 @@ pub fn warm_up(settings: &AiSettings, root: &std::path::Path) -> Result<(), Stri
 /// asking before it changes or runs anything (refused: a question changes nothing; its
 /// plan mode writes a plan first, slower). Tasks: it works on its own in its sandbox,
 /// asking before anything it can't take back.
-fn acp_settings(session: &crate::acp::Session, id: ProviderId, settings: &AiSettings, purpose: Purpose) {
+fn acp_settings(session: &crate::ai::acp::Session, id: ProviderId, settings: &AiSettings, purpose: Purpose) {
     if let Some(model) = settings.model(id) {
         // (A model it no longer has: its own default instead.)
         session.set_option("model", &model).ok();
@@ -1665,7 +1673,7 @@ fn acp_ask(
     on_text: &mut dyn FnMut(&str),
     on_other: &mut dyn FnMut(AiEvent),
 ) -> Result<(), String> {
-    use crate::acp::AcpEvent;
+    use crate::ai::acp::AcpEvent;
     let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
     let root = prompt.root.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     let session = acp_session(&agent, &root, Purpose::Ask)?;
@@ -1730,7 +1738,7 @@ fn acp_task(
     stop: &std::sync::atomic::AtomicBool,
     on_event: &mut dyn FnMut(TaskEvent),
 ) -> Result<String, String> {
-    use crate::acp::AcpEvent;
+    use crate::ai::acp::AcpEvent;
     let agent = id.acp_agent(settings).ok_or_else(|| install_hint(id).unwrap_or("No agent set.").to_string())?;
     let session = acp_session(&agent, root, Purpose::Task)?;
     session.renew()?;
@@ -1828,7 +1836,7 @@ pub fn run_task(
         return acp_task(id, settings, root, task, stop, on_event);
     }
     if !matches!(id, ProviderId::ClaudeCode | ProviderId::Codex) {
-        return crate::ai_agent::run(settings, root, task, stop, on_event);
+        return crate::ai::agent::run(settings, root, task, stop, on_event);
     }
     let model = settings.model(id);
     let effort = settings.effort(id);
@@ -2129,7 +2137,7 @@ fn fill(settings: &AiSettings, fim: &Fim, on_text: &mut dyn FnMut(&str)) -> Resu
     match id {
         // Ollama formats the fill itself, from the model's own template.
         ProviderId::Ollama => {
-            crate::ollama::ensure_running(&base);
+            crate::ai::ollama::ensure_running(&base);
             let host = base.trim_end_matches('/').trim_end_matches("/v1").to_string();
             let body = json!({
                 "model": model,
@@ -2156,7 +2164,7 @@ fn fill(settings: &AiSettings, fim: &Fim, on_text: &mut dyn FnMut(&str)) -> Resu
                 if event["done"].as_bool() == Some(true) {
                     let input = event["prompt_eval_count"].as_u64().unwrap_or(0);
                     let output = event["eval_count"].as_u64().unwrap_or(0);
-                    crate::ai_usage::record(crate::ai_usage::Usage { input, cached: 0, output });
+                    crate::ai::usage::record(crate::ai::usage::Usage { input, cached: 0, output });
                     break;
                 }
             }
@@ -2194,11 +2202,11 @@ fn fill(settings: &AiSettings, fim: &Fim, on_text: &mut dyn FnMut(&str)) -> Resu
                     if let Some(text) = choice["delta"]["content"].as_str().or(choice["text"].as_str()) {
                         on_text(text);
                     }
-                    usage = crate::ai_usage::Usage::from_openai(&event["usage"]).or(usage);
+                    usage = crate::ai::usage::Usage::from_openai(&event["usage"]).or(usage);
                 }
                 true
             })?;
-            usage.into_iter().for_each(crate::ai_usage::record);
+            usage.into_iter().for_each(crate::ai::usage::record);
             Ok(())
         }
         ProviderId::Nvidia | ProviderId::OpenaiCompatible => {
@@ -2236,11 +2244,11 @@ fn fill(settings: &AiSettings, fim: &Fim, on_text: &mut dyn FnMut(&str)) -> Resu
                     if let Some(text) = event["choices"][0]["text"].as_str() {
                         on_text(text);
                     }
-                    usage = crate::ai_usage::Usage::from_openai(&event["usage"]).or(usage);
+                    usage = crate::ai::usage::Usage::from_openai(&event["usage"]).or(usage);
                 }
                 true
             })?;
-            usage.into_iter().for_each(crate::ai_usage::record);
+            usage.into_iter().for_each(crate::ai::usage::record);
             Ok(())
         }
         _ => Err("Not a fill-in-the-middle provider".into()),

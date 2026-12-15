@@ -153,24 +153,19 @@ pub(super) fn inside(dir: &Path, file: &str) -> Option<PathBuf> {
 static MADE: std::sync::Mutex<BTreeMap<String, &'static (dyn std::any::Any + Send + Sync)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
-fn kept<T: std::any::Any + Send + Sync>(key: &str) -> Option<&'static T> {
-    MADE.lock().unwrap_or_else(|e| e.into_inner()).get(key).and_then(|made| made.downcast_ref::<T>())
-}
-
-fn keep<T: std::any::Any + Send + Sync>(key: String, made: T) -> &'static T {
-    let made: &'static T = Box::leak(Box::new(made));
-    MADE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made);
-    made
-}
-
-/// The one made from `key` before, else `make`'s, kept.
-fn made_once<T: std::any::Any + Send + Sync>(key: String, make: impl FnOnce() -> &'static T) -> &'static T {
-    if let Some(made) = kept::<T>(&key) {
-        return made;
+/// The one made from `key` before, else `make`'s, kept (looked for and made as one: two
+/// readings at once don't each make one).
+fn made_once<T: std::any::Any + Send + Sync, E>(
+    key: String,
+    make: impl FnOnce() -> Result<&'static T, E>,
+) -> Result<&'static T, E> {
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(kept) = made.get(&key).and_then(|m| m.downcast_ref::<T>()) {
+        return Ok(kept);
     }
-    let made = make();
-    MADE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made);
-    made
+    let new = make()?;
+    made.insert(key, new);
+    Ok(new)
 }
 
 pub(super) fn leak(text: String) -> &'static str {
@@ -258,16 +253,18 @@ pub fn read(dir: &Path) -> Result<Extension, String> {
             }
             usable
         })
-        .map(|l| made_once(format!("language {l:?}"), || crate::basic_syntax::made(l.clone())))
+        .map(|l| {
+            made_once(format!("language {l:?}"), || {
+                Ok::<_, std::convert::Infallible>(crate::basic_syntax::made(l.clone()))
+            })
+            .unwrap_or_else(|never| match never {})
+        })
         .collect();
     let mut servers = Vec::new();
     let mut language_ids = Vec::new();
     for spec in manifest.servers {
         let key = format!("server {spec:?}");
-        let made = match kept::<Made>(&key) {
-            Some(made) => Ok(made),
-            None => server(spec).map(|made| keep(key, made)),
-        };
+        let made = made_once(key, || server(spec).map(|made| &*Box::leak(Box::new(made))));
         match made {
             Ok((server, ids)) => {
                 servers.push(*server);
@@ -335,7 +332,7 @@ type Made = (&'static Server, Vec<(String, String)>);
 /// A language server as an extension describes it, made one of Null's.
 pub(super) fn server(spec: ServerSpec) -> Result<Made, String> {
     use crate::download::{Asset, Packed, Target};
-    use crate::servers::{Download, Install};
+    use crate::lsp::servers::{Download, Install};
     let named = |what: &str| format!("server {}: {what}", spec.name);
     if spec.name.is_empty() || spec.name.contains(['/', '\\']) || spec.name.starts_with('.') {
         return Err(named("its name can't be a folder's"));

@@ -150,7 +150,7 @@ pub enum SettingsPanelEvent {
 
 pub struct SettingsPanel {
     focus_handle: FocusHandle,
-    lsp: Entity<crate::lsp_store::LspStore>,
+    lsp: Entity<crate::lsp::store::LspStore>,
     section: Section,
     shortcuts: Vec<Shortcut>,
     installed_fonts: Vec<String>,
@@ -206,7 +206,7 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    pub fn new(shortcuts: Vec<Shortcut>, lsp: Entity<crate::lsp_store::LspStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(shortcuts: Vec<Shortcut>, lsp: Entity<crate::lsp::store::LspStore>, cx: &mut Context<Self>) -> Self {
         let model = cx.new(|cx| TextInput::new("Model", cx));
         let address = cx.new(|cx| TextInput::new("Address", cx));
         let completion_model = cx.new(|cx| TextInput::new("Same as above", cx));
@@ -293,7 +293,7 @@ impl SettingsPanel {
         if ai.provider == ProviderId::Ollama || ai.suggestion_provider() == ProviderId::Ollama {
             let base = ai.base_url(ProviderId::Ollama).unwrap_or_default();
             self._ollama_task = Some(cx.spawn(async move |this, cx| {
-                let models = cx.background_executor().spawn(async move { crate::ollama::installed(&base) }).await;
+                let models = cx.background_executor().spawn(async move { crate::ai::ollama::installed(&base) }).await;
                 this.update(cx, |this, cx| {
                     this.ollama_models = models;
                     cx.notify();
@@ -1256,9 +1256,9 @@ impl SettingsPanel {
                 .child(crate::i18n::t("Completions, errors, info on hover and go to definition. Null installs them in its own folder, never on the system."))
                 .into_any_element(),
         ];
-        for (i, server) in crate::servers::all().into_iter().enumerate() {
+        for (i, server) in crate::lsp::servers::all().into_iter().enumerate() {
             let state = self.lsp.read(cx).install_state(server.name);
-            let found = crate::servers::find(server);
+            let found = crate::lsp::servers::find(server);
             let (detail, control): (String, AnyElement) = match (state, &found) {
                 (Some(Ok(())), _) => (
                     server.name.to_string(),
@@ -1293,11 +1293,11 @@ impl SettingsPanel {
                     )
                 }
                 (failed, None) => {
-                    let can = crate::servers::can_install(server);
+                    let can = crate::lsp::servers::can_install(server);
                     let detail = match (failed, &can) {
                         (Some(Err(reason)), _) => reason.to_string(),
                         (_, Err(reason)) => reason.clone(),
-                        _ => match crate::servers::install_note(server) {
+                        _ => match crate::lsp::servers::install_note(server) {
                             Some(note) => format!("{} · not installed · {note}", server.name),
                             None => format!("{} · not installed", server.name),
                         },
@@ -1977,23 +1977,23 @@ impl SettingsPanel {
         ));
         // Tokens: what was used, and a limit if wanted.
         rows.push(Self::heading("AI usage", &theme));
-        let month = crate::ai_usage::this_months();
+        let month = crate::ai::usage::this_months();
         let used = if month.requests == 0 {
             "Nothing yet this month".to_string()
         } else {
             crate::i18n::t_with(
                 "{0} tokens in {1} requests, {2} of them read from the provider's cache (cheaper, sooner)",
                 &[
-                    ("0", &(crate::ai_usage::short(month.usage.total())).to_string()),
+                    ("0", &(crate::ai::usage::short(month.usage.total())).to_string()),
                     ("1", &month.requests.to_string()),
-                    ("2", &(crate::ai_usage::short(month.usage.cached)).to_string()),
+                    ("2", &(crate::ai::usage::short(month.usage.cached)).to_string()),
                 ],
             )
         };
         rows.push(Self::row("This month", Some(&used), div(), &theme));
         let limits: Vec<(Option<u64>, String)> = [None, Some(1_000_000), Some(5_000_000), Some(20_000_000)]
             .into_iter()
-            .map(|l| (l, l.map_or("None".to_string(), crate::ai_usage::short)))
+            .map(|l| (l, l.map_or("None".to_string(), crate::ai::usage::short)))
             .collect();
         let limit = s.ai.monthly_token_limit.filter(|l| *l > 0);
         rows.push(Self::row(
@@ -2415,7 +2415,7 @@ mod tests {
             crate::text_input::bind_keys(cx);
         });
         let (panel, cx) = cx.add_window_view(|_, cx| {
-            let lsp = cx.new(|_| crate::lsp_store::LspStore::new(std::path::PathBuf::from("/tmp")));
+            let lsp = cx.new(|_| crate::lsp::store::LspStore::new(std::path::PathBuf::from("/tmp")));
             SettingsPanel::new(Vec::new(), lsp, cx)
         });
         panel.update_in(cx, |panel, window, cx| window.focus(&panel.search.focus_handle(cx)));
@@ -2435,7 +2435,7 @@ mod tests {
             cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
         });
         let (panel, cx) = cx.add_window_view(|_, cx| {
-            let lsp = cx.new(|_| crate::lsp_store::LspStore::new(std::path::PathBuf::from("/tmp")));
+            let lsp = cx.new(|_| crate::lsp::store::LspStore::new(std::path::PathBuf::from("/tmp")));
             SettingsPanel::new(Vec::new(), lsp, cx)
         });
         let count = |words: &[&str], cx: &mut gpui::VisualTestContext| {
@@ -2480,7 +2480,7 @@ mod tests {
             Shortcut { category: Category::File, label: "Save".into(), action: Box::new(crate::editor::Save) },
         ];
         let (panel, cx) = cx.add_window_view(|_, cx| {
-            let lsp = cx.new(|_| crate::lsp_store::LspStore::new(std::path::PathBuf::from("/tmp")));
+            let lsp = cx.new(|_| crate::lsp::store::LspStore::new(std::path::PathBuf::from("/tmp")));
             SettingsPanel::new(shortcuts, lsp, cx)
         });
         let before = panel.read_with(cx, |p, cx| p.keys_now(0, cx));
@@ -2537,7 +2537,7 @@ mod tests {
                     action: Box::new(crate::editor::Save),
                 }];
                 let (panel, cx) = cx.add_window_view(|_, cx| {
-                    let lsp = cx.new(|_| crate::lsp_store::LspStore::new(std::path::PathBuf::from("/tmp")));
+                    let lsp = cx.new(|_| crate::lsp::store::LspStore::new(std::path::PathBuf::from("/tmp")));
                     SettingsPanel::new(shortcuts, lsp, cx)
                 });
                 panel.update(cx, |panel, cx| {

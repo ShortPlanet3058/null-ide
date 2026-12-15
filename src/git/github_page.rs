@@ -4,7 +4,7 @@
 //! checked out here; anything else opens on GitHub.
 
 use crate::editor::{Editor, EditorEvent, Thread};
-use crate::github::{self, Checks, Comment, IssueDetail, MergeHow, PullDetail};
+use crate::git::github::{self, Checks, Comment, IssueDetail, MergeHow, PullDetail};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::Theme;
 use crate::ui::{self, Pressable as _, px};

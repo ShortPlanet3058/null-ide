@@ -23,10 +23,10 @@ impl Workspace {
             }
             None => {}
         }
-        self.open_drawer(crate::ai_drawer::Mode::Task, window, cx);
+        self.open_drawer(crate::ai::drawer::Mode::Task, window, cx);
     }
 
-    fn open_drawer(&mut self, mode: crate::ai_drawer::Mode, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_drawer(&mut self, mode: crate::ai::drawer::Mode, window: &mut Window, cx: &mut Context<Self>) {
         if !cx.global::<Settings>().ai.ready() {
             return;
         }
@@ -66,7 +66,7 @@ impl Workspace {
     /// The bubble's list of changes to review, as things stand: each file's, worked out
     /// from what's decided so far (an open file's, from its review in the code).
     pub(super) fn refresh_bubble_review(&mut self, cx: &mut Context<Self>) {
-        let rows: Vec<crate::ai_drawer::ReviewRow> = match &self.ai_task {
+        let rows: Vec<crate::ai::drawer::ReviewRow> = match &self.ai_task {
             Some(AiTaskRun { state: TaskState::Review(changes), .. }) => changes
                 .iter()
                 .map(|change| {
@@ -76,18 +76,18 @@ impl Workspace {
                     let now = crate::git::lines(&change.after);
                     let hunks = crate::editor::hunks(&change.before, &change.after)
                         .into_iter()
-                        .map(|h| crate::ai_drawer::ShownHunk {
+                        .map(|h| crate::ai::drawer::ShownHunk {
                             line: h.new.start + 1,
                             old: h.old_lines,
                             new: now[h.new].iter().map(|l| l.trim_end_matches(['\n', '\r']).to_string()).collect(),
                         })
                         .collect();
-                    crate::ai_drawer::ReviewRow {
+                    crate::ai::drawer::ReviewRow {
                         path: change.path.clone(),
                         shown: self.roots.display(&change.path),
                         kind: match change.kind {
-                            crate::ai_task::ChangeKind::Added => "new file",
-                            crate::ai_task::ChangeKind::Deleted => "deleted",
+                            crate::ai::task::ChangeKind::Added => "new file",
+                            crate::ai::task::ChangeKind::Deleted => "deleted",
                             _ => "",
                         },
                         hunks,
@@ -161,9 +161,9 @@ impl Workspace {
             (None, false) => (change.before.clone(), change.before.clone()),
         };
         if after != change.after {
-            let written = if change.kind == crate::ai_task::ChangeKind::Added && after.is_empty() {
+            let written = if change.kind == crate::ai::task::ChangeKind::Added && after.is_empty() {
                 // A file it added, every line undone: to the Trash, as Undo Everything sends it.
-                crate::ai_task::undo(change)
+                crate::ai::task::undo(change)
             } else {
                 path.parent()
                     .map_or(Ok(()), std::fs::create_dir_all)
@@ -204,7 +204,7 @@ impl Workspace {
         let mut context = String::new();
         if let Some(editor) = self.active_editor().map(|e| e.read(cx))
             && let Some(path) = editor.path()
-            && !crate::ai_context::holds_secrets(path)
+            && !crate::ai::context::holds_secrets(path)
         {
             let name = self.roots.display(path);
             let selected = editor.selected_text();
@@ -230,7 +230,7 @@ impl Workspace {
         for word in question.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
             let word = word.trim_end_matches([',', '.', '?', '!', ':', ';', ')']);
             let found = self.roots.all().iter().map(|root| root.join(word)).find(|p| p.is_file());
-            if let Some(path) = found.filter(|p| !crate::ai_context::holds_secrets(p))
+            if let Some(path) = found.filter(|p| !crate::ai::context::holds_secrets(p))
                 && let Ok(text) = std::fs::read_to_string(&path)
                 && text.len() <= MOST
             {
@@ -242,12 +242,12 @@ impl Workspace {
 
     pub(super) fn drawer_event(
         &mut self,
-        _: &Entity<crate::ai_drawer::AiDrawer>,
-        event: &crate::ai_drawer::DrawerEvent,
+        _: &Entity<crate::ai::drawer::AiDrawer>,
+        event: &crate::ai::drawer::DrawerEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::ai_drawer::DrawerEvent;
+        use crate::ai::drawer::DrawerEvent;
         match event {
             DrawerEvent::Asked(question) => {
                 let context = self.drawer_context(question, cx);
@@ -338,7 +338,7 @@ impl Workspace {
         let task = cx.spawn_in(window, async move |this, cx| {
             let snapshot = {
                 let root = root.clone();
-                cx.background_executor().spawn(async move { crate::ai_task::Snapshot::take(&root) }).await
+                cx.background_executor().spawn(async move { crate::ai::task::Snapshot::take(&root) }).await
             };
             let snapshot = Arc::new(snapshot);
             this.update(cx, |this, cx| {
@@ -368,7 +368,7 @@ impl Workspace {
                         crate::ai::TaskEvent::Step(ref title) | crate::ai::TaskEvent::Ran(ref title) => {
                             step += 1;
                             let command = matches!(event, crate::ai::TaskEvent::Ran(_));
-                            let shown = crate::ai_drawer::Step {
+                            let shown = crate::ai::drawer::Step {
                                 id: step.to_string(),
                                 title: title.clone(),
                                 status: "completed".into(),
@@ -381,7 +381,7 @@ impl Workspace {
                             if let Some(run) = &mut this.ai_task {
                                 run.asking = Some(asking.answer.clone());
                             }
-                            let shown = crate::ai_drawer::Asking {
+                            let shown = crate::ai::drawer::Asking {
                                 title: asking.title.clone(),
                                 detail: asking.detail.clone(),
                                 options: asking.options.clone(),
@@ -419,7 +419,7 @@ impl Workspace {
     pub(super) fn task_finished(
         &mut self,
         result: Result<String, String>,
-        changes: Vec<crate::ai_task::FileChange>,
+        changes: Vec<crate::ai::task::FileChange>,
         cx: &mut Context<Self>,
     ) {
         // Saved by you meanwhile: marked, so undoing all leaves them to you.
@@ -517,8 +517,8 @@ impl Workspace {
         let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &mut self.ai_task else { return false };
         let Some(index) = changes.iter().position(|c| c.path == path) else { return false };
         let change = changes[index].clone();
-        if change.kind == crate::ai_task::ChangeKind::Deleted {
-            let message = match crate::ai_task::undo(&change) {
+        if change.kind == crate::ai::task::ChangeKind::Deleted {
+            let message = match crate::ai::task::undo(&change) {
                 Ok(()) => crate::i18n::t_with(
                     "Restored {0}.",
                     &[("0", (change.path.file_name().unwrap_or_default().to_string_lossy()).as_ref())],
@@ -564,7 +564,7 @@ impl Workspace {
         }
         let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
         let changes: Vec<_> =
-            changes.iter().filter(|c| c.kind != crate::ai_task::ChangeKind::Deleted).cloned().collect();
+            changes.iter().filter(|c| c.kind != crate::ai::task::ChangeKind::Deleted).cloned().collect();
         for change in &changes {
             let open: Vec<Entity<Editor>> = self
                 .tabs
@@ -602,7 +602,7 @@ impl Workspace {
     /// The next file the task changed, opened at its first change (none left: nothing).
     pub(super) fn review_next_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(AiTaskRun { state: TaskState::Review(changes), .. }) = &self.ai_task else { return };
-        let next = changes.iter().find(|c| c.kind != crate::ai_task::ChangeKind::Deleted).map(|c| c.path.clone());
+        let next = changes.iter().find(|c| c.kind != crate::ai::task::ChangeKind::Deleted).map(|c| c.path.clone());
         if let Some(path) = next {
             self.review_file(&path, window, cx);
         }
@@ -635,8 +635,8 @@ impl Workspace {
             // Trash, as Undo All sends it.
             if let Some(change) = changes.iter().find(|c| c.path == path) {
                 let (text, dirty) = (editor.read(cx).buffer.to_string(), editor.read(cx).buffer.is_dirty());
-                if change.kind == crate::ai_task::ChangeKind::Added && text.is_empty() {
-                    if let Err(error) = crate::ai_task::undo(change) {
+                if change.kind == crate::ai::task::ChangeKind::Added && text.is_empty() {
+                    if let Err(error) = crate::ai::task::undo(change) {
                         self.show_notice(
                             crate::i18n::t_with(
                                 "Couldn't move {0} to the Trash: {error}",
@@ -688,7 +688,7 @@ impl Workspace {
                 None => std::fs::read_to_string(&change.path).ok(),
             };
             let as_left = match change.kind {
-                crate::ai_task::ChangeKind::Deleted => !change.path.exists(),
+                crate::ai::task::ChangeKind::Deleted => !change.path.exists(),
                 _ => now.as_deref() == Some(change.after.as_str()),
             };
             if change.yours_too || !as_left {
@@ -697,7 +697,7 @@ impl Workspace {
             }
             match (open.map(|t| t.editor.clone()), change.kind) {
                 // An open file goes back in its editor too (one undo step), then to disk.
-                (Some(editor), crate::ai_task::ChangeKind::Changed) => {
+                (Some(editor), crate::ai::task::ChangeKind::Changed) => {
                     editor.update(cx, |editor, cx| {
                         editor.end_review(cx);
                         let all = 0..editor.buffer.len_chars();
@@ -706,7 +706,7 @@ impl Workspace {
                     });
                 }
                 _ => {
-                    if let Err(error) = crate::ai_task::undo(change) {
+                    if let Err(error) = crate::ai::task::undo(change) {
                         failed.push(format!("{}: {error}", change.path.display()));
                     }
                 }
@@ -893,7 +893,7 @@ impl Workspace {
                     // (A file that holds secrets isn't sent: `.env`, a key.)
                     let changes: Vec<(String, Option<String>, Option<String>)> = review_files
                         .iter()
-                        .filter(|path| !crate::ai_context::holds_secrets(path))
+                        .filter(|path| !crate::ai::context::holds_secrets(path))
                         .map(|path| {
                             let encoding = crate::encoding::read(path).map(|(_, e)| e).unwrap_or_default();
                             let name = path.strip_prefix(&diff_root).unwrap_or(path).display().to_string();
@@ -1063,9 +1063,9 @@ impl Workspace {
     }
 
     pub(super) fn show_ai_usage(&mut self, _: &ShowAiUsage, _: &mut Window, cx: &mut Context<Self>) {
-        use crate::ai_usage::short;
-        let month = crate::ai_usage::this_months();
-        let last = crate::ai_usage::last().map_or(String::new(), |u| {
+        use crate::ai::usage::short;
+        let month = crate::ai::usage::this_months();
+        let last = crate::ai::usage::last().map_or(String::new(), |u| {
             let cached = if u.cached > 0 { format!(" ({} from cache)", short(u.cached)) } else { String::new() };
             format!(" Last request: {} read{cached}, {} written.", short(u.input), short(u.output))
         });

@@ -4,7 +4,7 @@
 //! them only when the caret comes to its line.
 
 use super::{Editor, EditorEvent, Selection};
-use crate::lsp_store::Readiness;
+use crate::lsp::store::Readiness;
 use gpui::{Bounds, Context, Pixels, Task, Window};
 use std::time::Duration;
 
@@ -231,7 +231,7 @@ impl Editor {
             }
             LensAction::Implementations(offset) => {
                 self.selection = Selection::caret(offset);
-                self.go_to_target(crate::lsp_store::Target::Implementation, cx);
+                self.go_to_target(crate::lsp::store::Target::Implementation, cx);
             }
             LensAction::Run(command) => cx.emit(EditorEvent::RunCommand(command)),
             LensAction::Commit(id) => cx.emit(EditorEvent::ShowCommit(id)),
@@ -265,7 +265,7 @@ mod tests {
             cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
         });
         let path = std::path::PathBuf::from("/tmp/lens-and-problem.rs");
-        let lsp = cx.new(|_| crate::lsp_store::LspStore::new("/tmp".into()));
+        let lsp = cx.new(|_| crate::lsp::store::LspStore::new("/tmp".into()));
         let problem = lsp_types::Diagnostic {
             range: lsp_types::Range::new(lsp_types::Position::new(0, 3), lsp_types::Position::new(0, 7)),
             severity: Some(lsp_types::DiagnosticSeverity::ERROR),

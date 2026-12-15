@@ -101,7 +101,7 @@ impl Workspace {
         let out = path.with_extension("html");
         let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // A page that can't be read, or isn't text, isn't taken for one of Null's.
-        let mark = crate::markdown_html::MARK.as_bytes();
+        let mark = crate::markdown::html::MARK.as_bytes();
         let ours = std::fs::read(&out).is_ok_and(|bytes| bytes.windows(mark.len()).any(|w| w == mark));
         if out.exists() && !ours {
             return self.show_notice(
@@ -112,9 +112,9 @@ impl Workspace {
                 cx,
             );
         }
-        let title = crate::markdown_html::title(&source)
+        let title = crate::markdown::html::title(&source)
             .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-        let html = crate::markdown_html::page(&source, &title);
+        let html = crate::markdown::html::page(&source, &title);
         match crate::fs_ops::write_file(&out, html.as_bytes()) {
             Ok(()) => {
                 self.show_notice(crate::i18n::t_with("Exported {name}.", &[("name", &name.to_string())]), cx);
@@ -227,7 +227,7 @@ impl Workspace {
                     std::env::var("SHELL")
                         .ok()
                         .filter(|s| !s.is_empty())
-                        .or_else(crate::terminal_watch::account_shell)
+                        .or_else(crate::terminal::watch::account_shell)
                         .unwrap_or_default()
                 };
                 // (An environment without its activate script: nothing typed, rather than an error.)
@@ -270,13 +270,13 @@ impl Workspace {
             TerminalEvent::Finished(name, took) => {
                 let message = crate::i18n::t_with(
                     "{name} finished in the terminal ({0})",
-                    &[("name", &name.to_string()), ("0", &(crate::terminal_watch::took_words(*took)).to_string())],
+                    &[("name", &name.to_string()), ("0", &(crate::terminal::watch::took_words(*took)).to_string())],
                 );
                 // On screen: the terminal shown, or either of two side by side.
                 let in_pair = this.shown_pair().is_some_and(|(a, b)| &a == terminal || &b == terminal);
                 let shown = this.terminal_open.on && (in_pair || this.terminal().is_some_and(|t| t == terminal));
                 if !window.is_window_active() {
-                    crate::terminal_watch::bounce_dock();
+                    crate::terminal::watch::bounce_dock();
                     this.notice_on_return = Some(message);
                 } else if !shown {
                     this.show_notice(message, cx);

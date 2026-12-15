@@ -213,7 +213,7 @@ impl Editor {
         if !cx.global::<Settings>().ai.ready() {
             return;
         }
-        if self.path.as_deref().is_some_and(crate::ai_context::holds_secrets) {
+        if self.path.as_deref().is_some_and(crate::ai::context::holds_secrets) {
             let at = self.selection.head;
             return self.show_notice(at, "This file looks like it holds secrets: it isn't sent to AI.".into(), cx);
         }
@@ -256,8 +256,8 @@ impl Editor {
         let sends = {
             let context = self.request_context(&lines, cx);
             let code = self.buffer.slice(self.line_range_chars(&lines));
-            let tokens = crate::ai_usage::estimate(&context.text) + crate::ai_usage::estimate(&code) + 150;
-            format!("with {} · about {} tokens", context.summary, crate::ai_usage::short(tokens))
+            let tokens = crate::ai::usage::estimate(&context.text) + crate::ai::usage::estimate(&code) + 150;
+            format!("with {} · about {} tokens", context.summary, crate::ai::usage::short(tokens))
         };
         let input = cx.new(|cx| TextInput::new(placeholder, cx).multiline());
         if !previous.is_empty() {
@@ -383,10 +383,10 @@ impl Editor {
 
     /// What the AI reads with a request about `lines`, besides them: the project's
     /// conventions, the file (or the part of it around them), what they use from elsewhere.
-    fn request_context(&self, lines: &Range<usize>, cx: &App) -> crate::ai_context::Context {
+    fn request_context(&self, lines: &Range<usize>, cx: &App) -> crate::ai::context::Context {
         let project = cx.try_global::<crate::project_index::ProjectContext>();
         let root = project.map(|p| p.root.as_path()).filter(|r| !r.as_os_str().is_empty());
-        crate::ai_context::for_request(
+        crate::ai::context::for_request(
             self.path.as_deref(),
             self.language_name(),
             &self.buffer.to_string(),
@@ -700,7 +700,7 @@ impl Editor {
     /// A failed test explained: the test (the item at `line`) asked about with what its run
     /// said, in a note under it.
     pub fn explain_failure(&mut self, line: usize, output: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !cx.global::<Settings>().ai.ready() || self.path.as_deref().is_some_and(crate::ai_context::holds_secrets) {
+        if !cx.global::<Settings>().ai.ready() || self.path.as_deref().is_some_and(crate::ai::context::holds_secrets) {
             return;
         }
         self.set_caret_point((line.min(self.buffer.len_lines().saturating_sub(1)), 0), cx);
