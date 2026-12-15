@@ -1206,7 +1206,7 @@ pub struct Workspace {
     notice_on_return: Option<String>,
     /// The terminal, once opened. It keeps running while the panel is hidden.
     /// The shells open in the terminal panel, and the one shown.
-    terminals: Vec<(Entity<TerminalView>, Subscription)>,
+    terminals: Vec<(Entity<TerminalView>, Vec<Subscription>)>,
     active_terminal: usize,
     /// Two terminals side by side (left, right), shown while one of them is the current.
     terminal_pair: Option<(gpui::EntityId, gpui::EntityId)>,

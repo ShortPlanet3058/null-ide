@@ -436,7 +436,7 @@
   "File": "Fichier",
   "File history": "Historique du fichier",
   "Files": "Fichiers",
-  "Files with a name save by themselves; {0} still formats first when that's on": "Les fichiers qui ont un nom s'enregistrent seuls ; {0} formate quand même d'abord si c'est activé",
+  "Files with a name save by themselves (leaving one: another tab, the terminal, another app); {0} still formats first when that's on": "Les fichiers qui ont un nom s'enregistrent d'eux-mêmes (en quittant l'un d'eux : un autre onglet, le terminal, une autre app) ; {0} formate toujours d'abord quand c'est activé",
   "Filter": "Filtrer",
   "Filter: message, author, id": "Filtrer : message, auteur, id",
   "Find": "Rechercher",

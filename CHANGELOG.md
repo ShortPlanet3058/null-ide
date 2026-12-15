@@ -15,6 +15,10 @@
 - ⌘P reads places pasted from a terminal as each tool prints them: `./a.rs:12`,
   `a.c:12:5: error: …`, `--> src/main.rs:42:9`, `File "a.py", line 88`, `A.cs(14,7)`,
   `at f (src/App.tsx:31:12)`, and whole paths inside the project.
+- Saving automatically "when leaving the file" (Settings → Editor, off unless you turn it
+  on) counts going into the terminal as leaving: what you run there sees the file as
+  shown. New files named with ⌘N save that way too once typed in (an empty one isn't
+  written), and never by asking.
 - A quote that closes a string opened right after a letter (Python's f"…", r"…") is typed
   alone, no longer with a second one.
 

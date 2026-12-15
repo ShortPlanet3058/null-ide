@@ -545,7 +545,8 @@ impl Editor {
             }
         }
         // Named but never written, and a file there now (made since, elsewhere): asked
-        // about as one changed on disk is (Save Mine writes over it).
+        // about as one changed on disk is (Save Mine writes over it); saving by itself
+        // (auto save), not written and not asked: the next save asks.
         if self.unborn
             && let Some(path) = &self.path
             && crate::project_fs::exists(path)
@@ -553,7 +554,9 @@ impl Editor {
             self.unborn = false;
             self.disk_stamp = disk_stamp(path);
             self.disk_changed = true;
-            cx.emit(EditorEvent::SaveConflict);
+            if !self.saving_by_itself {
+                cx.emit(EditorEvent::SaveConflict);
+            }
             return false;
         }
         if !std::mem::take(&mut self.saving_as_is) {

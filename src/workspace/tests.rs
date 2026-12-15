@@ -2475,6 +2475,32 @@ fn files_save_by_themselves_when_asked(cx: &mut gpui::TestAppContext) {
     workspace.update_in(cx, |w, window, cx| w.open_file(dir.join("b.txt"), window, cx));
     cx.run_until_parked();
     assert_eq!(disk("a.txt"), "21a\n");
+    // Into the terminal counts as leaving: what's run there sees the file as shown.
+    let b = workspace.update(cx, |w, _| w.active_editor().unwrap().clone());
+    b.update(cx, |e, cx| e.type_text_for_test(0, "3", cx));
+    workspace.update(cx, |w, cx| w.went_to_the_terminal(cx));
+    cx.run_until_parked();
+    assert_eq!(disk("b.txt"), "3b\n");
+    // A new file named (⌘N) follows it too once typed in; an empty one isn't written.
+    let named = dir.join("new.txt");
+    workspace.update_in(cx, |w, window, cx| w.open_new_file(named.clone(), window, cx));
+    workspace.update_in(cx, |w, window, cx| w.open_file(dir.join("a.txt"), window, cx));
+    cx.run_until_parked();
+    assert!(!named.exists(), "nothing in it: not written");
+    workspace.update_in(cx, |w, window, cx| w.open_file(named.clone(), window, cx));
+    let new = workspace.update(cx, |w, _| w.active_editor().unwrap().clone());
+    new.update(cx, |e, cx| e.type_text_for_test(0, "hi", cx));
+    workspace.update_in(cx, |w, window, cx| w.open_file(dir.join("a.txt"), window, cx));
+    cx.run_until_parked();
+    assert_eq!(disk("new.txt"), "hi");
+    // Off: never saved by itself.
+    cx.update(|_, cx| crate::settings::update(cx, |s| s.auto_save = AutoSave::Off));
+    let a = workspace.update(cx, |w, _| w.active_editor().unwrap().clone());
+    a.update(cx, |e, cx| e.type_text_for_test(0, "4", cx));
+    workspace.update(cx, |w, cx| w.went_to_the_terminal(cx));
+    workspace.update_in(cx, |w, window, cx| w.open_file(dir.join("b.txt"), window, cx));
+    cx.run_until_parked();
+    assert_eq!(disk("a.txt"), "21a\n");
     std::fs::remove_dir_all(&dir).ok();
 }
 

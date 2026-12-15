@@ -25,6 +25,18 @@ impl Workspace {
         }
     }
 
+    /// The keys gone into a terminal: with files saving when left, the files shown are
+    /// saved (a build or a test run there then sees them as they're shown).
+    pub(super) fn went_to_the_terminal(&mut self, cx: &mut Context<Self>) {
+        if cx.global::<Settings>().auto_save != AutoSave::WhenLeaving {
+            return;
+        }
+        let shown: Vec<Entity<Editor>> = self.shown.iter().flatten().cloned().collect();
+        for editor in shown {
+            Self::save_if_named(&editor, cx);
+        }
+    }
+
     /// Saves every open file that has a name.
     pub(super) fn save_named_tabs(&mut self, cx: &mut Context<Self>) {
         for tab in &self.tabs {

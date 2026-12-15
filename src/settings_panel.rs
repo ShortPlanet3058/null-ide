@@ -1143,7 +1143,7 @@ impl SettingsPanel {
             Self::row(
                 "Save automatically",
                 Some(&crate::i18n::t_with(
-                    "Files with a name save by themselves; {0} still formats first when that's on",
+                    "Files with a name save by themselves (leaving one: another tab, the terminal, another app); {0} still formats first when that's on",
                     &[("0", &(ui::keys(&crate::editor::Save, "⌘S", cx)).to_string())],
                 )),
                 {

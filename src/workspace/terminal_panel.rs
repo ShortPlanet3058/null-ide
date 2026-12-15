@@ -313,7 +313,10 @@ impl Workspace {
                 }
             }
         });
-        self.terminals.push((terminal, subscription));
+        // Into the terminal from a file: the file's left (auto save when leaving: saved, so
+        // what's run there sees it as shown).
+        let entered = cx.on_focus_in(&terminal.focus_handle(cx), window, |this, _, cx| this.went_to_the_terminal(cx));
+        self.terminals.push((terminal, vec![subscription, entered]));
         self.active_terminal = self.terminals.len() - 1;
         true
     }
