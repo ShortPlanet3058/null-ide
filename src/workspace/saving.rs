@@ -188,15 +188,16 @@ impl Workspace {
         self.show_notice(notice, cx);
     }
 
-    /// Cmd+N: an empty file with no name yet; saving asks where to put it.
-    pub(super) fn new_untitled(&mut self, _: &NewUntitled, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| Editor::new(Default::default(), None, cx));
-        self.add_tab(editor, window, cx);
-    }
-
     /// Save from anywhere in the window: the open file is saved even when the
     /// keyboard is in the tree or the terminal.
-    pub(super) fn save_active(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_active(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘S while a new file is being named: named as typed, then saved there.
+        if self.file_naming.is_some() {
+            self.confirm_file_name(&ConfirmFileName, window, cx);
+            if self.file_naming.is_some() {
+                return;
+            }
+        }
         if let Some(editor) = self.active_editor().cloned() {
             editor.update(cx, |editor, cx| editor.save_from_keyboard(cx));
         }

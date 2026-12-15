@@ -36,6 +36,7 @@ mod debugging;
 mod file_actions;
 mod git_actions;
 mod navigation;
+mod new_file;
 mod palette;
 mod problems;
 mod projects;
@@ -244,6 +245,8 @@ actions!(
         RenameTerminal,
         ConfirmTerminalName,
         CancelTerminalName,
+        ConfirmFileName,
+        CancelFileName,
         CloseAllTabs,
         CloseOtherTabs,
         CloseSavedTabs,
@@ -343,6 +346,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", TestsOpen, Some("TestsList")),
         KeyBinding::new("space", TestsRun, Some("TestsList")),
         KeyBinding::new("escape", CancelTerminalName, Some("TerminalName")),
+        KeyBinding::new("enter", ConfirmFileName, Some("FileName")),
+        KeyBinding::new("escape", CancelFileName, Some("FileName")),
         KeyBinding::new("f8", NextProblem, ctx),
         KeyBinding::new("shift-f8", PreviousProblem, ctx),
         KeyBinding::new("ctrl-tab", SwitchTab, ctx),
@@ -919,6 +924,16 @@ fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(4)
 }
 
+/// A new file being named in its tab (⌘N): its editor, the field, the folder it goes in,
+/// and what's wrong with the name typed, if anything.
+struct FileNaming {
+    editor: Entity<Editor>,
+    input: Entity<crate::text_input::TextInput>,
+    dir: PathBuf,
+    problem: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
 /// A terminal being named: which one, the field, and the watch on the field losing focus.
 struct TerminalRename {
     terminal: gpui::EntityId,
@@ -1120,6 +1135,7 @@ pub struct Workspace {
     reported_by: String,
     /// The shown terminal's new name, being typed.
     terminal_rename: Option<TerminalRename>,
+    file_naming: Option<FileNaming>,
     /// Where an expression to watch is typed, under the variables while paused.
     debug_watch: Entity<crate::text_input::TextInput>,
     /// The Debug panel's console line (while paused).
@@ -1469,6 +1485,7 @@ impl Workspace {
             debug_console: cx
                 .new(|cx| crate::text_input::TextInput::new("An expression, or an lldb command", cx).tab_stop()),
             terminal_rename: None,
+            file_naming: None,
             reported: Vec::new(),
             renames: Default::default(),
             renaming: false,

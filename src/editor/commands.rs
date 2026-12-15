@@ -312,6 +312,23 @@ impl Editor {
             self.touch(cx);
             return true;
         }
+        // A quote that closes a string already open on the line (one opened right after a
+        // letter wasn't paired: Python's f"…", r"…") is typed alone. Not counted: escaped
+        // ones, apostrophes inside words (it's), and Rust's ' (lifetimes: &'a).
+        if quote && !(c == '\'' && self.language_name() == "Rust") {
+            let (line, column) = self.buffer.point(caret);
+            let before: Vec<char> = self.buffer.line_text(line).chars().take(column).collect();
+            let counted = |i: usize| {
+                let previous = i.checked_sub(1).map(|p| before[p]);
+                let in_word = c == '\''
+                    && previous.is_some_and(char::is_alphabetic)
+                    && before.get(i + 1).is_some_and(|n| n.is_alphabetic());
+                before[i] == c && previous != Some('\\') && !in_word
+            };
+            if (0..before.len()).filter(|&i| counted(i)).count() % 2 == 1 {
+                return false;
+            }
+        }
         // Only pair up where it's clearly wanted: before whitespace, a closer or the end
         // of the line; and for quotes, not right after a letter (don't, it's).
         let next_ok = next.is_none_or(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | ',' | ';' | ':'));
@@ -1156,6 +1173,22 @@ mod editor_tests {
         let e = editor(cx, "don", "x.rs");
         select(cx, &e, 3, 3);
         e.update(cx, |e, cx| assert!(!e.type_pair_char('\'', cx)));
+        // A quote closing a string opened right after a letter (Python's f"…"): alone.
+        let e = editor(cx, "x = f\"hi {name}", "x.py");
+        select(cx, &e, 15, 15);
+        e.update(cx, |e, cx| assert!(!e.type_pair_char('"', cx)));
+        // An escaped one inside doesn't count: `"a\"b` is still open.
+        let e = editor(cx, "\"a\\\"b", "x.rs");
+        select(cx, &e, 5, 5);
+        e.update(cx, |e, cx| assert!(!e.type_pair_char('"', cx)));
+        // An apostrophe in a word doesn't open a string: a quote after it still pairs.
+        let e = editor(cx, "# it's ", "x.py");
+        select(cx, &e, 7, 7);
+        e.update(cx, |e, cx| assert!(e.type_pair_char('\'', cx)));
+        // Outside any string, a quote still comes with its partner.
+        let e = editor(cx, "x = \"a\" + ", "x.rs");
+        select(cx, &e, 10, 10);
+        e.update(cx, |e, cx| assert!(e.type_pair_char('"', cx)));
         // A selection gets wrapped.
         let e = editor(cx, "value", "x.rs");
         select(cx, &e, 0, 5);

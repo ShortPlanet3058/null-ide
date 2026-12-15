@@ -1,0 +1,195 @@
+//! A new file named first (⌘N): its name typed in its tab, the file's language following
+//! as it's typed (colours, snippets, its language server). Return names it, in the folder of
+//! the file being worked on; nothing is written until it's saved, and saving needs no
+//! dialog. Esc takes the new file back. A file named but not saved yet is named again by a
+//! double-click on its tab.
+
+use super::*;
+use crate::text_input::{TextInput, TextInputEvent};
+
+impl Workspace {
+    /// ⌘N: a new tab, its name asked for right away.
+    pub(super) fn new_untitled(&mut self, _: &NewUntitled, window: &mut Window, cx: &mut Context<Self>) {
+        // (One already being named: settled first, as clicking away would.)
+        self.file_name_left(window, cx);
+        let dir = self
+            .active_editor()
+            .and_then(|e| e.read(cx).path()?.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| self.active_root(cx));
+        let editor = cx.new(|cx| Editor::new(Default::default(), None, cx));
+        self.add_tab(editor.clone(), window, cx);
+        self.name_file(editor, dir, "", window, cx);
+    }
+
+    /// Asks for `editor`'s file's name in its tab, in `dir`, starting from `name`.
+    pub(super) fn name_file(
+        &mut self,
+        editor: Entity<Editor>,
+        dir: PathBuf,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("Name, with its extension", cx);
+            input.set_text(name, cx);
+            // Named before: its name without the extension selected, to type over.
+            let stem = name.rfind('.').filter(|&dot| dot > 0).unwrap_or(name.len());
+            input.select_range(0..stem, cx);
+            input
+        });
+        window.focus(&input.focus_handle(cx));
+        // The bars back in sight (faded while typing in a file): the name is typed in one.
+        self.chrome.set(true, FADE_IN, FADE_OUT);
+        let typed = cx.subscribe(&input, |this, _, _: &TextInputEvent, cx| this.file_name_typed(cx));
+        // Clicking away keeps a name that can be used, and takes back a new file without one.
+        let left = cx.on_blur(&input.focus_handle(cx), window, |this, window, cx| this.file_name_left(window, cx));
+        self.file_naming = Some(FileNaming { editor, input, dir, problem: None, _subscriptions: vec![typed, left] });
+        self.file_name_typed(cx);
+    }
+
+    /// The editor whose file is being named, if any.
+    pub(super) fn naming_editor(&self) -> Option<&Entity<Editor>> {
+        self.file_naming.as_ref().map(|n| &n.editor)
+    }
+
+    /// As the name is typed: the file in the language it says, and a name that can't be
+    /// used said so at once.
+    fn file_name_typed(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = &mut self.file_naming else { return };
+        let name = naming.input.read(cx).text().trim().to_string();
+        let kind = crate::editor::language_by_path(Path::new(&name));
+        naming.editor.update(cx, |editor, cx| editor.choose_language(kind, cx));
+        let own = naming.editor.read(cx).path().map(Path::to_path_buf);
+        naming.problem = if name.is_empty() { None } else { file_name_problem(&naming.dir, &name, own.as_deref()) };
+        cx.notify();
+    }
+
+    /// Return: the file named (written when it's saved), the keys back in it.
+    pub(super) fn confirm_file_name(&mut self, _: &ConfirmFileName, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = &mut self.file_naming else { return };
+        let name = naming.input.read(cx).text().trim().to_string();
+        let own = naming.editor.read(cx).path().map(Path::to_path_buf);
+        let problem = match name.is_empty() {
+            true => Some(crate::i18n::t("Type a name").to_string()),
+            false => file_name_problem(&naming.dir, &name, own.as_deref()),
+        };
+        if problem.is_some() {
+            naming.problem = problem;
+            return cx.notify();
+        }
+        let Some(naming) = self.file_naming.take() else { return };
+        let path = naming.dir.join(&name);
+        let lsp = self.lsp.clone();
+        naming.editor.update(cx, |editor, cx| {
+            editor.set_path(path, Some(lsp), cx);
+            // What its name says now, not what it said while typed.
+            editor.choose_language(None, cx);
+            editor.unborn = true;
+        });
+        if let Some(ix) = self.tabs.iter().position(|t| t.editor == naming.editor) {
+            self.activate(ix, window, cx);
+        }
+        window.focus(&naming.editor.focus_handle(cx));
+        self.refresh_title(window, cx);
+        self.schedule_session_save(cx);
+        cx.notify();
+    }
+
+    /// Esc: a new file taken back (its tab closed), or one being named again left as it was.
+    pub(super) fn cancel_file_name(&mut self, _: &CancelFileName, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.file_naming.take() else { return };
+        let named_before = naming.editor.read(cx).path().is_some();
+        naming.editor.update(cx, |editor, cx| editor.choose_language(None, cx));
+        match self.tabs.iter().position(|t| t.editor == naming.editor) {
+            Some(ix) if !named_before => self.remove_tab(ix, window, cx),
+            Some(ix) => {
+                self.activate(ix, window, cx);
+                window.focus(&naming.editor.focus_handle(cx));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// The field left (clicked away, another ⌘N): a name that can be used is kept;
+    /// otherwise as Esc.
+    fn file_name_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = &self.file_naming else { return };
+        let name = naming.input.read(cx).text().trim().to_string();
+        let own = naming.editor.read(cx).path().map(Path::to_path_buf);
+        if !name.is_empty() && file_name_problem(&naming.dir, &name, own.as_deref()).is_none() {
+            self.confirm_file_name(&ConfirmFileName, window, cx);
+        } else {
+            self.cancel_file_name(&CancelFileName, window, cx);
+        }
+    }
+
+    /// A double-click on the tab of a file named but never saved: its name again.
+    pub(super) fn rename_unborn(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let read = editor.read(cx);
+        if !read.unborn {
+            return;
+        }
+        let Some(path) = read.path().map(Path::to_path_buf) else { return };
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.active_root(cx));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.name_file(editor.clone(), dir, &name, window, cx);
+    }
+
+    /// The field in a tab, in place of its name: the language's logo as typed, and the
+    /// folder it goes in (or what's wrong with the name).
+    pub(super) fn render_file_naming(&self, theme: &Theme, cx: &App) -> Option<AnyElement> {
+        let naming = self.file_naming.as_ref()?;
+        let name = naming.input.read(cx).text().trim().to_string();
+        let logo = crate::file_icons::for_path(Path::new(&name))
+            .map(|logo| svg().path(logo).size(px(11.)).flex_none().text_color(theme.muted));
+        let root = self.roots.root_for(&naming.dir);
+        let folder = match naming.dir.strip_prefix(root) {
+            Ok(inside) if inside.as_os_str().is_empty() => {
+                root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            }
+            Ok(inside) => inside.display().to_string(),
+            Err(_) => naming.dir.display().to_string(),
+        };
+        let (said, color) = match &naming.problem {
+            Some(problem) => (crate::i18n::t(problem.clone()).to_string(), theme.error),
+            None => (crate::i18n::t_with("in {folder}", &[("folder", &folder)]), theme.faint),
+        };
+        Some(
+            div()
+                .key_context("FileName")
+                .debug_selector(|| "file naming".into())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .children(logo)
+                .child(
+                    div()
+                        .w(px(170.))
+                        .px(px(4.))
+                        .rounded(px(ui::R_KEY))
+                        .border_1()
+                        .border_color(if naming.problem.is_some() { theme.error } else { theme.caret })
+                        .text_color(theme.foreground)
+                        .child(naming.input.clone()),
+                )
+                .child(
+                    div().flex_none().max_w(px(220.)).truncate().text_size(px(ui::T_SM)).text_color(color).child(said),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// What's wrong with `name` for a new file in `dir`, if anything: a name that isn't one,
+/// or a file already there (`own`: where the file being named again already is, not in
+/// the way of itself).
+fn file_name_problem(dir: &Path, name: &str, own: Option<&Path>) -> Option<String> {
+    if let Err(problem) = crate::fs_ops::check_name(name, true) {
+        return Some(problem);
+    }
+    let path = dir.join(name);
+    (Some(path.as_path()) != own && crate::project_fs::exists(&path))
+        .then(|| crate::i18n::t_with("{name} is already there", &[("name", name)]))
+}

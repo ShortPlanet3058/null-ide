@@ -4,7 +4,7 @@
 use std::path::{Component, Path, PathBuf};
 
 /// Checks a name typed in the tree. `nested` allows `a/b/c.rs` to create folders on the way.
-fn check_name(name: &str, nested: bool) -> Result<(), String> {
+pub fn check_name(name: &str, nested: bool) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Type a name".into());

@@ -1146,6 +1146,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::rename_terminal))
             .on_action(cx.listener(Self::confirm_terminal_name))
             .on_action(cx.listener(Self::cancel_terminal_name))
+            .on_action(cx.listener(Self::confirm_file_name))
+            .on_action(cx.listener(Self::cancel_file_name))
             .on_action(cx.listener(Self::next_problem))
             .on_action(
                 cx.listener(|_, _: &ToggleSymbolMarks, _, cx| {

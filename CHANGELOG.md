@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- ⌘N asks for the new file's name right away, in its tab, next to the file you're in:
+  the language follows as you type it (colours, snippets, language server), Return names
+  it (written when you save, with no dialog; folders in the name are made then), Esc takes
+  it back. A name already there is said at once. Double-click the tab of one not saved yet
+  to name it again.
+- A quote that closes a string opened right after a letter (Python's f"…", r"…") is typed
+  alone, no longer with a second one.
+
 ## 0.3.1
 
 - Null in French, further: questions in dialogs and their buttons, error messages (the

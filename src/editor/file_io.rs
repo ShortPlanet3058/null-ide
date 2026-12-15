@@ -544,13 +544,25 @@ impl Editor {
                 return false;
             }
         }
+        // Named but never written, and a file there now (made since, elsewhere): asked
+        // about as one changed on disk is (Save Mine writes over it).
+        if self.unborn
+            && let Some(path) = &self.path
+            && crate::project_fs::exists(path)
+        {
+            self.unborn = false;
+            self.disk_stamp = disk_stamp(path);
+            self.disk_changed = true;
+            cx.emit(EditorEvent::SaveConflict);
+            return false;
+        }
         if !std::mem::take(&mut self.saving_as_is) {
             let by_itself = self.saving_by_itself;
             self.tidy_for_save(by_itself, cx);
         }
         let Some(path) = &self.path else { return false };
-        // Deleted on disk with its folder: saving puts both back.
-        if self.missing
+        // Deleted on disk with its folder, or new in folders not made yet: saving makes them.
+        if (self.missing || self.unborn)
             && let Some(parent) = path.parent()
         {
             crate::project_fs::create_dir_all(parent).ok();
@@ -588,6 +600,7 @@ impl Editor {
                 self.disk_stamp = disk_stamp(path);
                 self.read_only = is_read_only(path);
                 self.missing = false;
+                self.unborn = false;
                 self.disk_changed = false;
                 self.buffer.mark_saved();
                 self.lsp_saved(cx);

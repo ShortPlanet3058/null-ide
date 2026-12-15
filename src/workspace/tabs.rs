@@ -816,6 +816,10 @@ impl Workspace {
         }
         // (Mid-⌃Tab: the walk ends here, where it was.)
         self.switching = None;
+        // A new file being named, closed: no name asked for any more.
+        if self.naming_editor() == Some(&self.tabs[ix].editor) {
+            self.file_naming = None;
+        }
         // The file `null --wait` was for, closed (its last copy): done, the one waiting goes
         // on, once the rest is asked about as quitting does.
         let path = self.tabs[ix].editor.read(cx).path().map(Path::to_path_buf);
