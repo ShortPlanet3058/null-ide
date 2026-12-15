@@ -492,6 +492,8 @@ enum TabMenuItem {
     CopyLink,
     /// A copy of it in a new tab, its name asked for.
     Duplicate,
+    /// Its name asked for in its tab: renamed there.
+    Rename,
 }
 
 impl TabMenuItem {
@@ -514,6 +516,7 @@ impl TabMenuItem {
             TabMenuItem::History => "Show History",
             TabMenuItem::CopyLink => "Copy Link to Line",
             TabMenuItem::Duplicate => "Duplicate…",
+            TabMenuItem::Rename => "Rename…",
         }
     }
 
@@ -522,7 +525,7 @@ impl TabMenuItem {
         matches!(
             self,
             TabMenuItem::Close
-                | TabMenuItem::CopyPath
+                | TabMenuItem::Rename
                 | TabMenuItem::OtherSide
                 | TabMenuItem::MoveRight
                 | TabMenuItem::MoveBack

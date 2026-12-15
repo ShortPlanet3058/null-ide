@@ -1,8 +1,8 @@
 //! A new file named first (⌘N): its name typed in its tab, the file's language following
 //! as it's typed (colours, snippets, its language server). Return names it, in the folder of
 //! the file being worked on; nothing is written until it's saved, and saving needs no
-//! dialog. Esc takes the new file back. A file named but not saved yet is named again by a
-//! double-click on its tab.
+//! dialog. Esc takes the new file back. Any file's name is asked for again the same way (a
+//! double-click on its tab, or its menu's Rename…): one on disk is renamed there.
 
 use super::*;
 use crate::text_input::{TextInput, TextInputEvent};
@@ -122,6 +122,22 @@ impl Workspace {
         }
         let Some(naming) = self.file_naming.take() else { return };
         let path = naming.dir.join(&name);
+        // A file on disk: renamed there (and in all that names it), its tab following.
+        let on_disk = own.as_ref().filter(|_| !naming.editor.read(cx).unborn).cloned();
+        if let Some(from) = on_disk {
+            naming.editor.update(cx, |editor, cx| editor.choose_language(None, cx));
+            if from != path {
+                if let Some(parent) = path.parent().filter(|p| !crate::project_fs::exists(p))
+                    && let Err(e) = crate::project_fs::create_dir_all(parent)
+                {
+                    let e = crate::i18n::t_with("Couldn't create the folder: {e}", &[("e", &e.to_string())]);
+                    return self.show_notice(e, cx);
+                }
+                self.rename_file(from, path, cx);
+            }
+            window.focus(&naming.editor.focus_handle(cx));
+            return cx.notify();
+        }
         let lsp = self.lsp.clone();
         naming.editor.update(cx, |editor, cx| {
             editor.set_path(path, Some(lsp), cx);
@@ -167,13 +183,11 @@ impl Workspace {
         }
     }
 
-    /// A double-click on the tab of a file named but never saved: its name again.
-    pub(super) fn rename_unborn(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
-        let read = editor.read(cx);
-        if !read.unborn {
-            return;
-        }
-        let Some(path) = read.path().map(Path::to_path_buf) else { return };
+    /// A file's name asked for again in its tab (a double-click on its name, its menu's
+    /// Rename…): a file not saved yet is just named again; one on disk is renamed (moved,
+    /// with "folder/name"), what names it following, as a rename in the files does.
+    pub(super) fn rename_in_tab(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { return };
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.active_root(cx));
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.name_file(editor.clone(), dir, &name, window, cx);
