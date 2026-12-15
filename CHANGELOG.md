@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
 - ⌘N asks for the new file's name right away, in its tab, next to the file you're in:
   the language follows as you type it (colours, snippets, language server), Return names
