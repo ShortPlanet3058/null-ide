@@ -27,6 +27,12 @@ pub const MEMORY: usize = 256 << 20;
 /// The largest text a command may give back.
 const LARGEST_ANSWER: usize = 64 << 20;
 
+/// The version of what a command is sent and answers (`"api"` in each request). Version 1
+/// keeps working as it is: anything new comes as a new field, which code that doesn't know
+/// it leaves alone. A change that couldn't be made that way would be version 2, sent only to
+/// code that says it reads it.
+pub const API: u32 = 1;
+
 /// What a command is asked: the text it works on, and about the file.
 #[derive(Serialize)]
 pub struct Request<'a> {
@@ -100,6 +106,17 @@ impl Code {
     }
 }
 
+/// What a command is sent, as JSON: the request, with the version of the whole (`"api"`).
+fn sent(request: &Request) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct Sent<'a> {
+        api: u32,
+        #[serde(flatten)]
+        request: &'a Request<'a>,
+    }
+    serde_json::to_vec(&Sent { api: API, request }).map_err(|e| e.to_string())
+}
+
 fn compile(bytes: &[u8]) -> Result<Module, String> {
     let module = Module::new(engine(), bytes).map_err(|e| format!("its code isn't WebAssembly Null can run: {e}"))?;
     if let Some(import) = module.imports().next() {
@@ -149,7 +166,7 @@ fn run(module: &Module, request: &Request, fuel: u64) -> Result<Answer, String> 
         .get_typed_func::<(i32, i32), i64>(&store, "null_run")
         .map_err(|_| "its null_run isn't (i32, i32) -> i64".to_string())?;
 
-    let request = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    let request = sent(request)?;
     let len = i32::try_from(request.len()).map_err(|_| "the text is too large for it".to_string())?;
     let at = alloc.call(&mut store, len).map_err(stopped)?;
     memory
@@ -168,6 +185,18 @@ fn run(module: &Module, request: &Request, fuel: u64) -> Result<Answer, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each request says the version of what's sent (`"api": 1`), beside what it was.
+    #[test]
+    fn a_request_says_its_version() {
+        let request = Request { command: "c", text: "t", selection: true, file: Some("a.md"), language: "Markdown" };
+        let sent: serde_json::Value = serde_json::from_slice(&sent(&request).unwrap()).unwrap();
+        assert_eq!(sent["api"], 1);
+        assert_eq!(
+            (sent["command"].as_str(), sent["text"].as_str(), sent["selection"].as_bool()),
+            (Some("c"), Some("t"), Some(true))
+        );
+    }
 
     fn request(text: &str) -> Request<'_> {
         Request { command: "go", text, selection: true, file: Some("a.md"), language: "Markdown" }

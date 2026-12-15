@@ -1542,8 +1542,8 @@ impl SettingsPanel {
                 if let Some(id) = id {
                     // A language pack spoken first, so that it says it's there in its language.
                     this.speak_its_language(&id, cx);
-                    let installed = crate::extensions::installed().iter().find(|e| e.id == id);
-                    let name = installed.map_or(id.clone(), |e| e.name.clone());
+                    let installed = crate::extensions::installed();
+                    let name = installed.iter().find(|e| e.id == id).map_or(id.clone(), |e| e.name.clone());
                     if let Some(Ok(said)) = &mut this.extension_said {
                         *said = crate::i18n::t_with("Installed {name}.", &[("name", &name)]);
                     }
@@ -1583,8 +1583,7 @@ impl SettingsPanel {
         let code = crate::extensions::enabled()
             .into_iter()
             .find(|e| e.id == id)
-            .and_then(|e| e.translations.first())
-            .map(|(code, _, _)| code.clone());
+            .and_then(|e| e.translations.first().map(|(code, _, _)| code.clone()));
         if let Some(code) = code {
             settings::update(cx, move |s| s.interface_language = Some(code.clone()));
         }

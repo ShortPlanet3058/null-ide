@@ -29,7 +29,6 @@ mod editor;
 mod element;
 mod emmet;
 mod encoding;
-mod extension_code;
 mod extensions;
 mod features;
 mod file_icons;

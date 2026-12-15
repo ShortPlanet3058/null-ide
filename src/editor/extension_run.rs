@@ -26,7 +26,9 @@ impl Editor {
         let Some((extension, command)) = crate::extensions::command(&action.extension, &action.command) else {
             return self.show_notice(at, "That extension's command isn't there any more.".into(), cx);
         };
-        let Some(code) = extension.code.as_ref() else { return };
+        if extension.code.is_none() {
+            return;
+        }
         self.single_cursor();
         let selection = command.takes == Takes::Selection && !self.selection.is_empty();
         let range = if selection { self.selection.range() } else { 0..self.buffer.len_chars() };
@@ -40,14 +42,17 @@ impl Editor {
             let answer = cx
                 .background_executor()
                 .spawn(async move {
-                    let request = crate::extension_code::Request {
+                    let request = crate::extensions::code::Request {
                         command: &command.id,
                         text: &given,
                         selection,
                         file: file.as_deref(),
                         language,
                     };
-                    code.run(&request)
+                    match &extension.code {
+                        Some(code) => code.run(&request),
+                        None => Err("it has no code".into()),
+                    }
                 })
                 .await;
             this.update(cx, |this, cx| {
