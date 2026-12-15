@@ -950,9 +950,9 @@ impl SettingsPanel {
                     Self::choices(
                         "indent",
                         vec![
-                            (Indent::Spaces(2), "2 spaces".into()),
-                            (Indent::Spaces(4), "4 spaces".into()),
-                            (Indent::Tabs, "Tabs".into()),
+                            (Indent::Spaces(2), Indent::Spaces(2).label()),
+                            (Indent::Spaces(4), Indent::Spaces(4).label()),
+                            (Indent::Tabs, Indent::Tabs.label()),
                         ],
                         s.default_indent(),
                         &theme,
@@ -1364,9 +1364,12 @@ impl SettingsPanel {
         }
         for (i, extension) in installed.iter().enumerate() {
             let on = !disabled.contains(&extension.id);
-            let mut detail = format!("{} · brings {}", extension.version, extension.brings());
+            let mut detail = crate::i18n::t_with(
+                "{version} · brings {what}",
+                &[("version", &extension.version), ("what", &extension.brings())],
+            );
             if let Some(author) = &extension.author {
-                detail = format!("by {author} · {detail}");
+                detail = format!("{} · {detail}", crate::i18n::t_with("by {author}", &[("author", author)]));
             }
             if !extension.description.is_empty() {
                 detail = format!("{} · {detail}", extension.description);
@@ -1455,13 +1458,27 @@ impl SettingsPanel {
                     let have = installed.iter().find(|e| e.id == entry.id).map(|e| e.version.clone());
                     let mut detail = entry.description.clone();
                     if let Some(author) = &entry.author {
-                        detail = format!("{detail} · by {author}");
+                        detail = format!("{detail} · {}", crate::i18n::t_with("by {author}", &[("author", author)]));
                     }
                     if !entry.brings.is_empty() {
-                        detail = format!("{detail} · {}", entry.brings.join(", "));
+                        // (The catalog's words for what an extension brings, in the interface's
+                        // language.)
+                        let word = |b: &str| match b {
+                            "interface language" => crate::i18n::t("interface language").to_string(),
+                            "languages" => crate::i18n::t("languages").to_string(),
+                            "themes" => crate::i18n::t("themes").to_string(),
+                            "snippets" => crate::i18n::t("snippets").to_string(),
+                            "servers" => crate::i18n::t("servers").to_string(),
+                            "commands" => crate::i18n::t("commands").to_string(),
+                            "shortcuts" => crate::i18n::t("shortcuts").to_string(),
+                            other => other.to_string(),
+                        };
+                        let brings: Vec<String> = entry.brings.iter().map(|b| word(b)).collect();
+                        detail = format!("{detail} · {}", brings.join(", "));
                     }
+                    // (Installed already, at its version or a newer one: nothing to offer.)
                     let control: AnyElement = match have {
-                        Some(version) if version == entry.version => div()
+                        Some(version) if !crate::updates::newer(&version, &entry.version) => div()
                             .text_size(px(ui::T_MD))
                             .text_color(theme.muted)
                             .child(crate::i18n::t("Installed"))
@@ -1521,9 +1538,15 @@ impl SettingsPanel {
                 .await;
             this.update(cx, |this, cx| {
                 let id = done.as_ref().ok().cloned();
-                this.extension_done(done.map(|id| crate::i18n::t_with("Installed {id}.", &[("id", &id)])), cx);
+                this.extension_done(done, cx);
                 if let Some(id) = id {
+                    // A language pack spoken first, so that it says it's there in its language.
                     this.speak_its_language(&id, cx);
+                    let installed = crate::extensions::installed().iter().find(|e| e.id == id);
+                    let name = installed.map_or(id.clone(), |e| e.name.clone());
+                    if let Some(Ok(said)) = &mut this.extension_said {
+                        *said = crate::i18n::t_with("Installed {name}.", &[("name", &name)]);
+                    }
                 }
             })
             .ok();

@@ -26,6 +26,15 @@ pub fn t(text: impl Into<SharedString>) -> SharedString {
     }
 }
 
+/// `shown` (English) looked up by `key` instead: for a word that's said differently in
+/// another sense ("Tabs" for indenting, not the tabs at the top).
+pub fn t_as(shown: &str, key: &str) -> SharedString {
+    match table().and_then(|table| table.get(key).cloned()) {
+        Some(said) => said,
+        None => shown.to_string().into(),
+    }
+}
+
 /// `template` translated, then each `{name}` in it replaced by its part. A part that's a
 /// sentence the language has (an error said deeper down: "Not on a branch.") is put in
 /// translated too; a name (one word: a file, a branch) never is.
@@ -132,6 +141,7 @@ mod tests {
         use_table_for_test(Some(vec![("Got {n} zorbs.", "{n} zorbs reçus."), ("Zorb", "Zorbe")]));
         assert_eq!(t("Zorb").as_ref(), "Zorbe");
         assert_eq!(t("Not there").as_ref(), "Not there");
+        assert_eq!(t_as("Zorb", "Zorb (a sense of it)").as_ref(), "Zorb");
         assert_eq!(t_with("Got {n} zorbs.", &[("n", "3")]), "3 zorbs reçus.");
         // A part with braces in it stays as it is; braces naming nothing too.
         assert_eq!(t_with("Saved {0} as {1}", &[("0", "{1}.txt"), ("1", "UTF-8")]), "Saved {1}.txt as UTF-8");

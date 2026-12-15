@@ -86,25 +86,25 @@ impl Command {
 impl Extension {
     /// What it brings, in a few words ("2 themes, a language server").
     pub fn brings(&self) -> String {
+        // (In the interface's language: each part a whole phrase, "a theme", "{n} themes".)
         let count = |n: usize, one: &str, many: &str| match n {
             0 => None,
-            1 if one.starts_with(['a', 'e', 'i', 'o', 'u']) => Some(format!("an {one}")),
-            1 => Some(format!("a {one}")),
-            n => Some(format!("{n} {many}")),
+            1 => Some(crate::i18n::t(one.to_string()).to_string()),
+            n => Some(crate::i18n::t_with(many, &[("n", &n.to_string())])),
         };
         let parts: Vec<String> = [
-            count(self.themes.len(), "theme", "themes"),
-            count(self.languages.len(), "language", "languages"),
-            count(self.servers.len(), "language server", "language servers"),
-            count(self.snippets.len(), "snippet file", "snippet files"),
-            count(self.translations.len(), "interface language", "interface languages"),
-            count(self.commands.len(), "command", "commands"),
-            (!self.keys.is_empty()).then(|| "shortcuts".to_string()),
+            count(self.themes.len(), "a theme", "{n} themes"),
+            count(self.languages.len(), "a language", "{n} languages"),
+            count(self.servers.len(), "a language server", "{n} language servers"),
+            count(self.snippets.len(), "a snippet file", "{n} snippet files"),
+            count(self.translations.len(), "an interface language", "{n} interface languages"),
+            count(self.commands.len(), "a command", "{n} commands"),
+            (!self.keys.is_empty()).then(|| crate::i18n::t("shortcuts").to_string()),
         ]
         .into_iter()
         .flatten()
         .collect();
-        if parts.is_empty() { "nothing Null can use".into() } else { parts.join(", ") }
+        if parts.is_empty() { crate::i18n::t("nothing Null can use").to_string() } else { parts.join(", ") }
     }
 }
 
