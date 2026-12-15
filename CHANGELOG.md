@@ -23,6 +23,12 @@
   on) counts going into the terminal as leaving: what you run there sees the file as
   shown. New files named with ⌘N save that way too once typed in (an empty one isn't
   written), and never by asking.
+- For extension makers: `"needs": "0.4"` in extension.json says the oldest Null an
+  extension works with (an older one doesn't install it, and says so), and each request to
+  an extension's code carries `"api": 1`, the version of what it's sent (docs/extensions.md).
+- Inside: the code is laid out by topic (the window, the editor, Settings, the palette and
+  extensions in folders of their own; the AI, Markdown, terminal, Git, language server and
+  debugger files grouped), and extensions read again no longer take more memory.
 - A quote that closes a string opened right after a letter (Python's f"…", r"…") is typed
   alone, no longer with a second one.
 
