@@ -226,7 +226,7 @@ impl Editor {
             return self.show_notice(at, "Footnotes are for Markdown files.".into(), cx);
         }
         let text = self.buffer.to_string();
-        let n = crate::markdown_view::next_footnote(&text);
+        let n = crate::markdown::view::next_footnote(&text);
         let ending = self.style.line_ending.text();
         let content = text.trim_end();
         let content_end = content.chars().count();
@@ -271,7 +271,7 @@ impl Editor {
         if !self.is_markdown() {
             return self.show_notice(at, "A table of contents is for Markdown files.".into(), cx);
         }
-        let toc = crate::markdown_view::table_of_contents(&self.buffer.to_string());
+        let toc = crate::markdown::view::table_of_contents(&self.buffer.to_string());
         if toc.is_empty() {
             return self.show_notice(at, "No headings to list yet.".into(), cx);
         }
@@ -281,8 +281,8 @@ impl Editor {
         // tool's `<!-- toc -->` without Null's end isn't one), neither inside a code fence.
         let lines = self.buffer.len_lines();
         let mark = |i: usize, m: &str| self.buffer.line_text(i).trim() == m && !self.in_fence(i);
-        let end = (0..lines).find(|&i| mark(i, crate::markdown_view::TOC_END));
-        let start = end.and_then(|e| (0..e).rev().find(|&i| mark(i, crate::markdown_view::TOC_START)));
+        let end = (0..lines).find(|&i| mark(i, crate::markdown::view::TOC_END));
+        let start = end.and_then(|e| (0..e).rev().find(|&i| mark(i, crate::markdown::view::TOC_START)));
         if let (Some(start), Some(end)) = (start, end) {
             let range = self.buffer.line_to_char(start)..self.buffer.line_to_char(end) + self.buffer.line_len(end);
             self.edit(range, &text, EditKind::Other, cx);
@@ -296,7 +296,7 @@ impl Editor {
 
     /// Every table of a Markdown file with its columns lined up, as one undo step.
     fn align_markdown_tables(&mut self, cx: &mut Context<Self>) {
-        let tables = crate::markdown_view::aligned_tables(&self.buffer.to_string());
+        let tables = crate::markdown::view::aligned_tables(&self.buffer.to_string());
         if tables.is_empty() {
             let at = self.selection.head;
             return self.show_notice(at, "Nothing to tidy: the tables are lined up.".into(), cx);
@@ -426,7 +426,7 @@ impl Editor {
         }
         let at = self.selection.head;
         if !lsp.read(cx).formats_ranges(&path) {
-            let label = crate::lsp_store::LspStore::language_label(&path).unwrap_or("This language");
+            let label = crate::lsp::store::LspStore::language_label(&path).unwrap_or("This language");
             let message = crate::i18n::t_with(
                 "{label} support formats whole files only: with nothing selected, it formats this one.",
                 &[("label", label)],

@@ -2,14 +2,37 @@
 
 use super::*;
 
+/// The repository the files are in: its folder, each file's status, the branch and how far it is from its remote, and a merge or rebase under way.
+pub(super) struct Repo {
+    /// The folder whose repository git acts on: the Git panel, the branch in the status
+    /// bar, commit, push… With several folders, the one of the file at hand (or picked).
+    pub(super) root: PathBuf,
+    /// What git says changed since the last commit, and the task reading it.
+    pub(super) status: Vec<(PathBuf, git::FileStatus)>,
+    pub(super) status_task: Option<Task<()>>,
+    /// When git's status was last asked (see `refresh_git_status`).
+    pub(super) status_at: Instant,
+    /// The list of changes is open: opening a file from it shows its changes.
+    pub(super) listing: bool,
+    /// The current git branch of the project, if it's a repository.
+    pub(super) branch: Option<String>,
+    /// Commits to push and to pull, against the branch's upstream as last fetched.
+    pub(super) sync: Option<(usize, usize)>,
+    pub(super) branch_task: Option<Task<()>>,
+    /// A merge (rebase, cherry-pick, revert) git is waiting in, and the files in it with
+    /// conflicts left.
+    pub(super) joining: Option<git::JoiningState>,
+    pub(super) to_settle: Vec<PathBuf>,
+}
+
 impl Workspace {
     /// Re-reads the branch and every open file's committed version.
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        let root = self.git_root.clone();
-        self.branch_task = Some(cx.spawn(async move |this, cx| {
+        let root = self.repo.root.clone();
+        self.repo.branch_task = Some(cx.spawn(async move |this, cx| {
             let branch = cx.background_executor().spawn(async move { git::current_branch(&root) }).await;
             this.update(cx, |this, cx| {
-                this.branch = branch;
+                this.repo.branch = branch;
                 cx.notify();
             })
             .ok();
@@ -29,19 +52,19 @@ impl Workspace {
     /// while they keep changing (a build): each is a few git processes. (After Null's own
     /// git actions it's at once: what's shown next depends on it.)
     pub(super) fn refresh_git_status_for_changes(&mut self, cx: &mut Context<Self>) {
-        let since = self.git_status_at.elapsed();
+        let since = self.repo.status_at.elapsed();
         let wait = Duration::from_millis(120).max(Duration::from_secs(1).saturating_sub(since));
         self.refresh_git_status_after(wait, cx);
     }
 
     fn refresh_git_status_after(&mut self, wait: Duration, cx: &mut Context<Self>) {
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         // (Every folder's changes, for the files' marks and the count; the rest, the
         // repository git acts on.)
         let others: Vec<PathBuf> = self.roots.all().iter().filter(|r| **r != root).cloned().collect();
-        self.git_status_task = Some(cx.spawn(async move |this, cx| {
+        self.repo.status_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
-            this.update(cx, |this, _| this.git_status_at = Instant::now()).ok();
+            this.update(cx, |this, _| this.repo.status_at = Instant::now()).ok();
             let (changed, sync, joining, to_settle) = cx
                 .background_executor()
                 .spawn(async move {
@@ -69,11 +92,11 @@ impl Workspace {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.joining = joining;
-                this.to_settle = to_settle;
+                this.repo.joining = joining;
+                this.repo.to_settle = to_settle;
                 this.tree.update(cx, |tree, cx| tree.set_git_status(changed.clone(), cx));
-                this.git_status = changed;
-                this.sync = sync;
+                this.repo.status = changed;
+                this.repo.sync = sync;
                 // (Read again only while it shows: each file's changes are compared.)
                 if this.sidebar_git {
                     this.git_view.update(cx, |view, cx| view.refresh(cx));
@@ -88,17 +111,17 @@ impl Workspace {
     /// are theirs: not committed, discarded or set aside from here).
     fn repo_changes(&self) -> Vec<(PathBuf, git::FileStatus)> {
         if !self.roots.several() {
-            return self.git_status.clone();
+            return self.repo.status.clone();
         }
-        self.git_status.iter().filter(|(p, _)| self.roots.root_for(p) == self.git_root).cloned().collect()
+        self.repo.status.iter().filter(|(p, _)| self.roots.root_for(p) == self.repo.root).cloned().collect()
     }
 
     /// Git acts on `root`'s repository from now on (the Git panel shows it).
     pub(super) fn set_git_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.git_root == root {
+        if self.repo.root == root {
             return;
         }
-        self.git_root = root.clone();
+        self.repo.root = root.clone();
         self.drop_pages(cx);
         self.git_view.update(cx, |view, cx| view.set_root(root, cx));
         self.refresh_git(cx);
@@ -135,7 +158,7 @@ impl Workspace {
     /// From the changes list: the file opens with its changes since the last commit, to
     /// keep or revert one by one. A deleted file is restored.
     pub(super) fn review_git_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(&(_, status)) = self.git_status.iter().find(|(p, _)| p == path) else { return false };
+        let Some(&(_, status)) = self.repo.status.iter().find(|(p, _)| p == path) else { return false };
         if status == git::FileStatus::Deleted {
             let root = self.roots.root_for(path).to_path_buf();
             let message = match git::revert(&root, path, status) {
@@ -161,7 +184,7 @@ impl Workspace {
     /// The Git view's changes with the keyboard in their message (once it shows: with
     /// nothing changed there's no message to write).
     pub(super) fn commit_all(&mut self, _: &CommitAll, window: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
         self.show_changes(&ShowChanges, window, cx);
@@ -174,10 +197,10 @@ impl Workspace {
     /// Takes the last commit back (not one already pushed): its changes stay, and its
     /// message waits in Commit's field, to commit them again with more or reworded.
     pub(super) fn undo_last_commit(&mut self, _: &UndoLastCommit, _: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { git::undo_last_commit(&root) }).await;
             this.update(cx, |this, cx| {
@@ -205,11 +228,11 @@ impl Workspace {
     /// Sets the changes since the last commit aside (open files saved first): the files go
     /// back to the last commit, to work on something else, until Bring Back Changes.
     pub(super) fn set_changes_aside(&mut self, _: &SetChangesAside, _: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
         self.save_named_tabs(cx);
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         let files = match self.repo_changes().len() {
             1 => "1 file's changes".to_string(),
             n => crate::i18n::t_with("{n} files' changes", &[("n", &n.to_string())]),
@@ -239,11 +262,11 @@ impl Workspace {
 
     /// Returns the changes set aside at `index` (0: the latest), if they're still commit `id`.
     fn bring_back_at(&mut self, index: usize, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
         self.save_named_tabs(cx);
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result =
                 cx.background_executor().spawn(async move { git::bring_back_at(&root, index, id.as_deref()) }).await;
@@ -277,10 +300,10 @@ impl Workspace {
 
     /// The branches, to switch to one or start one.
     pub(super) fn switch_branch(&mut self, _: &SwitchBranch, window: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             let branches = cx.background_executor().spawn(async move { git::branches(&root) }).await;
             this.update_in(cx, |this, window, cx| {
@@ -301,7 +324,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.save_named_tabs(cx);
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         let (switch_to, root_now) = (target.clone().ok(), root.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -498,7 +521,7 @@ impl Workspace {
                 .unwrap_or(false)
         };
         let settings = cx.global::<Settings>().ai.clone();
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         // Nothing in the field meanwhile: ↵ there must never commit a placeholder.
         const WRITING: &str = "Writing the commit message…";
         self.show_notice(WRITING.into(), cx);
@@ -510,7 +533,7 @@ impl Workspace {
                     // (A file that holds secrets isn't sent: `.env`, a key.)
                     let changes: Vec<(String, Option<String>, Option<String>)> = files
                         .iter()
-                        .filter(|path| !crate::ai_context::holds_secrets(path))
+                        .filter(|path| !crate::ai::context::holds_secrets(path))
                         .map(|path| {
                             let encoding = crate::encoding::read(path).map(|(_, e)| e).unwrap_or_default();
                             let name = path.strip_prefix(&root).unwrap_or(path).display().to_string();
@@ -557,8 +580,8 @@ impl Workspace {
                     // Written (or no longer wanted): not still said to be on its way.
                     this.update(cx, |this, cx| {
                         finished(cx);
-                        if this.notice.as_ref().is_some_and(|(n, _)| n == WRITING) {
-                            this.notice = None;
+                        if this.notices.shown.as_ref().is_some_and(|(n, _)| n == WRITING) {
+                            this.notices.shown = None;
                             cx.notify();
                         }
                     })
@@ -576,10 +599,10 @@ impl Workspace {
     /// ⌘. resolves each.
     /// Asks the remotes what's new: the counts beside the branch catch up, and say so.
     pub(super) fn fetch_branch(&mut self, _: &FetchBranch, _: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         self.show_notice("Fetching…".into(), cx);
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -618,11 +641,11 @@ impl Workspace {
     }
 
     pub(super) fn pull_branch(&mut self, _: &PullBranch, window: &mut Window, cx: &mut Context<Self>) {
-        if self.branch.is_none() {
+        if self.repo.branch.is_none() {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         }
         self.save_named_tabs(cx);
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         self.show_notice("Pulling…".into(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { git::pull(&root) }).await;
@@ -665,7 +688,7 @@ impl Workspace {
     }
 
     pub(super) fn push_branch(&mut self, _: &PushBranch, _: &mut Window, cx: &mut Context<Self>) {
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         self.show_notice("Pushing…".into(), cx);
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { git::push(&root) }).await;
@@ -763,7 +786,7 @@ impl Workspace {
             cx,
         );
         let changed = self.repo_changes();
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn(async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
@@ -807,18 +830,18 @@ impl Workspace {
     pub(super) fn show_changes(&mut self, _: &ShowChanges, window: &mut Window, cx: &mut Context<Self>) {
         self.show_git(window, cx);
         self.git_view.update(cx, |view, cx| {
-            view.show_tab(crate::git_view::Tab::Changes, cx);
+            view.show_tab(crate::git::view::Tab::Changes, cx);
             view.focus_list(window, cx);
         });
     }
 
     /// A commit from the history, in the place of the code.
     pub(super) fn show_commit(&mut self, commit: git::LogCommit, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.git_root.clone();
-        let page = cx.new(|cx| crate::commit_page::CommitPage::new(root, commit, cx));
+        let root = self.repo.root.clone();
+        let page = cx.new(|cx| crate::git::commit_page::CommitPage::new(root, commit, cx));
         self.github_page = None;
         let subscription = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
-            use crate::commit_page::CommitPageEvent;
+            use crate::git::commit_page::CommitPageEvent;
             match event {
                 CommitPageEvent::Close => this.close_commit(window, cx),
                 CommitPageEvent::Said(said) => this.show_notice(said.clone(), cx),
@@ -837,10 +860,10 @@ impl Workspace {
 
     /// A pull request (or issue) from the GitHub tab, in the place of the code.
     fn show_github(&mut self, number: u64, issue: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.git_root.clone();
-        let page = cx.new(|cx| crate::github_page::GitHubPage::new(root, number, issue, cx));
+        let root = self.repo.root.clone();
+        let page = cx.new(|cx| crate::git::github_page::GitHubPage::new(root, number, issue, cx));
         let subscription = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
-            use crate::github_page::GitHubPageEvent;
+            use crate::git::github_page::GitHubPageEvent;
             match event {
                 GitHubPageEvent::Close => {
                     if this.github_page.is_some() {
@@ -870,12 +893,12 @@ impl Workspace {
 
     pub(super) fn git_view_event(
         &mut self,
-        _: &Entity<crate::git_view::GitView>,
-        event: &crate::git_view::GitViewEvent,
+        _: &Entity<crate::git::view::GitView>,
+        event: &crate::git::view::GitViewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::git_view::GitViewEvent;
+        use crate::git::view::GitViewEvent;
         match event {
             GitViewEvent::Open(path) => {
                 if !self.review_git_file(path, window, cx) {
@@ -920,7 +943,7 @@ impl Workspace {
     /// first: its commits are made again). Conflicts open at the first; the banner over
     /// the work finishes or stops it.
     fn join_branch(&mut self, branch: String, rebase: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(here) = self.branch.clone() else {
+        let Some(here) = self.repo.branch.clone() else {
             return self.show_notice(format!("{}.", git::not_a_repository()), cx);
         };
         let asked = rebase.then(|| {
@@ -932,7 +955,7 @@ impl Workspace {
                 cx,
             )
         });
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             if let Some(asked) = asked
                 && asked.await != Ok(0)
@@ -996,7 +1019,7 @@ impl Workspace {
 
     /// The banner's Stop: the merge (rebase, …) undone, after asking.
     pub(super) fn stop_joining(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.joining.clone() else { return };
+        let Some(state) = self.repo.joining.clone() else { return };
         let answer = crate::modal::ask(
             window,
             PromptLevel::Warning,
@@ -1005,7 +1028,7 @@ impl Workspace {
             &["Stop", "Cancel"],
             cx,
         );
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
@@ -1028,9 +1051,9 @@ impl Workspace {
     /// The banner's Commit (Continue): the open files saved, then the merge's commit made
     /// once no file has conflicts left.
     pub(super) fn finish_joining(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.joining.clone() else { return };
+        let Some(state) = self.repo.joining.clone() else { return };
         self.save_named_tabs(cx);
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         cx.spawn_in(window, async move |this, cx| {
             // A conflict with no markers to settle (a side deleted the file, or it isn't
             // text) is decided first: committing would keep whatever's there, unasked.
@@ -1133,7 +1156,7 @@ impl Workspace {
 
     /// The banner over the work while git waits in a merge (rebase, …).
     pub(super) fn render_joining(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let state = self.joining.clone()?;
+        let state = self.repo.joining.clone()?;
         let theme = cx.global::<Theme>().clone();
         let (title, stop, finish) = match state.kind {
             git::Joining::Merge => (
@@ -1159,7 +1182,7 @@ impl Workspace {
                 (crate::i18n::t_with("Reverting {0}", &[("0", &state.other.to_string())]), "Stop", "Commit")
             }
         };
-        let left = self.to_settle.len();
+        let left = self.repo.to_settle.len();
         let settled = left == 0;
         let settle = match left {
             0 => "Conflicts resolved".to_string(),
@@ -1184,7 +1207,7 @@ impl Workspace {
                 } else {
                     ui::link("joining-settle", settle, &theme)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            let next = this.to_settle.clone();
+                            let next = this.repo.to_settle.clone();
                             this.open_first_conflict(next, window, cx);
                         }))
                         .into_any_element()

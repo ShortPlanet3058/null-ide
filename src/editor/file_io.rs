@@ -162,7 +162,7 @@ impl Editor {
                 return cx.notify();
             }
             self.preview = None;
-            self.binary = None;
+            self.views.binary = None;
         }
         // Not written since Null read or wrote it: nothing to read again (and the encoding
         // it was reopened in isn't guessed again).
@@ -252,7 +252,7 @@ impl Editor {
 
         self.release_lsp(cx);
         self.spans.clear();
-        self.spans_for = None;
+        self.colouring.spans_for = None;
         // A new name can bring other rules (.editorconfig sections, Go's tabs).
         self.style = crate::file_style::FileStyle::for_file(
             Some(&path),
@@ -282,10 +282,10 @@ impl Editor {
         {
             self.chosen_language = None;
         }
-        self.highlighter = highlighter_for(self.language(), &self.buffer);
+        self.colouring.highlighter = highlighter_for(self.language(), &self.buffer);
         self.start_colouring(cx);
         self.folds.forget_foldable();
-        *self.brackets.borrow_mut() = None;
+        *self.cached.brackets.borrow_mut() = None;
         // Now that its language is known (name, first line, or chosen): its indentation.
         self.indent_as_language(cx);
         self.rehighlight();
@@ -426,7 +426,7 @@ impl Editor {
             .ok_or_else(|| crate::i18n::t_with("This file isn't {0} text.", &[("0", (encoding.label()))]))?;
         // Text after all: shown, and written, as text is (its line endings, its indentation).
         if self.preview.take().is_some() {
-            self.binary = None;
+            self.views.binary = None;
             self.style = crate::file_style::FileStyle::for_file(
                 Some(&path),
                 &text[..text.floor_char_boundary(200_000)],
@@ -438,9 +438,9 @@ impl Editor {
         self.on_disk = Some(fingerprint(&text));
         self.disk_stamp = disk_stamp(&path);
         self.read_only = is_read_only(&path);
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.last_edit = None;
+        self.history.undo.clear();
+        self.history.redo.clear();
+        self.history.last_edit = None;
         let text = self.shown_from_disk(text);
         if text != self.buffer.to_string() {
             let (line, column) = self.caret_point();
@@ -544,13 +544,28 @@ impl Editor {
                 return false;
             }
         }
+        // Named but never written, and a file there now (made since, elsewhere): asked
+        // about as one changed on disk is (Save Mine writes over it); saving by itself
+        // (auto save), not written and not asked: the next save asks.
+        if self.unborn
+            && let Some(path) = &self.path
+            && crate::project_fs::exists(path)
+        {
+            self.unborn = false;
+            self.disk_stamp = disk_stamp(path);
+            self.disk_changed = true;
+            if !self.saving_by_itself {
+                cx.emit(EditorEvent::SaveConflict);
+            }
+            return false;
+        }
         if !std::mem::take(&mut self.saving_as_is) {
             let by_itself = self.saving_by_itself;
             self.tidy_for_save(by_itself, cx);
         }
         let Some(path) = &self.path else { return false };
-        // Deleted on disk with its folder: saving puts both back.
-        if self.missing
+        // Deleted on disk with its folder, or new in folders not made yet: saving makes them.
+        if (self.missing || self.unborn)
             && let Some(parent) = path.parent()
         {
             crate::project_fs::create_dir_all(parent).ok();
@@ -588,6 +603,7 @@ impl Editor {
                 self.disk_stamp = disk_stamp(path);
                 self.read_only = is_read_only(path);
                 self.missing = false;
+                self.unborn = false;
                 self.disk_changed = false;
                 self.buffer.mark_saved();
                 self.lsp_saved(cx);

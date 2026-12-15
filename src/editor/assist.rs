@@ -19,6 +19,28 @@ use gpui::{
 use lsp_types::DiagnosticSeverity;
 use std::ops::Range;
 
+/// AI in the file: the ⌘I bar and the change it's writing, its answers and notes (yours too), a review, and the suggestion shown as you type.
+pub(super) struct Assisting {
+    /// ⌘I: the field while it's open, a change until it's kept or undone, an answer.
+    pub(super) prompt: Option<Prompting>,
+    pub(super) change: Option<Change>,
+    /// The keys while the AI writes a change: on its "Writing…" bar (Esc stops it; nothing
+    /// typed reaches the code it's rewriting).
+    pub(super) writing_focus: gpui::FocusHandle,
+    /// An AI task's changes to this file, being reviewed.
+    pub(super) review: Option<super::review::Review>,
+    pub(super) note: Option<Note>,
+    /// Notes on this file's lines (`code_notes`), and one being written.
+    pub(super) line_notes: Vec<super::LineNote>,
+    pub(super) line_notes_revision: u64,
+    pub(super) note_draft: Option<super::notes::NoteDraft>,
+    /// Conversations shown between the lines (a pull request's review comments).
+    pub(super) threads: Vec<Thread>,
+    pub(super) ghost: Option<super::ghost::Ghost>,
+    pub(super) ghost_task: Option<gpui::Task<()>>,
+    pub(super) ghost_cache: Vec<(String, Vec<String>)>,
+}
+
 actions!(
     inline_ai,
     [SubmitPrompt, CancelPrompt, KeepChange, UndoChange, CloseNote, AskFollowUp, CloseFollowUp, SwitchAskChange]
@@ -166,7 +188,7 @@ impl Editor {
         }
         let (caret_line, _) = self.caret_point();
         let language = self.language_name();
-        let tree = match &mut self.highlighter {
+        let tree = match &mut self.colouring.highlighter {
             Some(h) => h.ready(&self.buffer).then(|| h.tree().cloned()).flatten(),
             None => None,
         };
@@ -213,17 +235,18 @@ impl Editor {
         if !cx.global::<Settings>().ai.ready() {
             return;
         }
-        if self.path.as_deref().is_some_and(crate::ai_context::holds_secrets) {
+        if self.path.as_deref().is_some_and(crate::ai::context::holds_secrets) {
             let at = self.selection.head;
             return self.show_notice(at, "This file looks like it holds secrets: it isn't sent to AI.".into(), cx);
         }
-        if let Some(prompt) = &self.prompt {
-            let keys = if prompt.writing { self.writing_focus.clone() } else { prompt.input.focus_handle(cx) };
+        if let Some(prompt) = &self.assisting.prompt {
+            let keys =
+                if prompt.writing { self.assisting.writing_focus.clone() } else { prompt.input.focus_handle(cx) };
             return window.focus(&keys);
         }
         let mut previous = String::new();
         let mut lines = None;
-        if let Some(change) = self.ai_change.take() {
+        if let Some(change) = self.assisting.change.take() {
             // Adjust: put the code back as it was and ask again, starting from the last request.
             self.step_history(true, cx);
             previous = change.instruction;
@@ -256,15 +279,15 @@ impl Editor {
         let sends = {
             let context = self.request_context(&lines, cx);
             let code = self.buffer.slice(self.line_range_chars(&lines));
-            let tokens = crate::ai_usage::estimate(&context.text) + crate::ai_usage::estimate(&code) + 150;
-            format!("with {} · about {} tokens", context.summary, crate::ai_usage::short(tokens))
+            let tokens = crate::ai::usage::estimate(&context.text) + crate::ai::usage::estimate(&code) + 150;
+            format!("with {} · about {} tokens", context.summary, crate::ai::usage::short(tokens))
         };
         let input = cx.new(|cx| TextInput::new(placeholder, cx).multiline());
         if !previous.is_empty() {
             input.update(cx, |input, cx| input.set_text(&previous, cx));
         }
         let subscription = cx.subscribe(&input, |this, _, TextInputEvent::Changed, cx| {
-            if let Some(prompt) = &mut this.prompt {
+            if let Some(prompt) = &mut this.assisting.prompt {
                 prompt.failed = None;
             }
             cx.notify();
@@ -272,14 +295,14 @@ impl Editor {
         // More lines typed: room made for them.
         let resized = cx.observe(&input, |this, input, cx| {
             let rows = input.read(cx).rows_added(this.line_height());
-            if let Some(prompt) = this.prompt.as_mut().filter(|p| p.added_rows != rows) {
+            if let Some(prompt) = this.assisting.prompt.as_mut().filter(|p| p.added_rows != rows) {
                 prompt.added_rows = rows;
                 this.rebuild_blocks();
                 cx.notify();
             }
         });
         window.focus(&input.focus_handle(cx));
-        self.prompt = Some(Prompting {
+        self.assisting.prompt = Some(Prompting {
             input,
             original: self.buffer.slice(span),
             lines,
@@ -302,7 +325,7 @@ impl Editor {
     /// ⌘I on what's selected, sent at once with `instruction` (shown in the field).
     pub(super) fn change_with_ai(&mut self, instruction: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_inline_assist(false, window, cx);
-        let Some(prompt) = &self.prompt else { return };
+        let Some(prompt) = &self.assisting.prompt else { return };
         prompt.input.update(cx, |input, cx| input.set_text(&instruction, cx));
         self.submit_prompt(&SubmitPrompt, window, cx);
     }
@@ -310,13 +333,13 @@ impl Editor {
     /// ⌘.'s Fix with AI: ⌘I's field on the error's code, sent at once with "Fix this error".
     pub(super) fn fix_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_inline_assist(false, window, cx);
-        if self.prompt.as_ref().is_some_and(|p| p.error.is_some()) {
+        if self.assisting.prompt.as_ref().is_some_and(|p| p.error.is_some()) {
             self.submit_prompt(&SubmitPrompt, window, cx);
         }
     }
 
     fn submit_prompt(&mut self, _: &SubmitPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prompt) = &self.prompt else { return };
+        let Some(prompt) = &self.assisting.prompt else { return };
         if prompt.writing {
             return;
         }
@@ -331,12 +354,12 @@ impl Editor {
         }
         // The field goes while the change is written: the keys go to its "Writing…" bar,
         // where Esc stops it and nothing typed reaches the code being rewritten.
-        window.focus(&self.writing_focus);
+        window.focus(&self.assisting.writing_focus);
         self.write_change(instruction, cx);
     }
 
     fn switch_ask_change(&mut self, _: &SwitchAskChange, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(prompt) = self.prompt.as_mut() else { return };
+        let Some(prompt) = self.assisting.prompt.as_mut() else { return };
         let typed = prompt.input.read(cx).text().trim().to_string();
         let asking = prompt.mode.unwrap_or_else(|| is_question(&typed));
         prompt.mode = Some(!asking);
@@ -363,7 +386,7 @@ impl Editor {
     }
 
     pub(super) fn cancel_prompt(&mut self, _: &CancelPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt = None;
+        self.assisting.prompt = None;
         self.rebuild_blocks();
         window.focus(&self.focus_handle);
         cx.notify();
@@ -383,10 +406,10 @@ impl Editor {
 
     /// What the AI reads with a request about `lines`, besides them: the project's
     /// conventions, the file (or the part of it around them), what they use from elsewhere.
-    fn request_context(&self, lines: &Range<usize>, cx: &App) -> crate::ai_context::Context {
+    fn request_context(&self, lines: &Range<usize>, cx: &App) -> crate::ai::context::Context {
         let project = cx.try_global::<crate::project_index::ProjectContext>();
         let root = project.map(|p| p.root.as_path()).filter(|r| !r.as_os_str().is_empty());
-        crate::ai_context::for_request(
+        crate::ai::context::for_request(
             self.path.as_deref(),
             self.language_name(),
             &self.buffer.to_string(),
@@ -398,7 +421,7 @@ impl Editor {
     }
 
     fn write_change(&mut self, instruction: String, cx: &mut Context<Self>) {
-        let Some(prompt) = &self.prompt else { return };
+        let Some(prompt) = &self.assisting.prompt else { return };
         let lines = prompt.lines.clone();
         let user = format!(
             "<selection lines=\"{}-{}\">\n{}</selection>\n\nInstruction: {instruction}",
@@ -428,7 +451,7 @@ impl Editor {
                         text.push_str(&chunk);
                         let so_far = text.clone();
                         this.update(cx, |this, cx| {
-                            if let Some(prompt) = &mut this.prompt {
+                            if let Some(prompt) = &mut this.assisting.prompt {
                                 prompt.preview = so_far;
                             }
                             this.rebuild_blocks();
@@ -445,7 +468,7 @@ impl Editor {
                     }
                     AiEvent::Failed(message) => {
                         this.update(cx, |this, cx| {
-                            if let Some(prompt) = &mut this.prompt {
+                            if let Some(prompt) = &mut this.assisting.prompt {
                                 prompt.writing = false;
                                 prompt.failed = Some(message);
                             }
@@ -457,7 +480,7 @@ impl Editor {
                 }
             }
         });
-        if let Some(prompt) = &mut self.prompt {
+        if let Some(prompt) = &mut self.assisting.prompt {
             prompt.writing = true;
             prompt.task = Some(task);
         }
@@ -466,7 +489,7 @@ impl Editor {
 
     /// Writes the change into the file, as one undo step, and marks what changed.
     fn apply_change(&mut self, answer: String, instruction: String, cx: &mut Context<Self>) {
-        let Some(prompt) = self.prompt.take() else { return };
+        let Some(prompt) = self.assisting.prompt.take() else { return };
         let mut text = ai::strip_code_fence(&answer);
         // A small model sends back code around the part asked about too (the function, or
         // the whole file): what repeats the lines above it and below it is left out.
@@ -483,7 +506,8 @@ impl Editor {
             } else {
                 "Nothing to change there."
             };
-            self.prompt = Some(Prompting { writing: false, failed: Some(failed.into()), task: None, ..prompt });
+            self.assisting.prompt =
+                Some(Prompting { writing: false, failed: Some(failed.into()), task: None, ..prompt });
             return cx.notify();
         }
         let lines = prompt.lines.clone();
@@ -492,7 +516,8 @@ impl Editor {
         // again from disk): the answer isn't written over what's there now.
         if self.buffer.slice(range.clone()) != prompt.original {
             let failed = "The code changed before the answer arrived. Ask again.";
-            self.prompt = Some(Prompting { writing: false, failed: Some(failed.into()), task: None, ..prompt });
+            self.assisting.prompt =
+                Some(Prompting { writing: false, failed: Some(failed.into()), task: None, ..prompt });
             return cx.notify();
         }
         self.write_in_change(lines, prompt.original, text, instruction, cx);
@@ -518,7 +543,7 @@ impl Editor {
                 text.insert(0, '\n');
             }
         }
-        self.ai_change = None;
+        self.assisting.change = None;
         self.write_in_change(lines, original, text, instruction, cx);
     }
 
@@ -568,7 +593,7 @@ impl Editor {
         self.goal_column = None;
         self.text_changed(cx);
         cx.emit(EditorEvent::Edited);
-        self.ai_change = Some(Change {
+        self.assisting.change = Some(Change {
             version: self.buffer.version(),
             added,
             removed,
@@ -583,13 +608,13 @@ impl Editor {
     }
 
     fn keep_change(&mut self, _: &KeepChange, _: &mut Window, cx: &mut Context<Self>) {
-        self.ai_change = None;
+        self.assisting.change = None;
         self.rebuild_blocks();
         cx.notify();
     }
 
     fn undo_change(&mut self, _: &UndoChange, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ai_change.take().is_some() {
+        if self.assisting.change.take().is_some() {
             self.step_history(true, cx);
         }
         self.rebuild_blocks();
@@ -597,9 +622,9 @@ impl Editor {
     }
 
     fn ask_question(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prompt) = self.prompt.take() else { return };
+        let Some(prompt) = self.assisting.prompt.take() else { return };
         let (follow_up, resized) = Self::follow_up_field(cx);
-        self.note = Some(Note {
+        self.assisting.note = Some(Note {
             line: prompt.lines.end,
             code_lines: prompt.lines.clone(),
             code: prompt.original.clone(),
@@ -626,7 +651,7 @@ impl Editor {
         let input = cx.new(|cx| TextInput::new("Ask a follow-up", cx).multiline());
         let resized = cx.observe(&input, |this, input, cx| {
             let rows = input.read(cx).rows_added(this.line_height());
-            if let Some(note) = this.note.as_mut().filter(|n| n.follow_up_rows != rows) {
+            if let Some(note) = this.assisting.note.as_mut().filter(|n| n.follow_up_rows != rows) {
                 note.follow_up_rows = rows;
                 this.rebuild_blocks();
                 cx.notify();
@@ -637,7 +662,7 @@ impl Editor {
 
     /// Asks the note's question, with what was asked before it, and writes the answer in.
     fn send_note_question(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = &self.note else { return };
+        let Some(note) = &self.assisting.note else { return };
         let context = self.request_context(&note.code_lines, cx).text;
         let earlier: String =
             note.earlier.iter().map(|(q, a)| format!("Question: {q}\nYour answer: {a}\n\n")).collect();
@@ -666,7 +691,7 @@ impl Editor {
             while let Some(event) = events.next().await {
                 let done = this
                     .update(cx, |this, cx| {
-                        let Some(note) = &mut this.note else { return true };
+                        let Some(note) = &mut this.assisting.note else { return true };
                         let done = match event {
                             AiEvent::Text(text) => {
                                 note.answer.push_str(&text);
@@ -690,7 +715,7 @@ impl Editor {
                 }
             }
         });
-        if let Some(note) = &mut self.note {
+        if let Some(note) = &mut self.assisting.note {
             note._task = Some(task);
         }
         self.rebuild_blocks();
@@ -700,14 +725,14 @@ impl Editor {
     /// A failed test explained: the test (the item at `line`) asked about with what its run
     /// said, in a note under it.
     pub fn explain_failure(&mut self, line: usize, output: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !cx.global::<Settings>().ai.ready() || self.path.as_deref().is_some_and(crate::ai_context::holds_secrets) {
+        if !cx.global::<Settings>().ai.ready() || self.path.as_deref().is_some_and(crate::ai::context::holds_secrets) {
             return;
         }
         self.set_caret_point((line.min(self.buffer.len_lines().saturating_sub(1)), 0), cx);
         let lines = self.assist_lines();
         let code = self.buffer.slice(self.line_range_chars(&lines));
         let (follow_up, resized) = Self::follow_up_field(cx);
-        self.note = Some(Note {
+        self.assisting.note = Some(Note {
             line: lines.end,
             code_lines: lines,
             code,
@@ -731,7 +756,7 @@ impl Editor {
 
     /// Enter in the note's field: the next question, after the ones before.
     pub(super) fn ask_follow_up(&mut self, _: &AskFollowUp, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = &mut self.note else { return };
+        let Some(note) = &mut self.assisting.note else { return };
         let question = note.follow_up.read(cx).text().trim().to_string();
         if question.is_empty() || !note.done {
             return;
@@ -755,7 +780,7 @@ impl Editor {
 
     /// The question and its answer carried on in the drawer, the note under the code closed.
     pub(super) fn answer_to_drawer(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.note.take() else { return };
+        let Some(note) = self.assisting.note.take() else { return };
         cx.emit(super::EditorEvent::ContinueInDrawer { question: note.question.clone(), answer: note.answer.clone() });
         self.rebuild_blocks();
         cx.notify();
@@ -763,27 +788,27 @@ impl Editor {
 
     /// The answer kept as a note on the code's last line (the AI's), and the answer closed.
     pub(super) fn keep_answer_as_note(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.note.take() else { return };
+        let Some(note) = self.assisting.note.take() else { return };
         let answer = note.answer.trim();
         if answer.is_empty() {
             return;
         }
         let line = note.code_lines.end.saturating_sub(1).max(note.code_lines.start);
-        self.line_notes.push(super::LineNote {
+        self.assisting.line_notes.push(super::LineNote {
             id: crate::code_notes::new_id(),
             line,
             text: format!("{}\n{answer}", note.question.trim()),
             by_ai: true,
         });
-        self.line_notes.sort_by_key(|n| n.line);
-        self.line_notes_revision = self.buffer.revision();
+        self.assisting.line_notes.sort_by_key(|n| n.line);
+        self.assisting.line_notes_revision = self.buffer.revision();
         self.rebuild_blocks();
         cx.emit(EditorEvent::NotesChanged);
         cx.notify();
     }
 
     fn close_note(&mut self, _: &CloseNote, _: &mut Window, cx: &mut Context<Self>) {
-        self.note = None;
+        self.assisting.note = None;
         self.rebuild_blocks();
         cx.notify();
     }
@@ -791,12 +816,12 @@ impl Editor {
     /// After the text changes: a change being shown counts as kept once edited by hand,
     /// and a note follows lines added or removed above it.
     pub(super) fn ai_text_changed(&mut self) {
-        if self.ai_change.as_ref().is_some_and(|c| c.version != self.buffer.version()) {
-            self.ai_change = None;
+        if self.assisting.change.as_ref().is_some_and(|c| c.version != self.buffer.version()) {
+            self.assisting.change = None;
         }
         let total = self.buffer.len_lines();
         let caret_line = self.buffer.point(self.selection.head).0;
-        if let Some(note) = &mut self.note {
+        if let Some(note) = &mut self.assisting.note {
             let delta = total as isize - note.lines_total as isize;
             if delta != 0 && caret_line < note.line {
                 note.line = (note.line as isize + delta).clamp(0, total as isize) as usize;
@@ -837,21 +862,21 @@ impl Editor {
 
     /// Whether some of the blocks are drawn as elements over the text, placed from its layout.
     pub fn has_overlay_blocks(&self) -> bool {
-        !self.threads.is_empty()
-            || self.prompt.is_some()
-            || self.note.is_some()
-            || !self.line_notes.is_empty()
-            || self.note_draft.is_some()
+        !self.assisting.threads.is_empty()
+            || self.assisting.prompt.is_some()
+            || self.assisting.note.is_some()
+            || !self.assisting.line_notes.is_empty()
+            || self.assisting.note_draft.is_some()
     }
 
     #[cfg(all(test, unix))]
     pub fn threads(&self) -> &[Thread] {
-        &self.threads
+        &self.assisting.threads
     }
 
     /// Conversations to show between the lines, each under its line.
     pub fn set_threads(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
-        self.threads = threads;
+        self.assisting.threads = threads;
         self.rebuild_blocks();
         cx.notify();
     }
@@ -886,11 +911,11 @@ impl Editor {
         self.refresh_review();
         let mut blocks = Vec::new();
         let lines = self.buffer.len_lines();
-        for (i, thread) in self.threads.iter().enumerate() {
+        for (i, thread) in self.assisting.threads.iter().enumerate() {
             let rows = self.thread_rows(thread);
             blocks.push(Block { before_line: (thread.line + 1).min(lines), rows, kind: BlockKind::Thread(i) });
         }
-        if let Some(prompt) = &self.prompt {
+        if let Some(prompt) = &self.assisting.prompt {
             blocks.push(Block {
                 before_line: prompt.lines.start,
                 // (Its field, and under it Change/Ask, what goes with it, the model.)
@@ -908,30 +933,30 @@ impl Editor {
                 });
             }
         }
-        if let Some(change) = &self.ai_change {
+        if let Some(change) = &self.assisting.change {
             for (line, old) in &change.removed {
                 blocks.push(Block { before_line: *line, rows: old.len(), kind: BlockKind::Removed(old.clone()) });
             }
             blocks.push(Block { before_line: change.hint_line, rows: 1, kind: BlockKind::Hint });
         }
-        if let Some(note) = &self.note {
+        if let Some(note) = &self.assisting.note {
             let rows = self.note_rows(note);
             blocks.push(Block { before_line: note.line, rows, kind: BlockKind::Note });
         }
         // Notes on lines, under them (the one being changed, as its field).
-        let editing = self.note_draft.as_ref().and_then(|d| d.id);
-        for (i, note) in self.line_notes.iter().enumerate() {
+        let editing = self.assisting.note_draft.as_ref().and_then(|d| d.id);
+        for (i, note) in self.assisting.line_notes.iter().enumerate() {
             if Some(note.id) != editing {
                 let rows = Self::line_note_rows(note);
                 blocks.push(Block { before_line: (note.line + 1).min(lines), rows, kind: BlockKind::LineNote(i) });
             }
         }
-        if let Some(draft) = &self.note_draft {
+        if let Some(draft) = &self.assisting.note_draft {
             blocks.push(Block { before_line: (draft.line + 1).min(lines), rows: 1, kind: BlockKind::NoteDraft });
         }
         // An AI task's changes being reviewed: old lines struck through above the new ones,
         // and the keys under the change at the caret.
-        if let Some(review) = &self.review {
+        if let Some(review) = &self.assisting.review {
             for hunk in &review.hunks {
                 if !hunk.old_lines.is_empty() {
                     blocks.push(Block {
@@ -965,16 +990,16 @@ impl Editor {
 
     /// Lines tinted while ⌘I is open: the code it will change.
     pub fn assist_target(&self) -> Option<Range<usize>> {
-        self.prompt.as_ref().map(|p| p.lines.clone())
+        self.assisting.prompt.as_ref().map(|p| p.lines.clone())
     }
 
     /// The code being rewritten, dimmed while the AI writes its replacement.
     pub fn ai_writing_lines(&self) -> Option<Range<usize>> {
-        self.prompt.as_ref().filter(|p| p.writing).map(|p| p.lines.clone())
+        self.assisting.prompt.as_ref().filter(|p| p.writing).map(|p| p.lines.clone())
     }
 
     pub fn ai_added_lines(&self) -> Vec<Range<usize>> {
-        let mut lines = self.ai_change.as_ref().map_or(Vec::new(), |c| c.added.clone());
+        let mut lines = self.assisting.change.as_ref().map_or(Vec::new(), |c| c.added.clone());
         lines.extend(self.review_added_lines());
         lines
     }
@@ -984,10 +1009,10 @@ impl Editor {
     /// still there (the answer didn't come: ask again), else to the code (written: ⇥ and Esc
     /// keep or undo it). Keys anywhere else are left there.
     pub(super) fn keys_back_after_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.focused(cx).is_some_and(|f| f == self.writing_focus) {
+        if !window.focused(cx).is_some_and(|f| f == self.assisting.writing_focus) {
             return;
         }
-        match &self.prompt {
+        match &self.assisting.prompt {
             Some(prompt) if prompt.writing => {}
             Some(prompt) => window.focus(&prompt.input.focus_handle(cx)),
             None => window.focus(&self.focus_handle),
@@ -996,25 +1021,25 @@ impl Editor {
 
     /// Whether the keys are this editor's: in its text, or on its "Writing…" bar.
     pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle.contains_focused(window, cx) || self.writing_focus.is_focused(window)
+        self.focus_handle.contains_focused(window, cx) || self.assisting.writing_focus.is_focused(window)
     }
 
     pub(super) fn ai_key_context(&self, context: &mut gpui::KeyContext) {
-        if self.ai_change.is_some() {
+        if self.assisting.change.is_some() {
             context.add("ai_change");
         }
-        if self.prompt.as_ref().is_some_and(|p| p.writing) {
+        if self.assisting.prompt.as_ref().is_some_and(|p| p.writing) {
             context.add("ai_writing");
         }
         // (A task's changes shown while it works: nothing to decide yet, ⇥ and Esc the code's.)
-        if self.review.as_ref().is_some_and(|r| !r.live) {
+        if self.assisting.review.as_ref().is_some_and(|r| !r.live) {
             context.add("review");
         }
-        if self.note.is_some() {
+        if self.assisting.note.is_some() {
             context.add("ai_note");
         }
         // The language server's list, when open, keeps ⇥ for itself.
-        if self.ghost.is_some() && self.completion.is_none() {
+        if self.assisting.ghost.is_some() && self.completion.is_none() {
             context.add("ai_ghost");
         }
     }
@@ -1033,7 +1058,7 @@ impl Editor {
             let place = |d: gpui::Div| d.absolute().top(top).left(left).w(width).h(lh * block.rows as f32);
             match &block.kind {
                 BlockKind::Prompt => {
-                    let Some(prompt) = &self.prompt else { continue };
+                    let Some(prompt) = &self.assisting.prompt else { continue };
                     let (status, hint): (Option<String>, &str) = if prompt.writing {
                         (Some("Writing…".into()), "Esc cancel")
                     } else if let Some(failed) = &prompt.failed {
@@ -1081,7 +1106,7 @@ impl Editor {
                             .when(!on, |d| d.hover(|s| s.text_color(theme.foreground)))
                             .child(crate::i18n::t(label))
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                                if let Some(prompt) = this.prompt.as_mut() {
+                                if let Some(prompt) = this.assisting.prompt.as_mut() {
                                     prompt.mode = Some(id == "ai-ask");
                                 }
                                 cx.notify();
@@ -1140,7 +1165,7 @@ impl Editor {
                                     .h(lh * (1 + prompt.added_rows) as f32)
                                     .w_full()
                                     // While it writes, the keys are here (see `writing_focus`).
-                                    .when(prompt.writing, |d| d.track_focus(&self.writing_focus))
+                                    .when(prompt.writing, |d| d.track_focus(&self.assisting.writing_focus))
                                     // A click on it stays on it (not, through it, in the code below).
                                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .key_context("AiPrompt")
@@ -1247,7 +1272,7 @@ impl Editor {
                     );
                 }
                 BlockKind::Note => {
-                    let Some(note) = &self.note else { continue };
+                    let Some(note) = &self.assisting.note else { continue };
                     let answer = |text: &str| -> Vec<AnyElement> {
                         crate::markdown::blocks(text, None)
                             .into_iter()
@@ -1392,7 +1417,7 @@ impl Editor {
                     );
                 }
                 BlockKind::Thread(i) => {
-                    let Some(thread) = self.threads.get(*i) else { continue };
+                    let Some(thread) = self.assisting.threads.get(*i) else { continue };
                     let id = thread.id;
                     let comments = thread.comments.iter().map(|(who, body)| {
                         div()
@@ -1446,7 +1471,7 @@ impl Editor {
                     );
                 }
                 BlockKind::LineNote(i) => {
-                    let Some(note) = self.line_notes.get(*i) else { continue };
+                    let Some(note) = self.assisting.line_notes.get(*i) else { continue };
                     let (id, by_ai) = (note.id, note.by_ai);
                     out.push(
                         place(div())
@@ -1508,7 +1533,7 @@ impl Editor {
                     );
                 }
                 BlockKind::NoteDraft => {
-                    let Some(draft) = &self.note_draft else { continue };
+                    let Some(draft) = &self.assisting.note_draft else { continue };
                     let hint = if draft.input.read(cx).text().trim().is_empty() && draft.id.is_some() {
                         "↵ remove · Esc"
                     } else {
@@ -1665,7 +1690,7 @@ mod tests {
             e.buffer.replace(0..0, "import os\n");
             e.apply_change("def f(x):\n    return x / 2\n".into(), "halve".into(), cx);
             assert_eq!(e.buffer.to_string(), "import os\ndef f(x):\n    return x / 0\n\nprint(f(1))\n");
-            assert!(e.prompt.as_ref().is_some_and(|p| p.failed.is_some()), "said, not applied");
+            assert!(e.assisting.prompt.as_ref().is_some_and(|p| p.failed.is_some()), "said, not applied");
         });
     }
 
@@ -1701,10 +1726,10 @@ mod tests {
             e.update_in(cx, |e, window, cx| {
                 e.selection = Selection::caret(2);
                 e.open_inline_assist(false, window, cx);
-                if let Some(prompt) = &mut e.prompt {
+                if let Some(prompt) = &mut e.assisting.prompt {
                     prompt.writing = true;
                 }
-                window.focus(&e.writing_focus);
+                window.focus(&e.assisting.writing_focus);
                 e.rebuild_blocks();
                 cx.notify();
             });
@@ -1714,7 +1739,9 @@ mod tests {
             cx.run_until_parked();
         };
         let keys_on = |e: &Entity<Editor>, cx: &mut VisualTestContext| {
-            e.update_in(cx, |e, window, _| (e.writing_focus.is_focused(window), e.focus_handle.is_focused(window)))
+            e.update_in(cx, |e, window, _| {
+                (e.assisting.writing_focus.is_focused(window), e.focus_handle.is_focused(window))
+            })
         };
         writing(&e, cx);
         assert_eq!(keys_on(&e, cx), (true, false), "while it writes: the bar's");
@@ -1722,7 +1749,7 @@ mod tests {
         cx.simulate_keystrokes("x y z enter");
         assert_eq!(e.read_with(cx, |e, _| e.buffer.to_string()), text);
         cx.simulate_keystrokes("escape");
-        assert!(e.read_with(cx, |e, _| e.prompt.is_none()), "Esc on the bar stops it");
+        assert!(e.read_with(cx, |e, _| e.assisting.prompt.is_none()), "Esc on the bar stops it");
 
         // Written: the keys go to the code, to keep or undo it.
         writing(&e, cx);
@@ -1730,7 +1757,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(keys_on(&e, cx), (false, true), "written: the code's");
         cx.simulate_keystrokes("tab");
-        assert!(e.read_with(cx, |e, _| e.ai_change.is_none()), "⇥ keeps it");
+        assert!(e.read_with(cx, |e, _| e.assisting.change.is_none()), "⇥ keeps it");
 
         // A list had the keys when it was written, and gives them back to the bar on closing.
         writing(&e, cx);
@@ -1740,19 +1767,19 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|window, _| elsewhere.is_focused(window)), "not taken from the list");
         e.update_in(cx, |e, window, cx| {
-            window.focus(&e.writing_focus);
+            window.focus(&e.assisting.writing_focus);
             cx.notify();
         });
         cx.run_until_parked();
         assert_eq!(keys_on(&e, cx), (false, true), "given back to the bar, gone: the code's");
         cx.simulate_keystrokes("escape");
-        assert!(e.read_with(cx, |e, _| e.ai_change.is_none()), "Esc undoes it");
+        assert!(e.read_with(cx, |e, _| e.assisting.change.is_none()), "Esc undoes it");
 
         // The keys in the code while it writes (a click there): Esc still stops it.
         writing(&e, cx);
         e.update_in(cx, |e, window, _| window.focus(&e.focus_handle));
         cx.simulate_keystrokes("escape");
-        assert!(e.read_with(cx, |e, _| e.prompt.is_none()), "Esc in the code stops it");
+        assert!(e.read_with(cx, |e, _| e.assisting.prompt.is_none()), "Esc in the code stops it");
     }
 
     #[gpui::test]
@@ -1763,7 +1790,7 @@ mod tests {
             let ghost = |e: &Editor| {
                 super::super::ghost::Ghost::new(10, e.buffer.version(), vec!["x + 1".into(), "z = 3".into()])
             };
-            e.ghost = Some(ghost(e));
+            e.assisting.ghost = Some(ghost(e));
             e.rebuild_blocks();
             // Its second line sits below the caret's line.
             assert!(matches!(&e.blocks[..], [Block { before_line: 2, kind: BlockKind::Ghost(_), .. }]));
@@ -1771,9 +1798,10 @@ mod tests {
             assert_eq!(e.buffer.to_string(), "x = 1\ny = x + 1\nz = 3\n");
             assert!(e.blocks.is_empty());
             // Moving the caret away drops a ghost.
-            e.ghost = Some(super::super::ghost::Ghost::new(e.selection.head, e.buffer.version(), vec!["!".into()]));
+            e.assisting.ghost =
+                Some(super::super::ghost::Ghost::new(e.selection.head, e.buffer.version(), vec!["!".into()]));
             e.move_head(0, false, cx);
-            assert!(e.ghost.is_none());
+            assert!(e.assisting.ghost.is_none());
         });
     }
 
@@ -1799,7 +1827,7 @@ mod tests {
             assert_eq!(e.ghost_text().map(|(first, _)| first), Some("te_moving_average"));
             // ⌥→ takes one word at a time; the rest stays suggested.
             e.selection = Selection::caret(e.buffer.len_chars());
-            e.ghost = Some(super::super::ghost::Ghost::new(
+            e.assisting.ghost = Some(super::super::ghost::Ghost::new(
                 e.selection.head,
                 e.buffer.version(),
                 vec!["te_moving_average(xs)".into()],

@@ -712,7 +712,7 @@ pub enum AutoSave {
     Off,
     /// A second after typing stops.
     AfterPause,
-    /// On switching to another tab, or to another app.
+    /// On switching to another tab, into the terminal, or to another app.
     WhenLeaving,
 }
 

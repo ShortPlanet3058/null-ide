@@ -151,7 +151,7 @@ mod tests {
                     }
                 }
                 let asked = TextDocumentIdentifier { uri: uri_for(&file).unwrap() };
-                let found = server.request::<crate::lsp_store::SwitchSourceHeader>(asked).await.ok().flatten();
+                let found = server.request::<crate::lsp::store::SwitchSourceHeader>(asked).await.ok().flatten();
                 if found.is_some() || std::time::Instant::now() > deadline {
                     return found.and_then(|uri| path_for(&uri));
                 }

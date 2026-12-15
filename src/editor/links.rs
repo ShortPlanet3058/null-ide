@@ -4,7 +4,7 @@
 //! Anywhere else, ⌘-click goes to the definition.
 
 use super::{Editor, EditorEvent};
-use crate::terminal_links::{Link, link_at};
+use crate::terminal::links::{Link, link_at};
 use gpui::Context;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -52,18 +52,18 @@ fn heading_line(text: &str, anchor: &str) -> Option<u32> {
     for (row, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
         if let Some(open) = &fence {
-            if crate::markdown_view::closes(trimmed, open) {
+            if crate::markdown::view::closes(trimmed, open) {
                 fence = None;
             }
             continue;
         }
-        if let Some(open) = crate::markdown_view::fence_of(trimmed) {
+        if let Some(open) = crate::markdown::view::fence_of(trimmed) {
             fence = Some(open.to_string());
             continue;
         }
         let level = line.chars().take_while(|&c| c == '#').count();
         let Some(title) = line.get(level..).and_then(|t| t.strip_prefix(' ')) else { continue };
-        if (1..=6).contains(&level) && crate::markdown_view::slug(title.trim().trim_end_matches('#')) == anchor {
+        if (1..=6).contains(&level) && crate::markdown::view::slug(title.trim().trim_end_matches('#')) == anchor {
             return Some(row as u32);
         }
     }

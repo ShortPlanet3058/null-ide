@@ -249,7 +249,7 @@ impl Editor {
     /// The syntax tree, unless a big file's is still being made (none until then: the
     /// tag pair at the caret is drawn every frame).
     fn synced_tree(&mut self) -> Option<Tree> {
-        let highlighter = self.highlighter.as_mut()?;
+        let highlighter = self.colouring.highlighter.as_mut()?;
         if !highlighter.ready(&self.buffer) {
             return None;
         }
@@ -314,13 +314,13 @@ impl Editor {
         }
         let caret = self.selection.head;
         let key = (self.buffer.revision(), caret);
-        if let Some((known, pair)) = &self.tag_pair_seen
+        if let Some((known, pair)) = &self.cached.tag_pair
             && *known == key
         {
             return pair.clone();
         }
         let names = self.linked_tag(&(caret..caret)).filter(|names| names.iter().all(|r| !r.is_empty()));
-        self.tag_pair_seen = Some((key, names.clone()));
+        self.cached.tag_pair = Some((key, names.clone()));
         names
     }
 

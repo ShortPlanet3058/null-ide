@@ -372,13 +372,14 @@ impl Workspace {
         for editor in shown {
             let Some(path) = editor.read(cx).path().map(Path::to_path_buf) else { continue };
             let marks: Vec<(usize, u8)> = self
-                .tests
+                .tests_panel
+                .found
                 .iter()
                 .flat_map(|files| files.iter())
                 .filter(|file| file.path == path)
                 .flat_map(|file| &file.tests)
                 .filter_map(|test| {
-                    let status = match self.test_status.get(&(path.clone(), test.id.clone()))? {
+                    let status = match self.tests_panel.status.get(&(path.clone(), test.id.clone()))? {
                         TestStatus::Running => 0,
                         TestStatus::Passed => 1,
                         TestStatus::Failed => 2,
@@ -460,7 +461,7 @@ impl Workspace {
                     }
                     if let Some(path) = editor.read(cx).path() {
                         let place = Place { path: path.to_path_buf(), point: editor.read(cx).caret_point() };
-                        this.last_edit = Some(place);
+                        this.places.last_edit = Some(place);
                     }
                     this.schedule_backup(cx);
                     if cx.global::<Settings>().auto_save == AutoSave::AfterPause {
@@ -628,7 +629,7 @@ impl Workspace {
                     // (Shown as the history's are: in the repository the Git view shows, else
                     // in the file's own, a submodule's or another folder's of the window.)
                     let folder = editor.read(cx).path().and_then(Path::parent).map(Path::to_path_buf);
-                    let commit = crate::git::log_commit(&this.git_root, id)
+                    let commit = crate::git::log_commit(&this.repo.root, id)
                         .or_else(|| folder.and_then(|folder| crate::git::log_commit(&folder, id)));
                     match commit {
                         Some(commit) => this.show_commit(commit, window, cx),
@@ -816,6 +817,10 @@ impl Workspace {
         }
         // (Mid-⌃Tab: the walk ends here, where it was.)
         self.switching = None;
+        // A new file being named, closed: no name asked for any more.
+        if self.naming_editor() == Some(&self.tabs[ix].editor) {
+            self.file_naming = None;
+        }
         // The file `null --wait` was for, closed (its last copy): done, the one waiting goes
         // on, once the rest is asked about as quitting does.
         let path = self.tabs[ix].editor.read(cx).path().map(Path::to_path_buf);

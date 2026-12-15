@@ -22,19 +22,19 @@ fn fenced_lines(rope: &ropey::Rope) -> Vec<bool> {
     let mut fence: Option<String> = None;
     // The text once, its lines as the editor counts them: no copy of each line.
     let text = rope.to_string();
-    crate::markdown_view::buffer_lines(&text)
+    crate::markdown::view::buffer_lines(&text)
         .into_iter()
         .map(|line| {
             let start = line.trim_start_matches(' ');
             match &fence {
                 Some(open) => {
-                    if crate::markdown_view::closes(start, open) {
+                    if crate::markdown::view::closes(start, open) {
                         fence = None;
                     }
                     true
                 }
                 None => {
-                    fence = crate::markdown_view::fence_of(start).map(str::to_string);
+                    fence = crate::markdown::view::fence_of(start).map(str::to_string);
                     fence.is_some()
                 }
             }
@@ -67,7 +67,7 @@ impl Editor {
         if !self.is_markdown() {
             return false;
         }
-        let mut fences = self.fences.borrow_mut();
+        let mut fences = self.cached.fences.borrow_mut();
         let version = self.buffer.version();
         if fences.as_ref().is_none_or(|(v, _)| *v != version) {
             *fences = Some((version, fenced_lines(self.buffer.rope())));

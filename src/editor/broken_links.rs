@@ -17,7 +17,7 @@ const CHOICES: usize = 5;
 
 /// The `#anchors` a Markdown text's headings make (`## Get started` → `get-started`).
 fn anchors(text: &str) -> Vec<String> {
-    crate::markdown_view::headings(text).into_iter().map(|(_, _, anchor)| anchor).collect()
+    crate::markdown::view::headings(text).into_iter().map(|(_, _, anchor)| anchor).collect()
 }
 
 impl Editor {
@@ -28,17 +28,17 @@ impl Editor {
 
     /// The file a link names (`%20` read as a space), from this file's folder.
     fn linked_file(&self, written: &str) -> Option<PathBuf> {
-        let path = crate::markdown_links::decoded(written);
+        let path = crate::markdown::links::decoded(written);
         // From the site's root (`/docs/a.md`): where that is isn't known here.
         if path.is_empty() || path.starts_with('/') {
             return None;
         }
-        Some(crate::markdown_links::tidy(&self.link_folder()?.join(path)))
+        Some(crate::markdown::links::tidy(&self.link_folder()?.join(path)))
     }
 
     /// Whether a file is there, remembered a moment so drawing doesn't ask the disk each frame.
     fn exists(&self, path: &Path) -> bool {
-        let mut known = self.link_targets.borrow_mut();
+        let mut known = self.cached.link_targets.borrow_mut();
         if let Some((there, when)) = known.get(path)
             && when.elapsed() < KNOWN_FOR
         {
@@ -59,7 +59,7 @@ impl Editor {
 
     /// `f` given this file's anchors, without copying them (drawing asks for each `#link`).
     fn with_anchors<T>(&self, f: impl FnOnce(&[String]) -> T) -> T {
-        let mut cache = self.anchors.borrow_mut();
+        let mut cache = self.cached.anchors.borrow_mut();
         let version = self.buffer.version();
         if cache.as_ref().is_none_or(|(v, _)| *v != version) {
             *cache = Some((version, anchors(&self.buffer.to_string())));
@@ -83,13 +83,13 @@ impl Editor {
         if !self.is_markdown() || self.path.is_none() || self.in_fence(line) {
             return Vec::new();
         }
-        let code = crate::markdown_links::code_spans(text);
-        crate::markdown_links::targets(text)
+        let code = crate::markdown::links::code_spans(text);
+        crate::markdown::links::targets(text)
             .into_iter()
             .chain(text.match_indices("](#").filter(|(at, _)| !code.iter().any(|c| c.contains(at))).map(|(at, _)| {
                 let start = at + 2;
                 let end = text[start..].find([')', ' ']).map_or(text.len(), |e| start + e);
-                crate::markdown_links::Target { line: 0, start, text: &text[start..end] }
+                crate::markdown::links::Target { line: 0, start, text: &text[start..end] }
             }))
             .filter(|t| self.link_is_broken(t.text))
             .map(|t| t.start..t.start + t.text.len())
@@ -155,7 +155,7 @@ impl Editor {
             None => ("", path),
         };
         let Some(here) = self.link_folder() else { return Vec::new() };
-        let folder = crate::markdown_links::tidy(&here.join(folder_written.replace("%20", " ")));
+        let folder = crate::markdown::links::tidy(&here.join(folder_written.replace("%20", " ")));
         let (folder, prefix) = if folder.is_dir() { (folder, folder_written) } else { (here, "") };
         let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
         let names: Vec<String> = entries

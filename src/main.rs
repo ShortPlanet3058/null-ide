@@ -4,13 +4,7 @@
 // for what they print).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod acp;
 mod ai;
-mod ai_agent;
-mod ai_context;
-mod ai_drawer;
-mod ai_task;
-mod ai_usage;
 mod askpass;
 mod assets;
 mod basic_syntax;
@@ -19,9 +13,7 @@ mod clipboard_history;
 mod code_notes;
 mod color_panel;
 mod colors;
-mod commit_page;
 mod crash;
-mod dap;
 mod debugger;
 mod download;
 mod drawing;
@@ -29,7 +21,6 @@ mod editor;
 mod element;
 mod emmet;
 mod encoding;
-mod extension_code;
 mod extensions;
 mod features;
 mod file_icons;
@@ -40,32 +31,21 @@ mod fonts;
 mod fs_ops;
 mod fuzzy;
 mod git;
-mod git_view;
-mod github;
-mod github_page;
 mod highlight;
-mod html_markdown;
 mod i18n;
 mod instance;
 mod json_format;
 mod key_prompt;
 mod keymap;
 mod languages;
-mod launch;
 mod live_preview;
 mod local_history;
 mod lsp;
-mod lsp_store;
 mod markdown;
-mod markdown_html;
-mod markdown_links;
-mod markdown_view;
 mod math;
 mod menus;
 mod modal;
-mod node_runtime;
 mod notebook;
-mod ollama;
 mod outline;
 mod palette;
 mod pdf_view;
@@ -82,8 +62,6 @@ mod remote;
 mod report;
 mod roots;
 mod search;
-mod server_log;
-mod servers;
 mod session;
 mod settings;
 mod settings_panel;
@@ -95,9 +73,6 @@ mod svg_image;
 mod system_clipboard;
 mod tasks;
 mod terminal;
-mod terminal_ai;
-mod terminal_links;
-mod terminal_watch;
 mod test_at;
 mod text_input;
 mod theme;
@@ -776,7 +751,7 @@ fn main() {
         menus::set(cx);
         // The Ollama Null started (see `ollama`) goes with it.
         cx.on_app_quit(|cx| {
-            ollama::stop();
+            ai::ollama::stop();
             instance::forget();
             updates::keep_windows(
                 cx.windows()

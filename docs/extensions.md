@@ -39,6 +39,7 @@ You can write comments in it (`//`), as in Null's settings file.
 | `id` | required | Lowercase letters, digits, `-` and `.` (`zig`, `acme.solarized`). It is also the folder's name once installed. Installing an extension with the same id replaces the old one. |
 | `name`, `version` | required | Shown in Settings. |
 | `description`, `author`, `repository` | | Shown in Settings. `repository` is the page that the **Page** button opens. |
+| `needs` | | The oldest Null it works with: `"0.4"`. An older Null doesn't install it, and says which version it needs. Leave it out if any Null with extensions will do. |
 | `themes` | | Each theme's name and its file: `{ "Zig Night": "themes/zig-night.json" }`. |
 | `snippets` | | Snippet files in VS Code's format: `<language>.json` for one language, or `*.code-snippets` with a `scope`. |
 | `languages` | | Languages Null has no grammar for. See below. |
@@ -193,12 +194,17 @@ isn't run. It's stopped after about a second's worth of work, or if it wants mor
 The request:
 
 ```json
-{ "command": "base64-encode", "text": "hello", "selection": true,
+{ "api": 1, "command": "base64-encode", "text": "hello", "selection": true,
   "file": "notes.md", "language": "Markdown" }
 ```
 
 `selection` says whether `text` is the selection or the whole file. `file` is the
 file's name, without its folder (`null` for a file never saved).
+
+`api` is the version of the request and the answer. Version 1 keeps working: anything Null
+adds later comes as a new field, so read the fields you use and ignore the others. A
+change that couldn't be made that way would be a version 2, sent only to code that says
+it reads it.
 
 The answer has any of these:
 

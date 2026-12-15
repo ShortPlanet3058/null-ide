@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.2
+
+- ⌘N asks for the new file's name right away, in its tab, next to the file you're in:
+  the language follows as you type it (colours, snippets, language server), Return names
+  it (written when you save, with no dialog; folders in the name are made then), Esc takes
+  it back. A name already there is said at once. Double-click the tab of one not saved yet
+  to name it again.
+- Rename a file from its tab: double-click its name (or Rename… in its menu), type, Return.
+  It's renamed on disk, and what names it follows, as a rename in the files does;
+  "folder/name" moves it there. Esc leaves it as it was. (A tab still only previewed is
+  kept by a double-click, as before.)
+- Duplicate (a tab's menu, ⌘K "Duplicate File…"): a copy of the file, unsaved edits too, in
+  a new tab beside it, its name asked for ("main copy.rs" to type over). In the files,
+  Duplicate asks for the copy's name at once too.
+- ⌘P makes files: type a name no file has (`src/parser/lexer.rs`) and "Create" is the last
+  row: the file opens named, in its language, written when you save.
+- ⌘P reads places pasted from a terminal as each tool prints them: `./a.rs:12`,
+  `a.c:12:5: error: …`, `--> src/main.rs:42:9`, `File "a.py", line 88`, `A.cs(14,7)`,
+  `at f (src/App.tsx:31:12)`, and whole paths inside the project.
+- Saving automatically "when leaving the file" (Settings → Editor, off unless you turn it
+  on) counts going into the terminal as leaving: what you run there sees the file as
+  shown. New files named with ⌘N save that way too once typed in (an empty one isn't
+  written), and never by asking.
+- For extension makers: `"needs": "0.4"` in extension.json says the oldest Null an
+  extension works with (an older one doesn't install it, and says so), and each request to
+  an extension's code carries `"api": 1`, the version of what it's sent (docs/extensions.md).
+- Inside: the code is laid out by topic (the window, the editor, Settings, the palette and
+  extensions in folders of their own; the AI, Markdown, terminal, Git, language server and
+  debugger files grouped), and extensions read again no longer take more memory.
+- A quote that closes a string opened right after a letter (Python's f"…", r"…") is typed
+  alone, no longer with a second one.
+
 ## 0.3.1
 
 - Null in French, further: questions in dialogs and their buttons, error messages (the

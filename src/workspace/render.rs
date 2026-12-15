@@ -27,7 +27,7 @@ impl Render for Workspace {
                 if e.is_prose() { settings.wrap_prose } else { settings.word_wrap_for(e.language_name()) }
             });
             // (Focus mode hides the terminal: the menu would show it.)
-            let terminal_open = self.terminal_open.on && !self.focus_mode;
+            let terminal_open = self.terminal_panel.open.on && !self.focus_mode;
             let shown = menus::InFront { wrapping, terminal_open: Some(terminal_open) };
             menus::in_front(shown, cx);
         }
@@ -41,7 +41,7 @@ impl Render for Workspace {
         let (chrome, fading) = self.chrome.value(FADE_IN, FADE_OUT);
         let (sidebar, sliding) = self.sidebar.value(SIDEBAR_SLIDE, SIDEBAR_SLIDE);
         let (searching, switching) = self.sidebar_search.value(SIDEBAR_SLIDE, SIDEBAR_SLIDE);
-        let (terminal_shown, terminal_sliding) = self.terminal_open.value(TERMINAL_SLIDE, TERMINAL_SLIDE);
+        let (terminal_shown, terminal_sliding) = self.terminal_panel.open.value(TERMINAL_SLIDE, TERMINAL_SLIDE);
         if fading || sliding || switching || terminal_sliding {
             window.request_animation_frame();
         }
@@ -226,7 +226,8 @@ impl Render for Workspace {
                 // As dragged, or maximized: all the room but a little of the code's.
                 // (The bars above and below grow with the interface.)
                 let room = f32::from(window.viewport_size().height) - ui::zoomed(170., cx);
-                let full = if self.terminal_maximized { room } else { self.terminal_height.min(room) }.max(80.);
+                let full =
+                    if self.terminal_panel.maximized { room } else { self.terminal_panel.height.min(room) }.max(80.);
                 (!self.focus_mode).then(|| self.render_terminal_panel(full * terminal_shown, full, cx)).flatten()
             }
         };
@@ -584,12 +585,12 @@ impl Render for Workspace {
                 .text_size(px(ui::T_SM))
                 .text_color(theme.muted)
                 .opacity(opacity)
-                .children(self.branch.clone().map(|branch| {
+                .children(self.repo.branch.clone().map(|branch| {
                     // The branch (a click switches it), and how many files changed (a click lists them).
                     // (With the sidebar out, its Git tab says how many already: said once.)
                     // (With conflicts the tab counts only those: the total stays here.)
-                    let conflicts = self.git_status.iter().any(|(_, s)| *s == git::FileStatus::Conflicted);
-                    let changed = if self.sidebar.on && !conflicts { 0 } else { self.git_status.len() };
+                    let conflicts = self.repo.status.iter().any(|(_, s)| *s == git::FileStatus::Conflicted);
+                    let changed = if self.sidebar.on && !conflicts { 0 } else { self.repo.status.len() };
                     div()
                         .flex()
                         .flex_none()
@@ -612,7 +613,7 @@ impl Render for Workspace {
                                 })),
                         )
                         // Commits to push and to pull, when there are: a click does it.
-                        .children(self.sync.filter(|&(ahead, _)| ahead > 0).map(|(ahead, _)| {
+                        .children(self.repo.sync.filter(|&(ahead, _)| ahead > 0).map(|(ahead, _)| {
                             div()
                                 .id("to-push")
                                 .cursor_pointer()
@@ -631,7 +632,7 @@ impl Render for Workspace {
                                     this.push_branch(&PushBranch, window, cx)
                                 }))
                         }))
-                        .children(self.sync.filter(|&(_, behind)| behind > 0).map(|(_, behind)| {
+                        .children(self.repo.sync.filter(|&(_, behind)| behind > 0).map(|(_, behind)| {
                             div()
                                 .id("to-pull")
                                 .cursor_pointer()
@@ -779,7 +780,7 @@ impl Render for Workspace {
                         .tooltip(ui::tip("Show the terminal", Some(Box::new(ToggleTerminal))))
                         .active(|s| s.opacity(0.7))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.active_terminal = ix;
+                            this.terminal_panel.active = ix;
                             this.toggle_terminal(&ToggleTerminal, window, cx);
                         }))
                 }))
@@ -1098,7 +1099,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::import_vs_code_settings))
             .on_action(cx.listener(Self::show_changes))
             .on_action(cx.listener(Self::leave_search))
-            .on_action(cx.listener(|this, _: &DebugAgain, window, cx| match this.debugged_test.clone() {
+            .on_action(cx.listener(|this, _: &DebugAgain, window, cx| match this.debug_panel.test.clone() {
                 Some(test) => this.debug_rust_test(test, cx),
                 None => this.start_debugging(&StartDebugging, window, cx),
             }))
@@ -1131,14 +1132,14 @@ impl Render for Workspace {
                 cx.listener(|this, _: &StepOut, _, cx| this.debugger.update(cx, |d, cx| d.resume("stepOut", cx))),
             )
             .on_action(cx.listener(|this, _: &AddWatch, _, cx| {
-                let expression = this.debug_watch.read(cx).text().to_string();
+                let expression = this.debug_panel.watch.read(cx).text().to_string();
                 this.debugger.update(cx, |d, cx| d.add_watch(&expression, cx));
-                this.debug_watch.update(cx, |input, cx| input.set_text("", cx));
+                this.debug_panel.watch.update(cx, |input, cx| input.set_text("", cx));
             }))
             .on_action(cx.listener(|this, _: &EvaluateInDebugger, _, cx| {
-                let expression = this.debug_console.read(cx).text().to_string();
+                let expression = this.debug_panel.console.read(cx).text().to_string();
                 this.debugger.update(cx, |d, cx| d.evaluate(&expression, cx));
-                this.debug_console.update(cx, |input, cx| input.set_text("", cx));
+                this.debug_panel.console.update(cx, |input, cx| input.set_text("", cx));
             }))
             .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::next_terminal))
@@ -1146,6 +1147,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::rename_terminal))
             .on_action(cx.listener(Self::confirm_terminal_name))
             .on_action(cx.listener(Self::cancel_terminal_name))
+            .on_action(cx.listener(Self::confirm_file_name))
+            .on_action(cx.listener(Self::cancel_file_name))
+            .on_action(cx.listener(|this, _: &DuplicateFile, window, cx| {
+                if let Some(editor) = this.active_editor().cloned() {
+                    this.duplicate_tab(&editor, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::next_problem))
             .on_action(
                 cx.listener(|_, _: &ToggleSymbolMarks, _, cx| {
@@ -1223,22 +1231,22 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RunAllTests, window, cx| this.run_tests_by_keys(false, window, cx)))
             .on_action(cx.listener(|this, _: &RunFailedTests, window, cx| this.run_tests_by_keys(true, window, cx)))
             .on_action(cx.listener(|this, _: &StopJoining, window, cx| {
-                if this.joining.is_some() {
+                if this.repo.joining.is_some() {
                     this.stop_joining(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &FinishJoining, window, cx| {
-                if this.joining.is_some() {
+                if this.repo.joining.is_some() {
                     this.finish_joining(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusDebugPanel, window, cx| {
-                window.focus(&this.debug_focus);
+                window.focus(&this.debug_panel.focus);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseDebugPanel, window, cx| {
                 this.debugger.update(cx, |d, cx| d.stop(cx));
-                this.debug_panel_open = false;
+                this.debug_panel.open = false;
                 this.focus_main(window, cx);
                 cx.notify();
             }))
@@ -1383,8 +1391,8 @@ impl Render for Workspace {
                                     let height = f32::from(event.bounds.bottom() - event.event.position.y);
                                     // (As the drawing has it: some of the code always shows.)
                                     let most = f32::from(event.bounds.size.height) - 100.;
-                                    this.terminal_height = height.clamp(80., most.max(80.));
-                                    this.terminal_maximized = false;
+                                    this.terminal_panel.height = height.clamp(80., most.max(80.));
+                                    this.terminal_panel.maximized = false;
                                     this.schedule_session_save(cx);
                                     cx.notify();
                                 },
@@ -1443,8 +1451,8 @@ impl Render for Workspace {
             .children(welcome.map(|welcome| {
                 div().absolute().top_0().left_0().size_full().occlude().child(welcome).into_any_element()
             }))
-            .children(self.notice.as_ref().map(|(message, _)| {
-                let click = self.notice_click.as_ref().map(|a| a.boxed_clone());
+            .children(self.notices.shown.as_ref().map(|(message, _)| {
+                let click = self.notices.click.as_ref().map(|a| a.boxed_clone());
                 div().absolute().bottom(px(44.)).left_0().w_full().flex().justify_center().child(
                     div()
                         .id("notice")

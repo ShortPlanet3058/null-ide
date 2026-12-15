@@ -274,25 +274,30 @@ fn trim_overlap(before: &str, after: &str, completion: &str) -> String {
 impl Editor {
     /// The ghost's first line (drawn after the caret) and the lines below it.
     pub fn ghost_text(&self) -> Option<(&str, &[String])> {
-        let ghost = self.ghost.as_ref()?;
+        let ghost = self.assisting.ghost.as_ref()?;
         let (first, rest) = ghost.lines.split_first()?;
         Some((first.as_str(), rest))
     }
 
     pub fn ghost_line(&self) -> Option<usize> {
-        self.ghost.as_ref().map(|g| self.buffer.point(g.offset).0)
+        self.assisting.ghost.as_ref().map(|g| self.buffer.point(g.offset).0)
     }
 
     /// Drops a ghost that no longer matches the caret or the text.
     pub(super) fn check_ghost(&mut self) {
-        if self.ghost.as_ref().is_some_and(|g| g.offset != self.selection.head || g.version != self.buffer.version()) {
-            self.ghost = None;
+        if self
+            .assisting
+            .ghost
+            .as_ref()
+            .is_some_and(|g| g.offset != self.selection.head || g.version != self.buffer.version())
+        {
+            self.assisting.ghost = None;
             self.rebuild_blocks();
         }
     }
 
     fn set_ghost(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
-        self.ghost = (!lines.iter().all(|l| l.is_empty()))
+        self.assisting.ghost = (!lines.iter().all(|l| l.is_empty()))
             .then(|| Ghost::new(self.selection.head, self.buffer.version(), lines));
         self.rebuild_blocks();
         cx.notify();
@@ -301,7 +306,7 @@ impl Editor {
     /// Called just before typing `text`: if it's what the suggestion shows next, the
     /// suggestion stays, minus those characters. Returns whether it did.
     pub(super) fn type_into_ghost(&mut self, text: &str) -> Option<Ghost> {
-        let ghost = self.ghost.take()?;
+        let ghost = self.assisting.ghost.take()?;
         let first = ghost.lines.first()?;
         (ghost.offset == self.selection.head
             && self.selection.is_empty()
@@ -331,18 +336,22 @@ impl Editor {
     }
 
     pub(super) fn schedule_ghost(&mut self, kept: Option<Ghost>, cx: &mut Context<Self>) {
-        self.ghost_task = None;
+        self.assisting.ghost_task = None;
         let ai_settings = cx.global::<Settings>().ai.clone();
         // (AI switched off: its suggestions too, whatever their own switch says.)
         if !ai_settings.completions || !ai_settings.enabled {
             return;
         }
-        if !self.selection.is_empty() || self.multi_cursor() || self.completion.is_some() || self.prompt.is_some() {
+        if !self.selection.is_empty()
+            || self.multi_cursor()
+            || self.completion.is_some()
+            || self.assisting.prompt.is_some()
+        {
             return;
         }
         if let Some(mut ghost) = kept.filter(|g| g.lines.iter().any(|l| !l.is_empty())) {
             ghost.version = self.buffer.version();
-            self.ghost = Some(ghost);
+            self.assisting.ghost = Some(ghost);
             self.rebuild_blocks();
             return cx.notify();
         }
@@ -360,7 +369,7 @@ impl Editor {
 
         // 1. Something known right away: what was suggested here before, or a name from the file.
         let key = self.ghost_cache_key();
-        if let Some(lines) = self.ghost_cache.iter().rev().find(|(k, _)| *k == key).map(|(_, l)| l.clone()) {
+        if let Some(lines) = self.assisting.ghost_cache.iter().rev().find(|(k, _)| *k == key).map(|(_, l)| l.clone()) {
             return self.set_ghost(lines, cx);
         }
         let word = typed_word(&before);
@@ -368,8 +377,8 @@ impl Editor {
             && let Some(name) = self.best_name_near(word)
         {
             self.set_ghost(vec![name[word.len()..].to_string()], cx);
-        } else if self.ghost.is_some() {
-            self.ghost = None;
+        } else if self.assisting.ghost.is_some() {
+            self.assisting.ghost = None;
             self.rebuild_blocks();
         }
 
@@ -377,7 +386,7 @@ impl Editor {
         // tool: they take seconds to start, too slow for this).
         let Some(ai_settings) = ai_settings.for_suggestions() else { return };
         // (Not a file that holds secrets: what's typed there isn't sent.)
-        if self.path.as_deref().is_some_and(crate::ai_context::holds_secrets) {
+        if self.path.as_deref().is_some_and(crate::ai::context::holds_secrets) {
             return;
         }
         let use_fill = ai::fim_available(&ai_settings) && !fill_failed(&ai_settings);
@@ -387,7 +396,7 @@ impl Editor {
         // What's sent (the file around, the project's names) put together once typing
         // pauses, not on every keystroke.
         let (offset, version) = (self.selection.head, self.buffer.version());
-        self.ghost_task = Some(cx.spawn(async move |this, cx| {
+        self.assisting.ghost_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             this.update(cx, |this, cx| {
                 if this.selection.head != offset || this.buffer.version() != version {
@@ -532,7 +541,7 @@ impl Editor {
         waited: bool,
         cx: &mut Context<Self>,
     ) {
-        self.ghost_task = Some(cx.spawn(async move |this, cx| {
+        self.assisting.ghost_task = Some(cx.spawn(async move |this, cx| {
             if !another && !waited {
                 cx.background_executor().timer(PAUSE).await;
             }
@@ -603,7 +612,7 @@ impl Editor {
                             this.add_alternative(lines, cx);
                         } else {
                             this.set_ghost(lines.clone(), cx);
-                            if let Some(ghost) = &mut this.ghost {
+                            if let Some(ghost) = &mut this.assisting.ghost {
                                 ghost.request = Some(request.clone());
                             }
                             if done {
@@ -624,15 +633,15 @@ impl Editor {
     }
 
     fn remember_suggestion(&mut self, key: String, lines: Vec<String>) {
-        self.ghost_cache.retain(|(k, _)| *k != key);
-        self.ghost_cache.push((key, lines));
-        if self.ghost_cache.len() > CACHE_SIZE {
-            self.ghost_cache.remove(0);
+        self.assisting.ghost_cache.retain(|(k, _)| *k != key);
+        self.assisting.ghost_cache.push((key, lines));
+        if self.assisting.ghost_cache.len() > CACHE_SIZE {
+            self.assisting.ghost_cache.remove(0);
         }
     }
 
     fn add_alternative(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
-        let Some(ghost) = &mut self.ghost else { return };
+        let Some(ghost) = &mut self.assisting.ghost else { return };
         if ghost.alternatives.contains(&lines) {
             return;
         }
@@ -699,8 +708,8 @@ impl Editor {
     }
 
     fn accept_ghost(&mut self, _: &AcceptGhost, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(ghost) = self.ghost.take() else { return };
-        self.ghost_task = None;
+        let Some(ghost) = self.assisting.ghost.take() else { return };
+        self.assisting.ghost_task = None;
         let text = ghost.lines.join("\n");
         self.edit(ghost.offset..ghost.offset, &text, EditKind::Other, cx);
         self.rebuild_blocks();
@@ -708,15 +717,15 @@ impl Editor {
 
     /// Takes the first part of the suggestion; the rest stays suggested.
     fn accept_part(&mut self, take: fn(&str) -> &str, cx: &mut Context<Self>) {
-        let Some(ghost) = self.ghost.take() else { return };
+        let Some(ghost) = self.assisting.ghost.take() else { return };
         let text = ghost.lines.join("\n");
         let piece = take(&text).to_string();
         let rest = text[piece.len()..].to_string();
-        self.ghost_task = None;
+        self.assisting.ghost_task = None;
         self.edit(ghost.offset..ghost.offset, &piece, EditKind::Typing, cx);
         if !rest.is_empty() {
             let lines = rest.split('\n').map(str::to_string).collect();
-            self.ghost = Some(Ghost::new(ghost.offset + piece.chars().count(), self.buffer.version(), lines));
+            self.assisting.ghost = Some(Ghost::new(ghost.offset + piece.chars().count(), self.buffer.version(), lines));
         }
         self.rebuild_blocks();
         cx.notify();
@@ -732,7 +741,7 @@ impl Editor {
 
     /// ⌥⇥: the next option seen here, or a new one from the AI.
     pub(super) fn next_ghost(&mut self, _: &NextGhost, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(ghost) = &mut self.ghost else { return };
+        let Some(ghost) = &mut self.assisting.ghost else { return };
         if ghost.current + 1 < ghost.alternatives.len() {
             ghost.current += 1;
             ghost.lines = ghost.alternatives[ghost.current].clone();
@@ -745,7 +754,7 @@ impl Editor {
     }
 
     pub(super) fn previous_ghost(&mut self, _: &PreviousGhost, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(ghost) = &mut self.ghost else { return };
+        let Some(ghost) = &mut self.assisting.ghost else { return };
         if ghost.current > 0 {
             ghost.current -= 1;
             ghost.lines = ghost.alternatives[ghost.current].clone();
@@ -755,8 +764,8 @@ impl Editor {
     }
 
     fn dismiss_ghost(&mut self, _: &DismissGhost, _: &mut Window, cx: &mut Context<Self>) {
-        self.ghost = None;
-        self.ghost_task = None;
+        self.assisting.ghost = None;
+        self.assisting.ghost_task = None;
         self.rebuild_blocks();
         cx.notify();
     }

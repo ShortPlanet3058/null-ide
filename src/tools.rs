@@ -245,7 +245,7 @@ pub fn search_dirs() -> Vec<PathBuf> {
         dirs.push(data.join("servers/bin"));
         dirs.push(data.join("servers/dotnet"));
     }
-    dirs.extend(crate::node_runtime::bin_dir());
+    dirs.extend(crate::lsp::node::bin_dir());
     dirs
 }
 

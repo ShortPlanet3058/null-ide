@@ -3,13 +3,25 @@
 
 use super::{Editor, EditorEvent, Selection};
 use crate::lsp::path_for;
-use crate::lsp_store::{LspStore, Readiness};
+use crate::lsp::store::{LspStore, Readiness};
 use crate::markdown;
 use gpui::{App, Context, Entity};
 use lsp_types::{DiagnosticSeverity, HoverContents, MarkedString, Position, TextDocumentContentChangeEvent};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
+
+/// The hover card's coming and going: the word it's for, its timers, and where the pointer and keys are.
+pub(super) struct HoverState {
+    pub(super) word: Option<std::ops::Range<usize>>,
+    pub(super) task: Option<gpui::Task<()>>,
+    pub(super) close_task: Option<gpui::Task<()>>,
+    pub(super) mouse_in_card: bool,
+    /// Opened from the keyboard (or as a notice): the mouse doesn't close it.
+    pub(super) from_keyboard: bool,
+    /// Typing with Alt held (e.g. Alt+arrows) hides the card until Alt is released.
+    pub(super) suppressed: bool,
+}
 
 /// Alt over a word this long shows its card.
 const HOVER_DELAY: Duration = Duration::from_millis(80);
@@ -222,7 +234,7 @@ impl Editor {
         let lsp = lsp.read(cx);
         // (This file's own: another file's problems changing doesn't change these.)
         let key = (lsp.diagnostics_version_of(path), self.buffer.revision());
-        if let Some((k, problems)) = &*self.problems_cache.borrow()
+        if let Some((k, problems)) = &*self.cached.problems.borrow()
             && *k == key
         {
             return problems.clone();
@@ -299,7 +311,7 @@ impl Editor {
                 })
                 .collect(),
         );
-        *self.problems_cache.borrow_mut() = Some((key, problems.clone()));
+        *self.cached.problems.borrow_mut() = Some((key, problems.clone()));
         problems
     }
 
@@ -361,17 +373,17 @@ impl Editor {
     pub(super) fn show_notice(&mut self, offset: usize, message: String, cx: &mut Context<Self>) {
         let message = crate::i18n::t(message).to_string();
         let word = self.word_at(offset);
-        self.hover_word = Some(word.clone());
+        self.hovering.word = Some(word.clone());
         self.hover = Some(HoverCard {
             range: word.clone(),
             diagnostics: Vec::new(),
             blocks: vec![HoverBlock { code: false, text: message }],
             image: None,
         });
-        self.hover_task = Some(cx.spawn(async move |this, cx| {
+        self.hovering.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             this.update(cx, |this, cx| {
-                if this.hover_word.as_ref() == Some(&word) && !this.mouse_in_card {
+                if this.hovering.word.as_ref() == Some(&word) && !this.hovering.mouse_in_card {
                     this.close_hover(cx);
                 }
             })
@@ -383,7 +395,7 @@ impl Editor {
     /// Underlines what's under the mouse while Cmd/Ctrl is held, to show it can be clicked:
     /// a web address or a file's path, or a name to go to the definition of.
     fn update_link(&mut self, cx: &mut Context<Self>) {
-        let offset = self.secondary_held.then(|| self.text_under_mouse()).flatten();
+        let offset = self.mouse.secondary_held.then(|| self.text_under_mouse()).flatten();
         let link = offset.and_then(|offset| self.link_under(offset).map(|(range, _)| range)).or_else(|| {
             offset
                 .filter(|_| self.lsp.is_some())
@@ -405,14 +417,14 @@ impl Editor {
         self.update_link(cx);
         let under = self.text_under_mouse();
 
-        if self.hover.is_some() && !self.hover_from_keyboard {
-            if self.mouse_in_card || self.is_on_hovered_word(under) {
-                self.hover_close_task = None;
-            } else if self.hover_close_task.is_none() {
-                self.hover_close_task = Some(cx.spawn(async move |this, cx| {
+        if self.hover.is_some() && !self.hovering.from_keyboard {
+            if self.hovering.mouse_in_card || self.is_on_hovered_word(under) {
+                self.hovering.close_task = None;
+            } else if self.hovering.close_task.is_none() {
+                self.hovering.close_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(HOVER_GRACE).await;
                     this.update(cx, |this, cx| {
-                        if !this.mouse_in_card && !this.is_on_hovered_word(this.text_under_mouse()) {
+                        if !this.hovering.mouse_in_card && !this.is_on_hovered_word(this.text_under_mouse()) {
                             this.close_hover(cx);
                         }
                     })
@@ -421,20 +433,20 @@ impl Editor {
             }
         }
 
-        if self.alt_held && !self.hover_suppressed && !self.mouse_in_card {
+        if self.mouse.alt_held && !self.hovering.suppressed && !self.hovering.mouse_in_card {
             match under {
                 Some(offset) => {
                     // Switching to another word waits a little, so crossing words on the
                     // way to the card doesn't replace it.
                     let delay = if self.hover.is_some() { HOVER_SWITCH_DELAY } else { HOVER_DELAY };
-                    self.hover_from_keyboard = false;
+                    self.hovering.from_keyboard = false;
                     self.request_hover(offset, delay, cx);
                 }
                 // Over blank space: forget a pending switch, keep what's shown.
                 None => {
-                    if self.hover_word != self.hover.as_ref().map(|h| h.range.clone()) {
-                        self.hover_task = None;
-                        self.hover_word = self.hover.as_ref().map(|h| h.range.clone());
+                    if self.hovering.word != self.hover.as_ref().map(|h| h.range.clone()) {
+                        self.hovering.task = None;
+                        self.hovering.word = self.hover.as_ref().map(|h| h.range.clone());
                     }
                 }
             }
@@ -451,25 +463,25 @@ impl Editor {
     }
 
     pub(super) fn close_hover(&mut self, cx: &mut Context<Self>) {
-        if self.hover.is_some() || self.hover_word.is_some() {
+        if self.hover.is_some() || self.hovering.word.is_some() {
             self.hover = None;
-            self.hover_word = None;
-            self.hover_task = None;
-            self.hover_close_task = None;
-            self.hover_from_keyboard = false;
-            self.mouse_in_card = false;
+            self.hovering.word = None;
+            self.hovering.task = None;
+            self.hovering.close_task = None;
+            self.hovering.from_keyboard = false;
+            self.hovering.mouse_in_card = false;
             cx.notify();
         }
     }
 
     /// Called as the mouse enters or leaves the card.
     pub(super) fn set_mouse_in_card(&mut self, inside: bool, cx: &mut Context<Self>) {
-        self.mouse_in_card = inside;
+        self.hovering.mouse_in_card = inside;
         if inside {
             // Reaching the card cancels a pending switch to a word crossed on the way.
-            self.hover_task = None;
-            self.hover_word = self.hover.as_ref().map(|h| h.range.clone());
-            self.hover_close_task = None;
+            self.hovering.task = None;
+            self.hovering.word = self.hover.as_ref().map(|h| h.range.clone());
+            self.hovering.close_task = None;
         } else {
             self.update_hover(cx);
         }
@@ -483,8 +495,8 @@ impl Editor {
         } else {
             offset.saturating_sub(1)
         };
-        self.hover_word = None;
-        self.hover_from_keyboard = true;
+        self.hovering.word = None;
+        self.hovering.from_keyboard = true;
         self.request_hover(offset, Duration::ZERO, cx);
     }
 
@@ -493,10 +505,10 @@ impl Editor {
             return;
         }
         let word = self.word_at(offset);
-        if self.hover_word.as_ref() == Some(&word) {
+        if self.hovering.word.as_ref() == Some(&word) {
             return;
         }
-        self.hover_word = Some(word.clone());
+        self.hovering.word = Some(word.clone());
         let mut diagnostics: Vec<(DiagnosticSeverity, String)> = self
             .problems(cx)
             .iter()
@@ -522,7 +534,7 @@ impl Editor {
             .iter()
             .find(|(local, _)| *local == name)
             .map(|(local, value)| HoverBlock { code: true, text: format!("{local} = {value}") });
-        self.hover_task = Some(cx.spawn(async move |this, cx| {
+        self.hovering.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let hover = match request {
                 Some(request) => request.await,
@@ -530,7 +542,7 @@ impl Editor {
             };
             this.update(cx, |this, cx| {
                 // The mouse may have moved on while the server answered.
-                if this.hover_word.as_ref() != Some(&word) {
+                if this.hovering.word.as_ref() != Some(&word) {
                     return;
                 }
                 let mut blocks = hover.map(|h| hover_blocks(h.contents)).unwrap_or_default();
@@ -539,12 +551,12 @@ impl Editor {
                 }
                 if blocks.is_empty() && diagnostics.is_empty() {
                     if this.hover.is_none() {
-                        this.hover_word = None;
+                        this.hovering.word = None;
                     }
                     return;
                 }
                 this.hover = Some(HoverCard { range: word, diagnostics, blocks, image: None });
-                this.hover_close_task = None;
+                this.hovering.close_task = None;
                 cx.notify();
             })
             .ok();
@@ -557,14 +569,14 @@ impl Editor {
         if !crate::preview::is_image(&path) {
             return false;
         }
-        if self.hover_word.as_ref() == Some(&range) {
+        if self.hovering.word.as_ref() == Some(&range) {
             return true;
         }
-        self.hover_word = Some(range.clone());
-        self.hover_task = Some(cx.spawn(async move |this, cx| {
+        self.hovering.word = Some(range.clone());
+        self.hovering.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |this, cx| {
-                if this.hover_word.as_ref() != Some(&range) {
+                if this.hovering.word.as_ref() != Some(&range) {
                     return;
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -573,7 +585,7 @@ impl Editor {
                     .map_or(name.clone(), |p| format!("{name} · {}", p.summary()));
                 this.hover =
                     Some(HoverCard { range, diagnostics: Vec::new(), blocks: Vec::new(), image: Some((path, about)) });
-                this.hover_close_task = None;
+                this.hovering.close_task = None;
                 cx.notify();
             })
             .ok();
@@ -596,8 +608,8 @@ impl Editor {
 
     /// Where the symbol at the caret's type is defined, or where it's implemented: one
     /// place is gone to, several are listed.
-    pub(super) fn go_to_target(&mut self, target: crate::lsp_store::Target, cx: &mut Context<Self>) {
-        use crate::lsp_store::Target;
+    pub(super) fn go_to_target(&mut self, target: crate::lsp::store::Target, cx: &mut Context<Self>) {
+        use crate::lsp::store::Target;
         let offset = self.selection.head;
         if let Some(message) = self.not_ready_message(cx) {
             return self.show_notice(offset, message, cx);
@@ -786,8 +798,8 @@ impl Editor {
                     return this.show_notice(offset, "No macro to expand here.".into(), cx);
                 };
                 let word = this.word_at(offset);
-                this.hover_word = Some(word.clone());
-                this.hover_from_keyboard = true;
+                this.hovering.word = Some(word.clone());
+                this.hovering.from_keyboard = true;
                 this.hover = Some(HoverCard {
                     range: word,
                     diagnostics: Vec::new(),
@@ -833,8 +845,8 @@ impl Editor {
                 let Some(text) = text else { return this.show_notice(offset, "Couldn't read it.".into(), cx) };
                 let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let word = this.word_at(offset);
-                this.hover_word = Some(word.clone());
-                this.hover_from_keyboard = true;
+                this.hovering.word = Some(word.clone());
+                this.hovering.from_keyboard = true;
                 this.hover = Some(HoverCard {
                     range: word,
                     diagnostics: Vec::new(),
@@ -900,6 +912,7 @@ pub fn hover_blocks(contents: HoverContents) -> Vec<HoverBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use lsp_types::{MarkupContent, MarkupKind};
 
     fn insert(at: usize, len: usize) -> crate::buffer::Edit {

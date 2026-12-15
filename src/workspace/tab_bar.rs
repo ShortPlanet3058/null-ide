@@ -173,9 +173,14 @@ impl Workspace {
                     });
                     let tab_id = tab.editor.entity_id().as_u64();
                     let motion = cx.global::<Settings>().smooth_motion;
+                    // A new file being named: the field in place of its name.
+                    let naming = (self.naming_editor() == Some(&tab.editor))
+                        .then(|| self.render_file_naming(&theme, cx))
+                        .flatten();
                     div()
                         .id(("tab", ix))
-                        .when_some(path_tip, |t, tip| t.tooltip(ui::tip(tip, None)))
+                        // (Not over its name being typed: the path it had may be going.)
+                        .when_some(path_tip.filter(|_| naming.is_none()), |t, tip| t.tooltip(ui::tip(tip, None)))
                         .debug_selector(|| format!("tab {name}"))
                         .group(group)
                         // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
@@ -197,7 +202,7 @@ impl Workspace {
                             this.drop_tab(&dragged.editor, Some(ix), side, window, cx);
                         }))
                         .h(px(28.))
-                        .max_w(px(220.))
+                        .max_w(px(if naming.is_some() { 480. } else { 220. }))
                         .flex()
                         .flex_none()
                         .items_center()
@@ -210,40 +215,57 @@ impl Workspace {
                         .when(active && !lit_by_highlight, |tab| tab.bg(theme.hairline))
                         .when(resting && !lit_by_highlight, |tab| tab.bg(theme.hairline.opacity(0.45)))
                         .when(!shown, |tab| tab.hover(|s| s.bg(ui::hover(&theme))))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .children(logo)
-                                // Deleted on disk: struck through, until saved back.
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .when(missing, |d| d.line_through().text_color(theme.muted))
-                                        // Passing: slanted, until kept.
-                                        .when(passing, |d| d.italic())
-                                        .child(name),
-                                )
-                                // Can't be written (its permissions): a lock, faintly.
-                                .when(read_only, |d| {
-                                    d.child(
-                                        svg().path("icons/lock.svg").size(px(11.)).flex_none().text_color(theme.faint),
+                        .map(|tab| match naming {
+                            Some(field) => tab.child(field),
+                            None => tab.child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .children(logo)
+                                    // Deleted on disk: struck through, until saved back.
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .when(missing, |d| d.line_through().text_color(theme.muted))
+                                            // Passing: slanted, until kept.
+                                            .when(passing, |d| d.italic())
+                                            .child(name),
                                     )
-                                })
-                                .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
-                        )
+                                    // Can't be written (its permissions): a lock, faintly.
+                                    .when(read_only, |d| {
+                                        d.child(
+                                            svg()
+                                                .path("icons/lock.svg")
+                                                .size(px(11.))
+                                                .flex_none()
+                                                .text_color(theme.faint),
+                                        )
+                                    })
+                                    .children(folder.map(|f| div().flex_none().text_color(theme.faint).child(f))),
+                            ),
+                        })
                         .child(close)
                         .active(|s| s.opacity(0.7))
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            // (A click in the field being typed in stays there.)
+                            if this.naming_editor().is_some_and(|e| this.tabs.get(ix).is_some_and(|t| &t.editor == e)) {
+                                return;
+                            }
+                            let passing = this.tabs.get(ix).is_some_and(|t| t.passing);
                             this.activate(ix, window, cx);
-                            // A double-click keeps a passing tab.
+                            // A double-click keeps a passing tab; on a kept one, its name is
+                            // asked for: renamed in place.
                             if event.click_count() >= 2
                                 && let Some(editor) = this.tabs.get(ix).map(|t| t.editor.clone())
                             {
-                                this.keep_tab(&editor, cx);
+                                if passing {
+                                    this.keep_tab(&editor, cx);
+                                } else {
+                                    this.rename_in_tab(&editor, window, cx);
+                                }
                             }
                         }))
                         // Right-click: what can be done with the tab.
@@ -443,11 +465,12 @@ impl Workspace {
             }
         }
         if editor.read(cx).path().is_some() {
-            items.extend([CopyPath, CopyRelativePath, Reveal, OpenInTerminal, OtherSide]);
-            if self.branch.is_some() {
+            items.extend([Rename, CopyPath, CopyRelativePath, Reveal, OpenInTerminal, OtherSide]);
+            if self.repo.branch.is_some() {
                 items.extend([History, CopyLink]);
             }
         }
+        items.push(Duplicate);
         items
     }
 
@@ -459,6 +482,8 @@ impl Workspace {
         match item {
             TabMenuItem::Pin | TabMenuItem::Unpin => self.set_pinned(&editor, item == TabMenuItem::Pin, cx),
             TabMenuItem::Close => self.close_tab_at(ix, window, cx),
+            TabMenuItem::Duplicate => self.duplicate_tab(&editor, window, cx),
+            TabMenuItem::Rename => self.rename_in_tab(&editor, window, cx),
             TabMenuItem::CloseOthers => {
                 let others = self.unpinned().filter(|e| *e != editor).collect();
                 self.confirm_unsaved(CloseAction::CloseTabs(others), window, cx);
@@ -531,7 +556,7 @@ impl Workspace {
                     }
                 }
             };
-            links.push(crate::markdown_view::link_to(&dir, &target));
+            links.push(crate::markdown::view::link_to(&dir, &target));
         }
         if !links.is_empty() {
             editor.update(cx, |editor, cx| {

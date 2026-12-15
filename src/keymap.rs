@@ -200,13 +200,13 @@ pub fn register(keymap: Keymap, cx: &mut App) {
     crate::ssh_prompt::bind_keys(cx);
     crate::trash_prompt::bind_keys(cx);
     crate::text_input::bind_keys(cx);
-    crate::git_view::bind_keys(cx);
-    crate::commit_page::bind_keys(cx);
-    crate::github_page::bind_keys(cx);
+    crate::git::view::bind_keys(cx);
+    crate::git::commit_page::bind_keys(cx);
+    crate::git::github_page::bind_keys(cx);
     crate::settings_panel::bind_keys(cx);
     crate::welcome::bind_keys(cx);
     crate::ui::bind_control_keys(cx);
-    crate::ai_drawer::bind_keys(cx);
+    crate::ai::drawer::bind_keys(cx);
     crate::editor::bind_refactor_keys(cx);
     crate::editor::bind_ai_keys(cx);
     // After the text field's keys, so ←→ can change a choice in the palette.
