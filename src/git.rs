@@ -1464,9 +1464,8 @@ pub fn web_url(remote: &str) -> Option<String> {
 pub fn line_link(path: &Path, first: usize, last: usize) -> Result<String, String> {
     let dir = path.parent().ok_or("No folder.")?;
     let remote = git(dir, &["remote", "get-url", "origin"]).ok_or("This repository has no remote called origin.")?;
-    let web = web_url(&remote).ok_or_else(|| {
-        crate::i18n::t_with("Couldn't tell the web address of {0}.", &[("0", &remote.trim().to_string())])
-    })?;
+    let web = web_url(&remote)
+        .ok_or_else(|| crate::i18n::t_with("Couldn't tell the web address of {0}.", &[("0", remote.trim())]))?;
     let top = git(dir, &["rev-parse", "--show-toplevel"]).ok_or("Not in a git repository.")?;
     let commit = git(dir, &["rev-parse", "HEAD"]).ok_or("Nothing committed yet.")?;
     // Through any links: a project opened from /tmp is /private/tmp to git on macOS.

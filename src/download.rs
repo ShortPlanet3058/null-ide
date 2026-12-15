@@ -96,12 +96,13 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
         .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
         .build()
         .into();
-    let response = agent.get(url).call().map_err(|e| {
-        crate::i18n::t_with("Couldn't download {url}: {e}", &[("url", &url.to_string()), ("e", &e.to_string())])
-    })?;
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| crate::i18n::t_with("Couldn't download {url}: {e}", &[("url", url), ("e", &e.to_string())]))?;
     let mut bytes = Vec::new();
     response.into_body().into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| {
-        crate::i18n::t_with("The download of {url} stopped: {e}", &[("url", &url.to_string()), ("e", &e.to_string())])
+        crate::i18n::t_with("The download of {url} stopped: {e}", &[("url", url), ("e", &e.to_string())])
     })?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("{url} is larger than expected."));
