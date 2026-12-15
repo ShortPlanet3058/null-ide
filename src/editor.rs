@@ -608,6 +608,9 @@ pub struct Editor {
     /// The file was deleted on disk while open (a checkout, the terminal): the text is
     /// still here, and saving puts the file back.
     pub missing: bool,
+    /// Named, never written (a new file, ⌘N): the first save makes its folders, and asks
+    /// before writing over a file that has come to be there since.
+    pub unborn: bool,
     /// The file changed on disk under unsaved edits here (or under ones brought back from
     /// last time): a save asks before writing over it.
     pub disk_changed: bool,
@@ -1027,6 +1030,7 @@ impl Editor {
             server_image: None,
             hex_scroll: gpui::UniformListScrollHandle::new(),
             missing: false,
+            unborn: false,
             disk_changed: false,
             saving_by_itself: false,
             saving_as_is: false,

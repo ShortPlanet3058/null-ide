@@ -1504,13 +1504,17 @@ impl FileTree {
 
     // ---------- other operations ----------
 
-    fn duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
+    fn duplicate(&mut self, _: &Duplicate, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry().filter(|e| !self.is_root(&e.path)) else { return };
         match fs_ops::duplicate(&entry.path) {
+            // The copy made ("name copy.rs"), its name asked for at once: typed over, or
+            // Return to keep it.
             Ok(copy) => {
                 self.children.clear();
-                self.selected = Some(copy);
+                self.selected = Some(copy.clone());
                 self.rebuild();
+                let name = copy.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.start_edit(EditKind::Rename { path: copy }, &name, window, cx);
                 cx.notify();
             }
             Err(message) => cx.emit(FileTreeEvent::Notice(message)),
@@ -2618,6 +2622,37 @@ mod tests {
         });
         assert!(dir.join("a.txt").exists() && dir.join("dest/a.txt").exists(), "copied");
         assert!(!dir.join("b.txt").exists() && dir.join("dest/b.txt").exists(), "moved");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Duplicate: the copy made beside it ("a copy.txt"), its name asked for at once with
+    /// the part before the extension selected; what's typed names it.
+    #[gpui::test]
+    fn a_duplicate_is_named_at_once(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tools::test_dir("tree-duplicate");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Settings::default());
+            cx.set_global(crate::theme::Theme::oled());
+            cx.set_global(crate::fonts::Fonts { code: "Menlo".into(), ui: "Helvetica".into() });
+        });
+        let root = dir.clone();
+        let (tree, cx) = cx.add_window_view(|_, cx| FileTree::new(root, cx));
+        tree.update_in(cx, |t, window, cx| {
+            t.selected = Some(dir.join("a.txt"));
+            t.duplicate(&Duplicate, window, cx);
+            let edit = t.edit.as_ref().expect("its name asked for");
+            assert!(matches!(&edit.kind, EditKind::Rename { path } if *path == dir.join("a copy.txt")));
+            edit.input.update(cx, |input, cx| {
+                assert_eq!(input.text(), "a copy.txt");
+                input.set_text("b.txt", cx);
+            });
+            t.commit_edit(&CommitEdit, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(dir.join("a.txt").exists() && dir.join("b.txt").exists() && !dir.join("a copy.txt").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

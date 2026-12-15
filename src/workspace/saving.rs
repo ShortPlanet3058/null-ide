@@ -25,6 +25,18 @@ impl Workspace {
         }
     }
 
+    /// The keys gone into a terminal: with files saving when left, the files shown are
+    /// saved (a build or a test run there then sees them as they're shown).
+    pub(super) fn went_to_the_terminal(&mut self, cx: &mut Context<Self>) {
+        if cx.global::<Settings>().auto_save != AutoSave::WhenLeaving {
+            return;
+        }
+        let shown: Vec<Entity<Editor>> = self.shown.iter().flatten().cloned().collect();
+        for editor in shown {
+            Self::save_if_named(&editor, cx);
+        }
+    }
+
     /// Saves every open file that has a name.
     pub(super) fn save_named_tabs(&mut self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
@@ -188,15 +200,16 @@ impl Workspace {
         self.show_notice(notice, cx);
     }
 
-    /// Cmd+N: an empty file with no name yet; saving asks where to put it.
-    pub(super) fn new_untitled(&mut self, _: &NewUntitled, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| Editor::new(Default::default(), None, cx));
-        self.add_tab(editor, window, cx);
-    }
-
     /// Save from anywhere in the window: the open file is saved even when the
     /// keyboard is in the tree or the terminal.
-    pub(super) fn save_active(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_active(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘S while a new file is being named: named as typed, then saved there.
+        if self.file_naming.is_some() {
+            self.confirm_file_name(&ConfirmFileName, window, cx);
+            if self.file_naming.is_some() {
+                return;
+            }
+        }
         if let Some(editor) = self.active_editor().cloned() {
             editor.update(cx, |editor, cx| editor.save_from_keyboard(cx));
         }
