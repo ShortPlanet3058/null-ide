@@ -5424,7 +5424,7 @@ impl Editor {
                         None => div()
                             .text_size(px(crate::ui::T_MD))
                             .text_color(muted)
-                            .child(if drawing { "Drawing…" } else { "This SVG doesn't draw yet" })
+                            .child(crate::i18n::t(if drawing { "Drawing…" } else { "This SVG doesn't draw yet" }))
                             .into_any_element(),
                     }),
             )

@@ -35,7 +35,7 @@ impl Preview {
         match self {
             Preview::Image { bytes, size: Some((w, h)) } => format!("{w} × {h} · {}", file_size(*bytes)),
             Preview::Image { bytes, size: None } | Preview::NotText { bytes } => file_size(*bytes),
-            Preview::Unreadable { why } => why.to_string(),
+            Preview::Unreadable { why } => crate::i18n::t(*why).to_string(),
         }
     }
 }

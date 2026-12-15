@@ -7247,14 +7247,15 @@ impl Workspace {
             while let Some(event) = rx.next().await {
                 this.update(cx, |this, cx| {
                     match event {
-                        // In the drawer, each step said.
+                        // In the drawer, each step said once it's done ("Wrote a.rs"): the
+                        // drawer says it's still at work below them.
                         crate::ai::TaskEvent::Step(ref title) | crate::ai::TaskEvent::Ran(ref title) => {
                             step += 1;
                             let command = matches!(event, crate::ai::TaskEvent::Ran(_));
                             let shown = crate::ai_drawer::Step {
                                 id: step.to_string(),
                                 title: title.clone(),
-                                status: "in_progress".into(),
+                                status: "completed".into(),
                                 command,
                             };
                             this.ai_drawer.update(cx, |d, cx| d.task_step(shown, cx));
@@ -12154,7 +12155,11 @@ impl Workspace {
                         "Hold Alt over code for info · Ctrl+click to jump"
                     };
                     return Some(
-                        div().text_color(theme.muted).whitespace_nowrap().child(spaced(tip)).into_any_element(),
+                        div()
+                            .text_color(theme.muted)
+                            .whitespace_nowrap()
+                            .child(spaced(&crate::i18n::t(tip)))
+                            .into_any_element(),
                     );
                 }
                 (checking && busy_long)

@@ -35,7 +35,10 @@ fn gh(dir: &Path) -> Result<Command, String> {
 pub const MISSING: &str = "GitHub works through its gh command: install it (cli.github.com), then run “gh auth login”.";
 
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = gh(dir)?.args(args).output().map_err(|e| format!("Couldn't run gh: {e}"))?;
+    let output = gh(dir)?
+        .args(args)
+        .output()
+        .map_err(|e| crate::i18n::t_with("Couldn't run gh: {e}", &[("e", &e.to_string())]))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -444,7 +447,13 @@ pub fn parse_pull_detail(
     conversation.sort_by_key(|c| c.time);
     let (review, warning) = match review {
         Ok(lines) => (parse_review_comments(&lines), None),
-        Err(error) => (Vec::new(), Some(format!("Its review comments couldn't be read: {error}"))),
+        Err(error) => (
+            Vec::new(),
+            Some(crate::i18n::t_with(
+                "Its review comments couldn't be read: {error}",
+                &[("error", &error.to_string())],
+            )),
+        ),
     };
     let files = files.unwrap_or_else(|| view_files(view));
     // (Its own totals, else its files' added up.)

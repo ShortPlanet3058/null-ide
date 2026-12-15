@@ -1870,7 +1870,11 @@ impl TerminalView {
                                 .overflow_y_scroll()
                                 .track_scroll(scroll)
                                 .text_color(if text.is_empty() { theme.faint } else { theme.foreground })
-                                .child(if text.is_empty() && !done { "Asking…".to_string() } else { text }),
+                                .child(if text.is_empty() && !done {
+                                    crate::i18n::t("Asking…").to_string()
+                                } else {
+                                    text
+                                }),
                         )
                         .children(fix.map(|fix| {
                             let typed = fix.clone();

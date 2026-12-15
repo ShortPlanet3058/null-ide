@@ -47,9 +47,14 @@ impl KeyPrompt {
             let result = cx.background_executor().spawn(async move { ai::store_api_key(provider, &saving) }).await;
             let label = provider.label();
             let message = match result {
-                Ok(()) if key.trim().is_empty() => format!("Removed the {label} key."),
-                Ok(()) => format!("Kept the {label} key in {}.", crate::ai::KEY_STORE),
-                Err(err) => format!("Couldn't save the key: {err}"),
+                Ok(()) if key.trim().is_empty() => {
+                    crate::i18n::t_with("Removed the {label} key.", &[("label", &label.to_string())])
+                }
+                Ok(()) => crate::i18n::t_with(
+                    "Kept the {label} key in {0}.",
+                    &[("label", &label.to_string()), ("0", &crate::ai::KEY_STORE.to_string())],
+                ),
+                Err(err) => crate::i18n::t_with("Couldn't save the key: {err}", &[("err", &err.to_string())]),
             };
             this.update(cx, |_, cx| cx.emit(KeyPromptEvent::Finished(message))).ok();
         })
@@ -108,13 +113,15 @@ impl Render for KeyPrompt {
                     .line_height(px(20.))
                     .child(self.input.clone()),
             )
-            .children(
-                self.provider.key_url().map(|url| {
-                    div().text_size(px(ui::T_SM)).text_color(theme.muted).child(format!("Get one at {url}"))
-                }),
-            )
-            .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(ui::key_words(&format!(
-                "Kept in {store}, never in the settings file. Leave it empty and press ↵ to remove the saved key."
+            .children(self.provider.key_url().map(|url| {
+                div()
+                    .text_size(px(ui::T_SM))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t_with("Get one at {url}", &[("url", &url.to_string())]))
+            }))
+            .child(div().text_size(px(ui::T_SM)).text_color(theme.muted).child(ui::key_words(&crate::i18n::t_with(
+                "Kept in {store}, never in the settings file. Leave it empty and press ↵ to remove the saved key.",
+                &[("store", &store.to_string())],
             ))))
     }
 }

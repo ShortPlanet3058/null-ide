@@ -590,17 +590,20 @@ pub fn install_folder(source: &Path) -> Result<String, String> {
     let source = found_in(source).ok_or("There's no extension.json there.")?;
     let extension = read(&source)?;
     let into = folder().ok_or("There's no folder to install into.")?;
-    std::fs::create_dir_all(&into).map_err(|e| format!("Couldn't create {}: {e}", into.display()))?;
+    std::fs::create_dir_all(&into).map_err(|e| {
+        crate::i18n::t_with("Couldn't create {0}: {e}", &[("0", &into.display().to_string()), ("e", &e.to_string())])
+    })?;
     // Copied beside, then put in place: a failure halfway leaves nothing half-made.
     let staging = into.join(format!(".{}-installing", extension.id));
     let _ = std::fs::remove_dir_all(&staging);
     copy_dir(&source, &staging).map_err(|e| {
         let _ = std::fs::remove_dir_all(&staging);
-        format!("Couldn't copy it: {e}")
+        crate::i18n::t_with("Couldn't copy it: {e}", &[("e", &e.to_string())])
     })?;
     let target = into.join(&extension.id);
     let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target).map_err(|e| format!("Couldn't put it in place: {e}"))?;
+    std::fs::rename(&staging, &target)
+        .map_err(|e| crate::i18n::t_with("Couldn't put it in place: {e}", &[("e", &e.to_string())]))?;
     Ok(extension.id)
 }
 
