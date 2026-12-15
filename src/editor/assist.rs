@@ -1079,7 +1079,7 @@ impl Editor {
                             .cursor_pointer()
                             .when(on, |d| d.bg(theme.hairline).text_color(theme.foreground))
                             .when(!on, |d| d.hover(|s| s.text_color(theme.foreground)))
-                            .child(label)
+                            .child(crate::i18n::t(label))
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                                 if let Some(prompt) = this.prompt.as_mut() {
                                     prompt.mode = Some(id == "ai-ask");

@@ -30,8 +30,8 @@ impl Indent {
 
     pub fn label(self) -> String {
         match self {
-            Indent::Tabs => "Tabs".into(),
-            Indent::Spaces(n) => format!("{n} spaces"),
+            Indent::Tabs => crate::i18n::t_as("Tabs", "Tabs (indenting)").to_string(),
+            Indent::Spaces(n) => crate::i18n::t_with("{n} spaces", &[("n", &n.to_string())]),
         }
     }
 }

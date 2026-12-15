@@ -344,7 +344,12 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};
         context.set_delete_method(DeleteMethod::NsFileManager);
     }
-    context.delete(path).map_err(|e| format!("Couldn't move to the {TRASH}: {e}"))
+    context.delete(path).map_err(|e| {
+        crate::i18n::t_with(
+            "Couldn't move to the {trash}: {e}",
+            &[("trash", &crate::i18n::t(TRASH)), ("e", &e.to_string())],
+        )
+    })
 }
 
 /// In tests, a folder of their own stands in for the Trash: nothing of theirs lands in
@@ -360,7 +365,12 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
         n += 1;
         to = trash.join(format!("{}-{n}", name.to_string_lossy()));
     }
-    std::fs::rename(path, &to).map_err(|e| format!("Couldn't move to the {TRASH}: {e}"))
+    std::fs::rename(path, &to).map_err(|e| {
+        crate::i18n::t_with(
+            "Couldn't move to the {trash}: {e}",
+            &[("trash", &crate::i18n::t(TRASH)), ("e", &e.to_string())],
+        )
+    })
 }
 
 /// Where tests' "Trash" is.

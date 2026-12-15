@@ -71,17 +71,23 @@ pub fn install(asset: &Asset, dir: &Path, name: &str) -> Result<(), String> {
     verify(&bytes, asset.sha256).map_err(|e| format!("{e} ({})", asset.url))?;
     // Unpacked beside, then put in place: a failure halfway leaves nothing half-made.
     let parent = dir.parent().ok_or("There's no folder to install into.")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        crate::i18n::t_with("Couldn't create {0}: {e}", &[("0", &parent.display().to_string()), ("e", &e.to_string())])
+    })?;
     let staging = parent.join(format!(".{}-unpacking", dir.file_name().and_then(|n| n.to_str()).unwrap_or("download")));
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| format!("Couldn't create {}: {e}", staging.display()))?;
+    std::fs::create_dir_all(&staging).map_err(|e| {
+        crate::i18n::t_with("Couldn't create {0}: {e}", &[("0", &staging.display().to_string()), ("e", &e.to_string())])
+    })?;
     let unpacked = unpack(&bytes, asset.packed, &staging, name);
     if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
     let _ = std::fs::remove_dir_all(dir);
-    std::fs::rename(&staging, dir).map_err(|e| format!("Couldn't move into {}: {e}", dir.display()))
+    std::fs::rename(&staging, dir).map_err(|e| {
+        crate::i18n::t_with("Couldn't move into {0}: {e}", &[("0", &dir.display().to_string()), ("e", &e.to_string())])
+    })
 }
 
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
@@ -90,14 +96,14 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
         .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
         .build()
         .into();
-    let response = agent.get(url).call().map_err(|e| format!("Couldn't download {url}: {e}"))?;
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| crate::i18n::t_with("Couldn't download {url}: {e}", &[("url", url), ("e", &e.to_string())]))?;
     let mut bytes = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("The download of {url} stopped: {e}"))?;
+    response.into_body().into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| {
+        crate::i18n::t_with("The download of {url} stopped: {e}", &[("url", url), ("e", &e.to_string())])
+    })?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("{url} is larger than expected."));
     }
@@ -119,7 +125,9 @@ pub fn verify(bytes: &[u8], sha256: &str) -> Result<(), String> {
 pub fn unpack(bytes: &[u8], packed: Packed, dir: &Path, name: &str) -> Result<(), String> {
     let write_program = |data: &[u8]| -> Result<(), String> {
         let path = dir.join(name);
-        std::fs::write(&path, data).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        std::fs::write(&path, data).map_err(|e| {
+            crate::i18n::t_with("Couldn't write {0}: {e}", &[("0", &path.display().to_string()), ("e", &e.to_string())])
+        })?;
         make_executable(&path)
     };
     match packed {
@@ -129,38 +137,64 @@ pub fn unpack(bytes: &[u8], packed: Packed, dir: &Path, name: &str) -> Result<()
             flate2::read::GzDecoder::new(bytes)
                 .take(MAX_BYTES)
                 .read_to_end(&mut data)
-                .map_err(|e| format!("Couldn't unpack the download: {e}"))?;
+                .map_err(|e| crate::i18n::t_with("Couldn't unpack the download: {e}", &[("e", &e.to_string())]))?;
             write_program(&data)
         }
         Packed::TarGz => {
             let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
             archive.set_preserve_permissions(true);
-            for entry in archive.entries().map_err(|e| format!("Couldn't unpack the download: {e}"))? {
-                let mut entry = entry.map_err(|e| format!("Couldn't unpack the download: {e}"))?;
+            for entry in archive
+                .entries()
+                .map_err(|e| crate::i18n::t_with("Couldn't unpack the download: {e}", &[("e", &e.to_string())]))?
+            {
+                let mut entry = entry
+                    .map_err(|e| crate::i18n::t_with("Couldn't unpack the download: {e}", &[("e", &e.to_string())]))?;
                 // (Refuses paths that would leave `dir`.)
-                entry.unpack_in(dir).map_err(|e| format!("Couldn't unpack the download: {e}"))?;
+                entry
+                    .unpack_in(dir)
+                    .map_err(|e| crate::i18n::t_with("Couldn't unpack the download: {e}", &[("e", &e.to_string())]))?;
             }
             Ok(())
         }
         Packed::Zip => {
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-                .map_err(|e| format!("Couldn't unpack the download: {e}"))?;
+                .map_err(|e| crate::i18n::t_with("Couldn't unpack the download: {e}", &[("e", &e.to_string())]))?;
             for i in 0..archive.len() {
-                let mut file = archive.by_index(i).map_err(|e| format!("Couldn't unpack the download: {e}"))?;
+                let mut file = archive
+                    .by_index(i)
+                    .map_err(|e| crate::i18n::t_with("Couldn't unpack the download: {e}", &[("e", &e.to_string())]))?;
                 // A path that would leave `dir` is no file of ours.
                 let Some(relative) = file.enclosed_name() else { continue };
                 let path = dir.join(relative);
                 if file.is_dir() {
-                    std::fs::create_dir_all(&path).map_err(|e| format!("Couldn't create {}: {e}", path.display()))?;
+                    std::fs::create_dir_all(&path).map_err(|e| {
+                        crate::i18n::t_with(
+                            "Couldn't create {0}: {e}",
+                            &[("0", &path.display().to_string()), ("e", &e.to_string())],
+                        )
+                    })?;
                     continue;
                 }
                 if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        crate::i18n::t_with(
+                            "Couldn't create {0}: {e}",
+                            &[("0", &parent.display().to_string()), ("e", &e.to_string())],
+                        )
+                    })?;
                 }
-                let mut out =
-                    std::fs::File::create(&path).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
-                std::io::copy(&mut file, &mut out).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+                let mut out = std::fs::File::create(&path).map_err(|e| {
+                    crate::i18n::t_with(
+                        "Couldn't write {0}: {e}",
+                        &[("0", &path.display().to_string()), ("e", &e.to_string())],
+                    )
+                })?;
+                std::io::copy(&mut file, &mut out).map_err(|e| {
+                    crate::i18n::t_with(
+                        "Couldn't write {0}: {e}",
+                        &[("0", &path.display().to_string()), ("e", &e.to_string())],
+                    )
+                })?;
                 #[cfg(unix)]
                 if let Some(mode) = file.unix_mode() {
                     use std::os::unix::fs::PermissionsExt;
@@ -176,8 +210,12 @@ fn make_executable(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Couldn't make {} runnable: {e}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).map_err(|e| {
+            crate::i18n::t_with(
+                "Couldn't make {0} runnable: {e}",
+                &[("0", &path.display().to_string()), ("e", &e.to_string())],
+            )
+        })?;
     }
     let _ = path;
     Ok(())

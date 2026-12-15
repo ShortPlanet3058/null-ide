@@ -86,25 +86,25 @@ impl Command {
 impl Extension {
     /// What it brings, in a few words ("2 themes, a language server").
     pub fn brings(&self) -> String {
+        // (In the interface's language: each part a whole phrase, "a theme", "{n} themes".)
         let count = |n: usize, one: &str, many: &str| match n {
             0 => None,
-            1 if one.starts_with(['a', 'e', 'i', 'o', 'u']) => Some(format!("an {one}")),
-            1 => Some(format!("a {one}")),
-            n => Some(format!("{n} {many}")),
+            1 => Some(crate::i18n::t(one.to_string()).to_string()),
+            n => Some(crate::i18n::t_with(many, &[("n", &n.to_string())])),
         };
         let parts: Vec<String> = [
-            count(self.themes.len(), "theme", "themes"),
-            count(self.languages.len(), "language", "languages"),
-            count(self.servers.len(), "language server", "language servers"),
-            count(self.snippets.len(), "snippet file", "snippet files"),
-            count(self.translations.len(), "interface language", "interface languages"),
-            count(self.commands.len(), "command", "commands"),
-            (!self.keys.is_empty()).then(|| "shortcuts".to_string()),
+            count(self.themes.len(), "a theme", "{n} themes"),
+            count(self.languages.len(), "a language", "{n} languages"),
+            count(self.servers.len(), "a language server", "{n} language servers"),
+            count(self.snippets.len(), "a snippet file", "{n} snippet files"),
+            count(self.translations.len(), "an interface language", "{n} interface languages"),
+            count(self.commands.len(), "a command", "{n} commands"),
+            (!self.keys.is_empty()).then(|| crate::i18n::t("shortcuts").to_string()),
         ]
         .into_iter()
         .flatten()
         .collect();
-        if parts.is_empty() { "nothing Null can use".into() } else { parts.join(", ") }
+        if parts.is_empty() { crate::i18n::t("nothing Null can use").to_string() } else { parts.join(", ") }
     }
 }
 
@@ -590,17 +590,20 @@ pub fn install_folder(source: &Path) -> Result<String, String> {
     let source = found_in(source).ok_or("There's no extension.json there.")?;
     let extension = read(&source)?;
     let into = folder().ok_or("There's no folder to install into.")?;
-    std::fs::create_dir_all(&into).map_err(|e| format!("Couldn't create {}: {e}", into.display()))?;
+    std::fs::create_dir_all(&into).map_err(|e| {
+        crate::i18n::t_with("Couldn't create {0}: {e}", &[("0", &into.display().to_string()), ("e", &e.to_string())])
+    })?;
     // Copied beside, then put in place: a failure halfway leaves nothing half-made.
     let staging = into.join(format!(".{}-installing", extension.id));
     let _ = std::fs::remove_dir_all(&staging);
     copy_dir(&source, &staging).map_err(|e| {
         let _ = std::fs::remove_dir_all(&staging);
-        format!("Couldn't copy it: {e}")
+        crate::i18n::t_with("Couldn't copy it: {e}", &[("e", &e.to_string())])
     })?;
     let target = into.join(&extension.id);
     let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target).map_err(|e| format!("Couldn't put it in place: {e}"))?;
+    std::fs::rename(&staging, &target)
+        .map_err(|e| crate::i18n::t_with("Couldn't put it in place: {e}", &[("e", &e.to_string())]))?;
     Ok(extension.id)
 }
 

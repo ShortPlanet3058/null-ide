@@ -26,8 +26,20 @@ pub fn t(text: impl Into<SharedString>) -> SharedString {
     }
 }
 
-/// `template` translated, then each `{name}` in it replaced by its part.
+/// `shown` (English) looked up by `key` instead: for a word that's said differently in
+/// another sense ("Tabs" for indenting, not the tabs at the top).
+pub fn t_as(shown: &str, key: &str) -> SharedString {
+    match table().and_then(|table| table.get(key).cloned()) {
+        Some(said) => said,
+        None => shown.to_string().into(),
+    }
+}
+
+/// `template` translated, then each `{name}` in it replaced by its part. A part that's a
+/// sentence the language has (an error said deeper down: "Not on a branch.") is put in
+/// translated too; a name (one word: a file, a branch) never is.
 pub fn t_with(template: &str, parts: &[(&str, &str)]) -> String {
+    let table = table();
     let template = t(template.to_string());
     // One pass over the template: a part holding `{x}` itself is left as it is.
     let mut text = String::with_capacity(template.len());
@@ -40,7 +52,10 @@ pub fn t_with(template: &str, parts: &[(&str, &str)]) -> String {
             .and_then(|close| parts.iter().find(|(name, _)| *name == &after[..close]).map(|(_, part)| (close, part)))
         {
             Some((close, part)) => {
-                text.push_str(part);
+                match table.as_ref().and_then(|table| table.get(*part)).filter(|_| part.contains(' ')) {
+                    Some(said) => text.push_str(said),
+                    None => text.push_str(part),
+                }
                 rest = &after[close + 1..];
             }
             None => {
@@ -126,10 +141,19 @@ mod tests {
         use_table_for_test(Some(vec![("Got {n} zorbs.", "{n} zorbs reçus."), ("Zorb", "Zorbe")]));
         assert_eq!(t("Zorb").as_ref(), "Zorbe");
         assert_eq!(t("Not there").as_ref(), "Not there");
+        assert_eq!(t_as("Zorb", "Zorb (a sense of it)").as_ref(), "Zorb");
         assert_eq!(t_with("Got {n} zorbs.", &[("n", "3")]), "3 zorbs reçus.");
         // A part with braces in it stays as it is; braces naming nothing too.
         assert_eq!(t_with("Saved {0} as {1}", &[("0", "{1}.txt"), ("1", "UTF-8")]), "Saved {1}.txt as UTF-8");
         assert_eq!(t_with("Set {x} {0}", &[("0", "a")]), "Set {x} a");
+        // A sentence said deeper down, translated in its place; a name, never.
+        use_table_for_test(Some(vec![
+            ("Got {n} zorbs.", "{n} zorbs reçus."),
+            ("Zorb", "Zorbe"),
+            ("Zorbs ran out.", "Plus de zorbs."),
+        ]));
+        assert_eq!(t_with("Got {n} zorbs.", &[("n", "Zorbs ran out.")]), "Plus de zorbs. zorbs reçus.");
+        assert_eq!(t_with("Got {n} zorbs.", &[("n", "Zorb")]), "Zorb zorbs reçus.");
         use_table_for_test(None);
         assert_eq!(t("Zorb").as_ref(), "Zorb");
     }

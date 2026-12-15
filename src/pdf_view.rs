@@ -218,7 +218,8 @@ fn draw_pages(
     let bytes = match crate::project_fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) => {
-            send.unbounded_send(Drawn::Failed(format!("Couldn't read it: {e}"))).ok();
+            send.unbounded_send(Drawn::Failed(crate::i18n::t_with("Couldn't read it: {e}", &[("e", &e.to_string())])))
+                .ok();
             return;
         }
     };
@@ -310,8 +311,10 @@ impl Render for PdfView {
                 .into_any_element()
         };
         match &self.state {
-            State::Reading => return message("Reading the PDF…".into()),
-            State::Failed(why) => return message(format!("Couldn't show this PDF. {why}")),
+            State::Reading => return message(crate::i18n::t("Reading the PDF…").to_string()),
+            State::Failed(why) => {
+                return message(crate::i18n::t_with("Couldn't show this PDF. {why}", &[("why", &why.to_string())]));
+            }
             State::Ready => {}
         }
         let zoom = self.zoom();
@@ -409,7 +412,10 @@ impl Render for PdfView {
                     .bg(theme.background)
                     .text_size(px(crate::ui::T_SM))
                     .text_color(theme.muted)
-                    .child(div().px(px(6.)).child(format!("Page {page_now} of {count}")))
+                    .child(div().px(px(6.)).child(crate::i18n::t_with(
+                        "Page {page_now} of {count}",
+                        &[("page_now", &page_now.to_string()), ("count", &count.to_string())],
+                    )))
                     .child(
                         control("pdf-zoom-out", "−")
                             .on_click(cx.listener(|this, _, window, cx| this.zoom_out(&PdfZoomOut, window, cx))),

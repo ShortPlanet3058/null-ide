@@ -368,7 +368,8 @@ pub fn commit_parts(
 
 /// git, given `input` to read.
 fn run_with_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<String, String> {
-    let output = output_given(dir, args, &[], Some(input)).map_err(|e| format!("Couldn't run git: {e}"))?;
+    let output = output_given(dir, args, &[], Some(input))
+        .map_err(|e| crate::i18n::t_with("Couldn't run git: {e}", &[("e", &e.to_string())]))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -904,7 +905,7 @@ pub fn set_aside(root: &Path) -> Result<(), String> {
     let latest_stash = || git(root, &["rev-parse", "-q", "--verify", "refs/stash"]);
     let before = latest_stash();
     run(root, &["stash", "push", "-q", "--include-untracked", "-m", "Null: set aside", "--", "."])
-        .map_err(|e| format!("Couldn't set the changes aside: {e}"))?;
+        .map_err(|e| crate::i18n::t_with("Couldn't set the changes aside: {e}", &[("e", &e.to_string())]))?;
     if latest_stash() == before {
         Err("Nothing to set aside: nothing changed since the last commit.".into())
     } else {
@@ -918,7 +919,7 @@ pub fn switch_carrying_changes(root: &Path, branch: &Branch) -> Result<Vec<PathB
     let latest_stash = || git(root, &["rev-parse", "-q", "--verify", "refs/stash"]);
     let before = latest_stash();
     run(root, &["stash", "push", "-q", "--include-untracked", "-m", &format!("Null: carried to {}", branch.name)])
-        .map_err(|e| format!("Couldn't set the changes aside: {e}"))?;
+        .map_err(|e| crate::i18n::t_with("Couldn't set the changes aside: {e}", &[("e", &e.to_string())]))?;
     // Nothing set aside (no changes after all): there's nothing to put back either, and
     // popping would bring back some older stash instead.
     let set_aside = latest_stash() != before;
@@ -1064,7 +1065,11 @@ pub fn bring_back_at(root: &Path, index: usize, id: Option<&str>) -> Result<Vec<
         Ok(_) => Ok(Vec::new()),
         Err(error) => {
             let conflicted = conflicted(root);
-            if conflicted.is_empty() { Err(format!("Couldn't bring them back: {error}")) } else { Ok(conflicted) }
+            if conflicted.is_empty() {
+                Err(crate::i18n::t_with("Couldn't bring them back: {error}", &[("error", &error.to_string())]))
+            } else {
+                Ok(conflicted)
+            }
         }
     }
 }
@@ -1143,7 +1148,8 @@ fn joined(root: &Path, result: Result<String, String>) -> Result<Vec<PathBuf>, S
 
 /// git, with nothing to open an editor for a message: the one it has is taken.
 fn run_without_editor(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = output_with(dir, args, &[("GIT_EDITOR", "true")]).map_err(|e| format!("Couldn't run git: {e}"))?;
+    let output = output_with(dir, args, &[("GIT_EDITOR", "true")])
+        .map_err(|e| crate::i18n::t_with("Couldn't run git: {e}", &[("e", &e.to_string())]))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -1410,7 +1416,8 @@ pub fn ago(time: i64, now: i64) -> String {
 
 /// Runs git, with its own words when it fails.
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = output(dir, args).map_err(|e| format!("Couldn't run git: {e}"))?;
+    let output =
+        output(dir, args).map_err(|e| crate::i18n::t_with("Couldn't run git: {e}", &[("e", &e.to_string())]))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -1457,7 +1464,8 @@ pub fn web_url(remote: &str) -> Option<String> {
 pub fn line_link(path: &Path, first: usize, last: usize) -> Result<String, String> {
     let dir = path.parent().ok_or("No folder.")?;
     let remote = git(dir, &["remote", "get-url", "origin"]).ok_or("This repository has no remote called origin.")?;
-    let web = web_url(&remote).ok_or_else(|| format!("Couldn't tell the web address of {}.", remote.trim()))?;
+    let web = web_url(&remote)
+        .ok_or_else(|| crate::i18n::t_with("Couldn't tell the web address of {0}.", &[("0", remote.trim())]))?;
     let top = git(dir, &["rev-parse", "--show-toplevel"]).ok_or("Not in a git repository.")?;
     let commit = git(dir, &["rev-parse", "HEAD"]).ok_or("Nothing committed yet.")?;
     // Through any links: a project opened from /tmp is /private/tmp to git on macOS.
