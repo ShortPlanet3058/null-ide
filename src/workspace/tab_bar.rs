@@ -466,7 +466,7 @@ impl Workspace {
         }
         if editor.read(cx).path().is_some() {
             items.extend([Rename, CopyPath, CopyRelativePath, Reveal, OpenInTerminal, OtherSide]);
-            if self.branch.is_some() {
+            if self.repo.branch.is_some() {
                 items.extend([History, CopyLink]);
             }
         }

@@ -149,8 +149,8 @@ impl Workspace {
     }
 
     pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        let conflicts = self.git_status.iter().filter(|(_, s)| *s == git::FileStatus::Conflicted).count();
-        let badge = if conflicts > 0 { conflicts } else { self.git_status.len() };
+        let conflicts = self.repo.status.iter().filter(|(_, s)| *s == git::FileStatus::Conflicted).count();
+        let badge = if conflicts > 0 { conflicts } else { self.repo.status.len() };
         let theme = cx.global::<Theme>();
         let searching = self.sidebar_search.on;
         let testing = !searching && self.sidebar_tests;

@@ -34,14 +34,14 @@ impl Workspace {
             active: active.and_then(|p| tabs.iter().position(|t| t.path == p)),
             shown_right: right.and_then(|p| tabs.iter().position(|t| t.path == p)),
             split_ratio: self.is_split().then_some(self.split_ratio),
-            terminal_height: (self.terminal_height != TERMINAL_HEIGHT).then_some(self.terminal_height),
+            terminal_height: (self.terminal_panel.height != TERMINAL_HEIGHT).then_some(self.terminal_panel.height),
             sidebar_width: (self.sidebar_base != SIDEBAR_WIDTH).then_some(self.sidebar_base),
             stacked: self.is_split() && self.stacked,
             tabs,
             expanded: self.tree.read(cx).expanded_folders(),
             recent_files: self.recent_files.iter().take(20).cloned().collect(),
             searches: self.project_search.read(cx).history.clone(),
-            terminal_open: self.terminal_open.on,
+            terminal_open: self.terminal_panel.open.on,
             window: self.window_state,
         }
     }
@@ -115,7 +115,7 @@ impl Workspace {
             self.sidebar_base = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         }
         if let Some(height) = session.terminal_height {
-            self.terminal_height = height.max(80.);
+            self.terminal_panel.height = height.max(80.);
         }
         self.stacked = session.stacked;
         // What the right side showed, then the tab that had the keyboard.
@@ -132,7 +132,7 @@ impl Workspace {
             self.recent_files.retain(|p| p != path);
             self.recent_files.insert(0, path.clone());
         }
-        if session.terminal_open && !self.terminal_open.on {
+        if session.terminal_open && !self.terminal_panel.open.on {
             self.toggle_terminal(&ToggleTerminal, window, cx);
         }
         if self.tabs.is_empty() {
@@ -141,7 +141,7 @@ impl Workspace {
         // Unsaved work from last time, if Null didn't get to close properly.
         self.restore_backups(window, cx);
         // Opening the tabs again isn't somewhere to go back to.
-        self.back.clear();
-        self.forward.clear();
+        self.places.back.clear();
+        self.places.forward.clear();
     }
 }

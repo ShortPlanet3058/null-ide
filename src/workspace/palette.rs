@@ -199,10 +199,10 @@ impl Workspace {
             (Go, "Next Conflict".into(), Box::new(crate::editor::NextConflict)),
             (Go, "Previous Conflict".into(), Box::new(crate::editor::PreviousConflict)),
             (View, toggle(settings.sidebar_visible, "Hide Sidebar", "Show Sidebar"), Box::new(ToggleSidebar)),
-            (View, toggle(self.terminal_open.on, "Hide Terminal", "Show Terminal"), Box::new(ToggleTerminal)),
+            (View, toggle(self.terminal_panel.open.on, "Hide Terminal", "Show Terminal"), Box::new(ToggleTerminal)),
             (
                 View,
-                toggle(self.terminal_maximized, "Restore Terminal Size", "Maximise Terminal"),
+                toggle(self.terminal_panel.maximized, "Restore Terminal Size", "Maximise Terminal"),
                 Box::new(ToggleMaximizeTerminal),
             ),
             (View, "New Terminal".into(), Box::new(NewTerminal)),
@@ -401,7 +401,7 @@ impl Workspace {
         }
         if settings.ai.ready() {
             commands.push((Ai, "Ask About This File…".into(), Box::new(AskAi)));
-            if self.test_status.values().any(|s| *s == TestStatus::Failed) {
+            if self.tests_panel.status.values().any(|s| *s == TestStatus::Failed) {
                 commands.push((Ai, "Explain Test Failure".into(), Box::new(ExplainTestFailure)));
             }
             if self.terminal().is_some_and(|t| t.read(cx).went_wrong()) {
@@ -486,7 +486,7 @@ impl Workspace {
                 commands.push((View, label, Box::new(crate::editor::SetLanguage { name })));
             }
         }
-        if !self.terminals.is_empty() {
+        if !self.terminal_panel.terminals.is_empty() {
             commands.push((View, "Rename Terminal".into(), Box::new(RenameTerminal)));
             commands.push((View, "Close Terminal".into(), Box::new(CloseTerminal)));
             commands.push((View, "Previous Terminal".into(), Box::new(PreviousTerminal)));
@@ -511,7 +511,7 @@ impl Workspace {
         if !self.tabs.is_empty() {
             commands.push((View, "Tab Menu…".into(), Box::new(ShowTabMenu)));
         }
-        if self.active_editor().is_some() && self.branch.is_some() {
+        if self.active_editor().is_some() && self.repo.branch.is_some() {
             commands.push((Git, "Review the File's Changes Here".into(), Box::new(crate::editor::ReviewChangesHere)));
         }
         // What AI showed by the caret, and in the terminal: kept, replied to, put to use.
@@ -538,23 +538,23 @@ impl Workspace {
                 commands.push((Ai, "Close the Explanation".into(), Box::new(crate::terminal::CloseExplanation)));
             }
         }
-        if self.tests.as_ref().is_some_and(|t| !t.is_empty()) {
+        if self.tests_panel.found.as_ref().is_some_and(|t| !t.is_empty()) {
             commands.push((View, "Run All Tests".into(), Box::new(RunAllTests)));
             commands.push((View, "Run Failed Tests".into(), Box::new(RunFailedTests)));
         }
-        if let Some(state) = &self.joining {
+        if let Some(state) = &self.repo.joining {
             let finish = if state.kind == git::Joining::Rebase { "Continue the Rebase" } else { "Commit the Merge" };
             commands.push((Git, "Stop the Merge (or Rebase)".into(), Box::new(StopJoining)));
             commands.push((Git, finish.into(), Box::new(FinishJoining)));
         }
-        if self.debug_panel_open {
+        if self.debug_panel.open {
             commands.push((Go, "Close the Debug Panel".into(), Box::new(CloseDebugPanel)));
             commands.push((Go, "Go to the Debug Panel".into(), Box::new(FocusDebugPanel)));
-            if self.debugged_test.is_some() {
+            if self.debug_panel.test.is_some() {
                 commands.push((Go, "Debug Again".into(), Box::new(DebugAgain)));
             }
         }
-        if cx.global::<Settings>().ai.ready() && self.branch.is_some() {
+        if cx.global::<Settings>().ai.ready() && self.repo.branch.is_some() {
             commands.push((Ai, "Draft the Commit Message".into(), Box::new(DraftCommitMessage)));
             commands.push((Ai, "Review the Changes Before Committing".into(), Box::new(ReviewBeforeCommit)));
         }
@@ -653,7 +653,7 @@ impl Workspace {
             },
             recent_commands: self.recent_commands.clone(),
             line_count: self.active_editor().map(|e| e.read(cx).buffer.len_lines()),
-            terminal_open: self.terminal_open.on,
+            terminal_open: self.terminal_panel.open.on,
             prose_here: self.active_editor().is_some_and(|e| e.read(cx).is_prose()),
             language_here: self.active_language(cx),
             title,
@@ -692,7 +692,7 @@ impl Workspace {
                     PathFor::NewWindow => crate::open_project_window(path, None, cx),
                     PathFor::AddFolder => this.add_roots(vec![path], window, cx),
                     PathFor::Program => {
-                        this.debug_program = Some(path.clone());
+                        this.debug_panel.program = Some(path.clone());
                         this.debug(path, cx);
                     }
                 }
@@ -746,7 +746,7 @@ impl Workspace {
                 // Going there: no going back to the view before the preview.
                 this.view_before_preview = None;
                 // What the list was, before closing it forgets.
-                let (git_listing, history) = (this.git_listing, this.history.take());
+                let (git_listing, history) = (this.repo.listing, this.history.take());
                 let clipboard = this.clipboard_list.take();
                 this.close_palette(window, cx);
                 // A copy picked: on the clipboard again, and pasted where the caret is.
@@ -823,7 +823,7 @@ impl Workspace {
                     window.dispatch_action(action, cx);
                     // Opening the terminal takes focus; give it back to the palette.
                     window.focus(&palette.focus_handle(cx));
-                    let open = workspace.read(cx).terminal_open.on;
+                    let open = workspace.read(cx).terminal_panel.open.on;
                     palette.update(cx, |palette, cx| palette.set_terminal_open(open, cx));
                 });
             }
@@ -870,7 +870,7 @@ impl Workspace {
         if editor.has_language_server(cx) {
             actions.extend(["workspace::GoToSymbol", "editor::FormatDocument"]);
         }
-        if self.branch.is_some() {
+        if self.repo.branch.is_some() {
             actions.extend(["workspace::CompareWithSaved", "workspace::FileHistory"]);
         }
         Some((name, actions))
@@ -940,7 +940,7 @@ impl Workspace {
     /// Closes whichever floating layer is open (the palette or the Settings window)
     /// and puts focus back where it was.
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.git_listing = false;
+        self.repo.listing = false;
         self.history = None;
         self.clipboard_list = None;
         // Leaving a symbol list without choosing: the view goes back to where it was.

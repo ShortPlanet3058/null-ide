@@ -189,7 +189,7 @@ fn git_lists_do_what_their_rows_say(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
     };
     settle(cx);
-    assert_eq!(workspace.read_with(cx, |w, _| w.git_status.len()), 2);
+    assert_eq!(workspace.read_with(cx, |w, _| w.repo.status.len()), 2);
 
     // Review Changes (from the History tab, left showing): the Git view at its changes,
     // read again; a file's row opens it with its changes to review.
@@ -1500,7 +1500,7 @@ fn an_undone_commit_s_message_waits_in_commit(cx: &mut gpui::TestAppContext) {
     // Nothing left: Commit… says so, and the keyboard stays out of the hidden message.
     for _ in 0..100 {
         settle(cx);
-        if workspace.read_with(cx, |w, _| w.git_status.is_empty()) {
+        if workspace.read_with(cx, |w, _| w.repo.status.is_empty()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -1511,7 +1511,7 @@ fn an_undone_commit_s_message_waits_in_commit(cx: &mut gpui::TestAppContext) {
     });
     settle(cx);
     workspace.read_with(cx, |w, _| {
-        assert_eq!(w.notice.as_ref().map(|(n, _)| n.as_str()), Some("Nothing to commit."));
+        assert_eq!(w.notices.shown.as_ref().map(|(n, _)| n.as_str()), Some("Nothing to commit."));
     });
     cx.update(|window, cx| {
         let summary = view.read(cx).summary.focus_handle(cx);
@@ -2930,17 +2930,17 @@ fn a_branch_merged_in(cx: &mut gpui::TestAppContext) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     };
-    wait_for(cx, &|w| w.branch.is_some());
+    wait_for(cx, &|w| w.repo.branch.is_some());
     workspace.update_in(cx, |w, window, cx| {
         let view = w.git_view.clone();
         let join = crate::git::view::GitViewEvent::Join { branch: "side".into(), rebase: false };
         w.git_view_event(&view, &join, window, cx)
     });
-    wait_for(cx, &|w| w.joining.is_some() && !w.to_settle.is_empty());
+    wait_for(cx, &|w| w.repo.joining.is_some() && !w.repo.to_settle.is_empty());
     workspace.read_with(cx, |w, cx| {
-        let state = w.joining.as_ref().expect("merging");
+        let state = w.repo.joining.as_ref().expect("merging");
         assert_eq!((state.kind, state.other.as_str()), (git::Joining::Merge, "side"));
-        assert_eq!(w.to_settle, [dir.join("a.txt")]);
+        assert_eq!(w.repo.to_settle, [dir.join("a.txt")]);
         let editor = w.active_editor().expect("the conflict, open").read(cx);
         assert_eq!(editor.conflicts().len(), 1);
     });
@@ -2950,7 +2950,7 @@ fn a_branch_merged_in(cx: &mut gpui::TestAppContext) {
         editor.update(cx, |e, cx| e.set_text_for_test("both\n", cx));
         w.finish_joining(window, cx);
     });
-    wait_for(cx, &|w| w.joining.is_none());
+    wait_for(cx, &|w| w.repo.joining.is_none());
     let log = String::from_utf8_lossy(&git(&["log", "-1", "--format=%P"]).stdout).into_owned();
     assert_eq!(log.split_whitespace().count(), 2, "a merge commit");
     assert_eq!(String::from_utf8_lossy(&git(&["show", "HEAD:a.txt"]).stdout), "both\n");
@@ -3541,7 +3541,7 @@ fn the_tests_list_by_keys(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     // The file's row, then adds, then takes; up past the top stays there.
     cx.simulate_keystrokes("up down down down down");
-    assert_eq!(workspace.read_with(cx, |w, _| w.tests_cursor), 2);
+    assert_eq!(workspace.read_with(cx, |w, _| w.tests_panel.cursor), 2);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let (name, line) = workspace.read_with(cx, |w, cx| {
@@ -3573,7 +3573,13 @@ fn tests_are_listed_and_their_results_read(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let path = dir.join("src/cart.rs");
     let names = workspace.read_with(cx, |w, _| {
-        w.tests.clone().unwrap().iter().flat_map(|f| f.tests.iter().map(|t| t.id.clone())).collect::<Vec<_>>()
+        w.tests_panel
+            .found
+            .clone()
+            .unwrap()
+            .iter()
+            .flat_map(|f| f.tests.iter().map(|t| t.id.clone()))
+            .collect::<Vec<_>>()
     });
     assert_eq!(names, ["cart::tests::adds", "cart::tests::takes"]);
     let ran = |command: &str, output: &str| crate::terminal::Ran {
@@ -3584,19 +3590,19 @@ fn tests_are_listed_and_their_results_read(cx: &mut gpui::TestAppContext) {
     };
     workspace.update(cx, |w, _| {
         let command = "cargo test -- --exact cart::tests::adds".to_string();
-        w.tests_running = Some((command.clone(), vec![(path.clone(), "cart::tests::adds".into())]));
-        w.test_status.insert((path.clone(), "cart::tests::adds".into()), TestStatus::Running);
+        w.tests_panel.running = Some((command.clone(), vec![(path.clone(), "cart::tests::adds".into())]));
+        w.tests_panel.status.insert((path.clone(), "cart::tests::adds".into()), TestStatus::Running);
         w.read_test_results(&ran(&command, "test cart::tests::adds ... FAILED\n"));
-        assert_eq!(w.test_status.get(&(path.clone(), "cart::tests::adds".into())), Some(&TestStatus::Failed));
+        assert_eq!(w.tests_panel.status.get(&(path.clone(), "cart::tests::adds".into())), Some(&TestStatus::Failed));
         // Typed by hand: every test it names.
         w.read_test_results(&ran("cargo test", "test cart::tests::adds ... ok\ntest cart::tests::takes ... ok\n"));
-        assert_eq!(w.test_status.get(&(path.clone(), "cart::tests::adds".into())), Some(&TestStatus::Passed));
-        assert_eq!(w.test_status.get(&(path.clone(), "cart::tests::takes".into())), Some(&TestStatus::Passed));
+        assert_eq!(w.tests_panel.status.get(&(path.clone(), "cart::tests::adds".into())), Some(&TestStatus::Passed));
+        assert_eq!(w.tests_panel.status.get(&(path.clone(), "cart::tests::takes".into())), Some(&TestStatus::Passed));
         // Run from the list but not said (it didn't build): not known.
-        w.tests_running = Some(("cargo test x".into(), vec![(path.clone(), "cart::tests::takes".into())]));
-        w.test_status.insert((path.clone(), "cart::tests::takes".into()), TestStatus::Running);
+        w.tests_panel.running = Some(("cargo test x".into(), vec![(path.clone(), "cart::tests::takes".into())]));
+        w.tests_panel.status.insert((path.clone(), "cart::tests::takes".into()), TestStatus::Running);
         w.read_test_results(&ran("cargo test x", "error[E0425]: cannot find value\n"));
-        assert_eq!(w.test_status.get(&(path.clone(), "cart::tests::takes".into())), None);
+        assert_eq!(w.tests_panel.status.get(&(path.clone(), "cart::tests::takes".into())), None);
     });
     // A test added and saved: listed.
     workspace.update_in(cx, |w, window, cx| w.open_file(path.clone(), window, cx));
@@ -3610,7 +3616,7 @@ fn tests_are_listed_and_their_results_read(cx: &mut gpui::TestAppContext) {
         e.save_to_disk(cx);
     });
     cx.run_until_parked();
-    let count = workspace.read_with(cx, |w, _| w.tests.as_ref().unwrap()[0].tests.len());
+    let count = workspace.read_with(cx, |w, _| w.tests_panel.found.as_ref().unwrap()[0].tests.len());
     assert_eq!(count, 3);
     std::fs::remove_dir_all(&dir).ok();
 }

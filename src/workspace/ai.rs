@@ -877,7 +877,7 @@ impl Workspace {
             return self.show_notice("Nothing to review: no changes are selected.".into(), cx);
         }
         let settings = cx.global::<Settings>().ai.clone();
-        let root = self.git_root.clone();
+        let root = self.repo.root.clone();
         let Some(project) = self.roots.root_of(&root).map(Path::to_path_buf).or_else(|| Some(root.clone())) else {
             return;
         };
@@ -998,8 +998,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(terminal) = self.terminal().cloned() else { return };
-        if !self.terminal_open.on {
-            self.terminal_open.set(true, TERMINAL_SLIDE, TERMINAL_SLIDE);
+        if !self.terminal_panel.open.on {
+            self.terminal_panel.open.set(true, TERMINAL_SLIDE, TERMINAL_SLIDE);
         }
         window.focus(&terminal.focus_handle(cx));
         terminal.update(cx, |terminal, cx| terminal.explain(cx));
@@ -1008,11 +1008,14 @@ impl Workspace {
 
     pub(super) fn explain_test_failure(&mut self, _: &ExplainTestFailure, window: &mut Window, cx: &mut Context<Self>) {
         let failed: Vec<(PathBuf, String, usize)> = self
-            .tests
+            .tests_panel
+            .found
             .iter()
             .flat_map(|files| files.iter())
             .flat_map(|f| f.tests.iter().map(move |t| (f.path.clone(), t.id.clone(), t.line)))
-            .filter(|(path, id, _)| self.test_status.get(&(path.clone(), id.clone())) == Some(&TestStatus::Failed))
+            .filter(|(path, id, _)| {
+                self.tests_panel.status.get(&(path.clone(), id.clone())) == Some(&TestStatus::Failed)
+            })
             .collect();
         let here = self.active_editor().and_then(|e| {
             let e = e.read(cx);
@@ -1025,7 +1028,7 @@ impl Workspace {
         let Some((path, id, line)) = at_cursor.or(failed.first()).cloned() else {
             return self.show_notice("No test failed in the last run.".into(), cx);
         };
-        let output = failure_output(self.failed_run.as_deref().unwrap_or_default(), &id);
+        let output = failure_output(self.tests_panel.failed_run.as_deref().unwrap_or_default(), &id);
         self.open_file(path.clone(), window, cx);
         if let Some(editor) = self.active_editor().filter(|e| e.read(cx).path() == Some(path.as_path())).cloned() {
             editor.update(cx, |editor, cx| editor.explain_failure(line, output, window, cx));

@@ -2,17 +2,34 @@
 
 use super::*;
 
+/// The project's files watched: the watcher, the index of files and its updates, and the ignore rules.
+pub(super) struct Watching {
+    /// Watches the project folder so the tree and open files follow changes made elsewhere.
+    pub(super) _watcher: Option<Box<dyn notify::Watcher + Send>>,
+    /// The watcher being made, off the window's thread (see `watch_here`).
+    pub(super) _watcher_made: Option<Task<()>>,
+    pub(super) task: Option<Task<()>>,
+    pub(super) index_task: Option<Task<()>>,
+    pub(super) reindex_task: Option<Task<()>>,
+    /// Changed source files waiting to be read again.
+    pub(super) reindex_pending: HashSet<PathBuf>,
+    /// What the project's .gitignore leaves out of the index.
+    /// Each folder's `.gitignore`: what changes there needn't be indexed or reported.
+    pub(super) ignore_rules: Vec<(PathBuf, ignore::gitignore::Gitignore)>,
+}
+
 impl Workspace {
     /// Each folder's `.gitignore`, read again.
     pub(super) fn read_ignore_rules(&mut self) {
-        self.ignore_rules =
+        self.watching.ignore_rules =
             self.roots.all().iter().map(|r| (r.clone(), crate::project_index::ignore_rules(r))).collect();
     }
 
     /// Whether git ignores `path` (in the folder it's in; outside them all, not).
     pub(super) fn ignored(&self, path: &Path) -> bool {
         let Some(root) = self.roots.root_of(path) else { return false };
-        self.ignore_rules
+        self.watching
+            .ignore_rules
             .iter()
             .find(|(r, _)| r == root)
             .is_some_and(|(r, rules)| crate::project_index::is_ignored(rules, r, path))
@@ -23,7 +40,7 @@ impl Workspace {
         let root = self.roots.primary().to_path_buf();
         let roots = self.roots.all().to_vec();
         cx.set_global(crate::project_index::ProjectContext { root, ..Default::default() });
-        self.index_task = Some(cx.spawn(async move |this, cx| {
+        self.watching.index_task = Some(cx.spawn(async move |this, cx| {
             // (Every folder of the window's, one after the other.)
             let definitions = cx
                 .background_executor()
@@ -32,7 +49,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 cx.global_mut::<crate::project_index::ProjectContext>().definitions = std::sync::Arc::new(definitions);
                 // Done: "still reading" no longer applies.
-                this.index_task = None;
+                this.watching.index_task = None;
             })
             .ok();
         }));
@@ -50,18 +67,18 @@ impl Workspace {
         }
         let wanted: Vec<PathBuf> =
             paths.iter().filter(|p| crate::project_index::is_source(p) && !self.ignored(p)).cloned().collect();
-        self.reindex_pending.extend(wanted);
-        if self.reindex_pending.is_empty() || self.reindex_task.is_some() {
+        self.watching.reindex_pending.extend(wanted);
+        if self.watching.reindex_pending.is_empty() || self.watching.reindex_task.is_some() {
             return;
         }
-        self.reindex_task = Some(cx.spawn(async move |this, cx| {
+        self.watching.reindex_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some((changed, current))) = this.update(cx, |this, cx| {
-                    if this.reindex_pending.is_empty() {
-                        this.reindex_task = None;
+                    if this.watching.reindex_pending.is_empty() {
+                        this.watching.reindex_task = None;
                         return None;
                     }
-                    let changed = std::mem::take(&mut this.reindex_pending);
+                    let changed = std::mem::take(&mut this.watching.reindex_pending);
                     Some((changed, cx.global::<crate::project_index::ProjectContext>().definitions.clone()))
                 }) else {
                     return;
@@ -119,12 +136,12 @@ impl Workspace {
     pub(super) fn watch(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
         if let Some(server) = crate::remote::of(&root) {
-            self._watcher = None;
+            self.watching._watcher = None;
             self.watch_server(server.host, tx);
         } else {
             self.watch_here(root, tx, cx);
         }
-        self.watch_task = Some(cx.spawn(async move |this, cx| {
+        self.watching.task = Some(cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some(first) = rx.next().await {
                 // Changes come in bursts (a build, a checkout): wait for it to settle.
@@ -189,7 +206,7 @@ impl Workspace {
         tx: futures::channel::mpsc::UnboundedSender<Vec<PathBuf>>,
         cx: &mut Context<Self>,
     ) {
-        self._watcher = None;
+        self.watching._watcher = None;
         // (The window's other folders, on the same watcher; a server's aren't its to watch.)
         let others: Vec<PathBuf> =
             self.roots.all().iter().filter(|r| **r != root && !crate::remote::is_remote(r)).cloned().collect();
@@ -202,9 +219,9 @@ impl Workspace {
                 }
             })
             .ok();
-        self._watcher_made = Some(cx.spawn(async move |this, cx| {
+        self.watching._watcher_made = Some(cx.spawn(async move |this, cx| {
             if let Ok(watcher) = watcher.await {
-                this.update(cx, |this, _| this._watcher = Some(watcher)).ok();
+                this.update(cx, |this, _| this.watching._watcher = Some(watcher)).ok();
             }
         }));
     }
@@ -285,7 +302,9 @@ impl Workspace {
             self.tabs.iter().filter_map(|t| t.editor.read(cx).path().map(Path::to_path_buf)).collect();
         let counted: Vec<PathBuf> = visible
             .iter()
-            .filter(|p| !self.ignored(p) || open.contains(*p) || self.git_status.iter().any(|(listed, _)| listed == *p))
+            .filter(|p| {
+                !self.ignored(p) || open.contains(*p) || self.repo.status.iter().any(|(listed, _)| listed == *p)
+            })
             .cloned()
             .collect();
         // Moves among ignored files too: a tab open on one follows it.
