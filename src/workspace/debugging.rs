@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// The debug panel: open or not, the stop shown (its frame, variables, what changed), the watch and console fields, and the program and builds being debugged.
+pub(super) struct DebugPanel {
+    pub(super) open: bool,
+    pub(super) output_scroll: gpui::ScrollHandle,
+    /// While paused, the panel shows the variables and the calls; this shows the output instead.
+    pub(super) show_output: bool,
+    /// The paused call's variables the code shows, with values worth showing.
+    pub(super) locals: Vec<crate::debugger::Variable>,
+    /// The variables' values at the stop before (by name): one that's changed shows so.
+    pub(super) before: std::collections::HashMap<String, String>,
+    /// The variables where it stopped (the top call's), whichever call is looked at: what
+    /// the next stop's are compared with.
+    pub(super) top: std::collections::HashMap<String, String>,
+    /// The call looked at while paused (0: where it stopped): only its variables are told
+    /// changed.
+    pub(super) frame: usize,
+    /// Where an expression to watch is typed, under the variables while paused.
+    pub(super) watch: Entity<crate::text_input::TextInput>,
+    /// The Debug panel's console line (while paused).
+    pub(super) console: Entity<crate::text_input::TextInput>,
+    /// The program to debug, when the project doesn't say (no Cargo.toml): asked once.
+    pub(super) program: Option<PathBuf>,
+    /// The test debugged last (⌥⇧⌘T): what Debug Again runs, until F5 debugs the program.
+    pub(super) test: Option<crate::test_at::RustTest>,
+    /// Counts the builds started for debugging: only the latest one's program is run.
+    pub(super) builds: u64,
+    /// The Debug panel's, for its controls by keys.
+    pub(super) focus: FocusHandle,
+}
+
 impl Workspace {
     /// F5: start debugging, or carry on from a stop.
     pub(super) fn start_debugging(&mut self, _: &StartDebugging, window: &mut Window, cx: &mut Context<Self>) {
@@ -12,20 +42,20 @@ impl Workspace {
             _ => return,
         }
         self.save_named_tabs(cx);
-        self.debug_panel_open = true;
-        self.debugged_test = None;
+        self.debug_panel.open = true;
+        self.debug_panel.test = None;
         let root = self.active_root(cx);
         // The project's own way, in .vscode/launch.json (its first, when it has several).
         let file = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf));
-        let launches = crate::launch::read(&root, file.as_deref());
+        let launches = crate::debugger::launch::read(&root, file.as_deref());
         // (One running the program over one running its tests, as F5 means.)
-        if let Some(launch) = launches.into_iter().min_by_key(crate::launch::Launch::runs_tests) {
+        if let Some(launch) = launches.into_iter().min_by_key(crate::debugger::launch::Launch::runs_tests) {
             return self.debug_launch(root, launch, cx);
         }
         if crate::project_fs::is_file(&root.join("Cargo.toml")) {
             return self.build_and_debug(root, vec!["build".into()], None, cx);
         }
-        match self.debug_program.clone().filter(|p| crate::project_fs::is_file(p)) {
+        match self.debug_panel.program.clone().filter(|p| crate::project_fs::is_file(p)) {
             Some(program) => self.debug(program, cx),
             None => self.choose_program_to_debug(window, cx),
         }
@@ -43,7 +73,7 @@ impl Workspace {
             let Some(paths) = Self::chosen(paths.await, &this, PathFor::Program, cx) else { return };
             let Some(program) = paths.into_iter().next() else { return };
             this.update(cx, |this, cx| {
-                this.debug_program = Some(program.clone());
+                this.debug_panel.program = Some(program.clone());
                 this.debug(program, cx);
             })
             .ok();
@@ -53,7 +83,7 @@ impl Workspace {
 
     /// A launch.json configuration: built first by cargo (with its "cargo" args, or as a
     /// Rust project's program is, which its `preLaunchTask` would do), then its program.
-    fn debug_launch(&mut self, root: PathBuf, launch: crate::launch::Launch, cx: &mut Context<Self>) {
+    fn debug_launch(&mut self, root: PathBuf, launch: crate::debugger::launch::Launch, cx: &mut Context<Self>) {
         if let Some(cargo) = launch.cargo.clone() {
             return self.build_and_debug(root, cargo, Some(launch), cx);
         }
@@ -83,13 +113,13 @@ impl Workspace {
     /// Starts a build for debugging: what's built after it (when Stop and Debug Again
     /// started another) won't run.
     fn next_debug_build(&mut self) -> u64 {
-        self.debug_builds += 1;
-        self.debug_builds
+        self.debug_panel.builds += 1;
+        self.debug_panel.builds
     }
 
     /// Whether build `build` is still the one the debugger waits for.
     fn awaited_build(&self, build: u64, cx: &App) -> bool {
-        self.debug_builds == build && self.debugger.read(cx).state == crate::debugger::DebugState::Building
+        self.debug_panel.builds == build && self.debugger.read(cx).state == crate::debugger::DebugState::Building
     }
 
     /// A Rust project: `cargo <cargo_args>` (`build`), then its program under the debugger
@@ -98,7 +128,7 @@ impl Workspace {
         &mut self,
         root: PathBuf,
         cargo_args: Vec<String>,
-        launch: Option<crate::launch::Launch>,
+        launch: Option<crate::debugger::launch::Launch>,
         cx: &mut Context<Self>,
     ) {
         // launch.json's own program, else what cargo says it built (where it usually goes,
@@ -196,9 +226,9 @@ impl Workspace {
         if self.debugger.read(cx).is_active() {
             return;
         }
-        self.debugged_test = Some(test.clone());
+        self.debug_panel.test = Some(test.clone());
         self.save_named_tabs(cx);
-        self.debug_panel_open = true;
+        self.debug_panel.open = true;
         let build = self.next_debug_build();
         self.debugger.update(cx, |d, cx| {
             d.set_building(None, cx);
@@ -299,26 +329,27 @@ impl Workspace {
         }
         // What the variables were at the last stop, to show which changed since; none once
         // the run's over.
-        self.debug_before = match event {
+        self.debug_panel.before = match event {
             // (Going on from a stop: its values where it stopped, kept for the next. Not those
             // of another call looked at.)
-            DebuggerEvent::Resumed if !self.debug_top.is_empty() => std::mem::take(&mut self.debug_top),
-            DebuggerEvent::Resumed | DebuggerEvent::Stopped(_) => std::mem::take(&mut self.debug_before),
+            DebuggerEvent::Resumed if !self.debug_panel.top.is_empty() => std::mem::take(&mut self.debug_panel.top),
+            DebuggerEvent::Resumed | DebuggerEvent::Stopped(_) => std::mem::take(&mut self.debug_panel.before),
             _ => std::collections::HashMap::new(),
         };
         // Unless the paused call's code is open, every variable with a value worth showing.
-        self.debug_locals = match event {
+        self.debug_panel.locals = match event {
             DebuggerEvent::Stopped(stop) => crate::debugger::panel_variables(None, &stop.variables),
             _ => Vec::new(),
         };
         match event {
             DebuggerEvent::Stopped(stop) => {
-                self.debug_frame = stop.frame;
+                self.debug_panel.frame = stop.frame;
                 if stop.frame == 0 {
-                    self.debug_top = self.debug_locals.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
+                    self.debug_panel.top =
+                        self.debug_panel.locals.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
                 }
             }
-            DebuggerEvent::Ended => self.debug_top.clear(),
+            DebuggerEvent::Ended => self.debug_panel.top.clear(),
             DebuggerEvent::Resumed => {}
         }
         if let DebuggerEvent::Stopped(stop) = event
@@ -326,9 +357,9 @@ impl Workspace {
         {
             let mut shown = None;
             // Shown, not gone to: stepping isn't somewhere for Back to return to each time.
-            self.navigating = true;
+            self.places.navigating = true;
             self.open_file(path.clone(), window, cx);
-            self.navigating = false;
+            self.places.navigating = false;
             for tab in &self.tabs {
                 if tab.editor.read(cx).path() == Some(path.as_path()) {
                     tab.editor.update(cx, |e, cx| {
@@ -350,7 +381,7 @@ impl Workspace {
                 }
             }
             if let Some(shown) = shown {
-                self.debug_locals = shown;
+                self.debug_panel.locals = shown;
             }
         }
         cx.notify();
@@ -360,7 +391,7 @@ impl Workspace {
     pub(super) fn render_debug_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::debugger::DebugState;
         let debugger = self.debugger.read(cx);
-        if !debugger.is_active() && !self.debug_panel_open {
+        if !debugger.is_active() && !self.debug_panel.open {
             return None;
         }
         let theme = cx.global::<Theme>().clone();
@@ -416,7 +447,7 @@ impl Workspace {
                 button("dbg-stop", "Stop", "Stop debugging", Box::new(StopDebugging)),
             ],
             DebugState::Idle => {
-                let tip = if self.debugged_test.is_some() { "Debug the test again" } else { "Start debugging" };
+                let tip = if self.debug_panel.test.is_some() { "Debug the test again" } else { "Start debugging" };
                 vec![button("dbg-again", "Debug Again", tip, Box::new(DebugAgain))]
             }
             _ => vec![button("dbg-stop", "Stop", "Stop debugging", Box::new(StopDebugging))],
@@ -425,7 +456,7 @@ impl Workspace {
             &theme,
             cx.listener(|this, _: &(), _, cx| {
                 this.debugger.update(cx, |d, cx| d.stop(cx));
-                this.debug_panel_open = false;
+                this.debug_panel.open = false;
                 cx.notify();
             }),
         );
@@ -433,7 +464,7 @@ impl Workspace {
             DebugState::Stopped(stop) => Some(stop.clone()),
             _ => None,
         };
-        let showing_output = stopped.is_none() || self.debug_show_output;
+        let showing_output = stopped.is_none() || self.debug_panel.show_output;
         // While paused: variables and calls, or the output, a click apart.
         let view_switch = stopped.as_ref().map(|_| {
             div()
@@ -450,7 +481,7 @@ impl Workspace {
                 .on_press(
                     &theme,
                     cx.listener(|this, _: &(), _, cx| {
-                        this.debug_show_output = !this.debug_show_output;
+                        this.debug_panel.show_output = !this.debug_panel.show_output;
                         cx.notify();
                     }),
                 )
@@ -472,7 +503,8 @@ impl Workspace {
             // Paused: the call's variables, and the calls that led to it (a click looks at one).
             Some(stop) => {
                 // Each, and inside the ones unfolded (a click on one with something inside).
-                let rows = crate::debugger::variable_rows(&self.debug_locals, &debugger.fields, &debugger.unfolded);
+                let rows =
+                    crate::debugger::variable_rows(&self.debug_panel.locals, &debugger.fields, &debugger.unfolded);
                 let variables = rows.into_iter().enumerate().map(|(i, row)| {
                     let reference = row.variable.reference;
                     let value = if row.depth == 0 {
@@ -506,9 +538,10 @@ impl Workspace {
                         // (Changed since the last stop: in the caret's colour.)
                         .child({
                             let changed = row.depth == 0
-                                && self.debug_frame == 0
+                                && self.debug_panel.frame == 0
                                 && self
-                                    .debug_before
+                                    .debug_panel
+                                    .before
                                     .get(&row.variable.name)
                                     .is_some_and(|was| *was != row.variable.value);
                             div()
@@ -629,7 +662,7 @@ impl Workspace {
                     .child(
                         column("dbg-variables")
                             .children(variables)
-                            .when(self.debug_locals.is_empty(), |d| {
+                            .when(self.debug_panel.locals.is_empty(), |d| {
                                 d.child(div().text_color(theme.faint).child(crate::i18n::t("No local variables here")))
                             })
                             // Expressions watched: their values here, at every stop.
@@ -639,7 +672,7 @@ impl Workspace {
                                     .key_context("DebugWatch")
                                     .mt(px(4.))
                                     .text_color(theme.foreground)
-                                    .child(self.debug_watch.clone()),
+                                    .child(self.debug_panel.watch.clone()),
                             ),
                     )
                     .child(column("dbg-calls").children(calls).when(hidden > 0, |d| {
@@ -660,7 +693,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.debug_output_scroll)
+                    .track_scroll(&self.debug_panel.output_scroll)
                     .px(px(14.))
                     .pb(px(8.))
                     .code_font(cx)
@@ -676,14 +709,14 @@ impl Workspace {
                                 .gap(px(6.))
                                 .text_color(theme.foreground)
                                 .child(div().flex_none().text_color(theme.caret).child("›"))
-                                .child(div().flex_1().min_w_0().child(self.debug_console.clone())),
+                                .child(div().flex_1().min_w_0().child(self.debug_panel.console.clone())),
                         )
                     })
             }
         };
         Some(
             ui::controls(div())
-                .track_focus(&self.debug_focus)
+                .track_focus(&self.debug_panel.focus)
                 .flex_none()
                 .h(gpui::px(TERMINAL_HEIGHT * 0.8))
                 .flex()

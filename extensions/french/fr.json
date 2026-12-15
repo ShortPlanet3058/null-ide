@@ -1454,6 +1454,7 @@
   "in your browser, reloading on each save": "dans votre navigateur, rechargée à chaque enregistrement",
   "in {folder}": "dans {folder}",
   "interface language": "langue d'interface",
+  "it needs Null {needs} or later (this is {current}): update Null first": "il nécessite Null {needs} ou plus récent (celui-ci est {current}) : mettez d'abord Null à jour",
   "it stays, first": "il reste, en premier",
   "its file gets the keys": "son fichier reçoit le clavier",
   "its number": "par son numéro",

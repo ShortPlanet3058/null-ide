@@ -46,7 +46,7 @@ pub fn language_id(language: Option<&str>, path: &Path) -> &'static str {
         Some("HTML") => "html",
         Some("YAML") => "yaml",
         Some("Shell") => "shellscript",
-        _ => crate::servers::language_id(path),
+        _ => crate::lsp::servers::language_id(path),
     }
 }
 

@@ -6,7 +6,7 @@ use crate::fonts::CodeFont;
 use crate::fonts::Fonts;
 use crate::git;
 use crate::key_prompt::{KeyPrompt, KeyPromptEvent};
-use crate::lsp_store::{LspStore, Readiness};
+use crate::lsp::store::{LspStore, Readiness};
 use crate::menus::{self, Quit, ToggleFadeWhileTyping, ToggleSmoothMotion, ToggleWordWrap};
 use crate::palette::{Category, Command, Palette, PaletteEvent, PaletteKind, PaletteOptions, PathFor, format_keys};
 use crate::project_search::{ProjectSearch, ProjectSearchEvent};
@@ -33,9 +33,12 @@ use std::time::{Duration, Instant};
 
 mod ai;
 mod debugging;
+use debugging::DebugPanel;
 mod file_actions;
 mod git_actions;
+use git_actions::Repo;
 mod navigation;
+use navigation::Places;
 mod new_file;
 mod palette;
 mod problems;
@@ -48,10 +51,13 @@ mod sidebar;
 mod tab_bar;
 mod tabs;
 mod terminal_panel;
+use terminal_panel::TerminalPanel;
 #[cfg(test)]
 mod tests;
 mod tests_panel;
+use tests_panel::TestsPanel;
 mod watching;
+use watching::Watching;
 
 actions!(
     workspace,
@@ -843,7 +849,7 @@ struct AiTaskRun {
     yours: HashSet<PathBuf>,
     /// The project as it was before the task (once copied): its changes shown in open
     /// files as it works.
-    before: Option<Arc<crate::ai_task::Snapshot>>,
+    before: Option<Arc<crate::ai::task::Snapshot>>,
     /// A question the task waits on (may it run this?): where the answer goes.
     #[allow(clippy::type_complexity)]
     asking: Option<Arc<dyn Fn(Option<String>) + Send + Sync>>,
@@ -864,7 +870,7 @@ enum TaskState {
     /// At work (its steps shown in AI's bubble).
     Running,
     /// Done: the files it changed, still to review.
-    Review(Vec<crate::ai_task::FileChange>),
+    Review(Vec<crate::ai::task::FileChange>),
 }
 
 /// A tab being dragged: to another place in the tabs, or to the other side.
@@ -932,6 +938,20 @@ fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(4)
 }
 
+/// The messages shown at the bottom: the one shown now (and what clicking it does), those
+/// shown before, and one kept for when the window's back.
+pub(super) struct Notices {
+    /// A short message at the bottom of the window, and when it appeared.
+    pub(super) shown: Option<(String, Instant)>,
+    /// What a click on the notice does, if anything.
+    pub(super) click: Option<Box<dyn gpui::Action>>,
+    /// The notices shown lately, newest last (Recent Notices lists them).
+    pub(super) past: Vec<(String, std::time::SystemTime)>,
+    pub(super) task: Option<Task<()>>,
+    /// A notice for when Null comes back to the front (a command finished meanwhile).
+    pub(super) on_return: Option<String>,
+}
+
 /// A new file being named in its tab (⌘N): its editor, the field, the folder it goes in,
 /// and what's wrong with the name typed, if anything.
 struct FileNaming {
@@ -970,9 +990,8 @@ const READ_IN_BACKGROUND_FROM: u64 = 1024 * 1024;
 pub struct Workspace {
     /// The folders the window has open (the files, search, git… work across them).
     roots: crate::roots::ProjectRoots,
-    /// The folder whose repository git acts on: the Git panel, the branch in the status
-    /// bar, commit, push… With several folders, the one of the file at hand (or picked).
-    git_root: PathBuf,
+    /// The repository the files are in: its folder, each file's status, the branch and how far it is from its remote, and a merge or rebase under way.
+    repo: Repo,
     focus_handle: FocusHandle,
     tree: Entity<FileTree>,
     lsp: Entity<LspStore>,
@@ -986,37 +1005,19 @@ pub struct Workspace {
     sidebar_tests: bool,
     /// The sidebar shows the Changes tab (git).
     sidebar_git: bool,
-    git_view: Entity<crate::git_view::GitView>,
+    git_view: Entity<crate::git::view::GitView>,
     /// AI's bubble (⌥⌘I), in the bottom right corner: its conversation or task.
-    ai_drawer: Entity<crate::ai_drawer::AiDrawer>,
+    ai_drawer: Entity<crate::ai::drawer::AiDrawer>,
     /// A commit looked at, in the place of the code (until a file's opened, or Esc).
-    git_page: Option<(Entity<crate::commit_page::CommitPage>, Subscription)>,
+    git_page: Option<(Entity<crate::git::commit_page::CommitPage>, Subscription)>,
     /// A pull request (or issue) looked at, the same way.
-    github_page: Option<(Entity<crate::github_page::GitHubPage>, Subscription)>,
-    /// A merge (rebase, cherry-pick, revert) git is waiting in, and the files in it with
-    /// conflicts left.
-    joining: Option<git::JoiningState>,
-    to_settle: Vec<PathBuf>,
+    github_page: Option<(Entity<crate::git::github_page::GitHubPage>, Subscription)>,
     /// The project's own Python environment (`.venv`), if it has one.
     python_env: Option<PathBuf>,
     /// The open file's (its package's own, in a monorepo), and which file that was for.
     python_env_here: Option<(PathBuf, Option<PathBuf>)>,
-    /// The tests found (None: not looked for yet), and the search for them.
-    tests: Option<std::rc::Rc<Vec<crate::test_at::FileTests>>>,
-    tests_task: Option<Task<()>>,
-    /// Whether the project looks like one with tests (before they're looked for).
-    testable: bool,
-    /// How each test (file, name) did when last run.
-    test_status: std::collections::HashMap<(PathBuf, String), TestStatus>,
-    /// The output of the last run where a test failed, for explaining it.
-    failed_run: Option<String>,
-    /// A run's output that came before the project's tests were known (see `find_tests`).
-    results_waiting: Vec<crate::terminal::Ran>,
-    /// The tests run from the list, and the command running them.
-    tests_running: Option<(String, Vec<(PathBuf, String)>)>,
-    tests_scroll: UniformListScrollHandle,
-    /// The Tests list's row the arrows are on.
-    tests_cursor: usize,
+    /// The Tests sidebar: the tests found, how each last ran, and the one the keys are on.
+    tests_panel: TestsPanel,
     /// The outline last read: whose (an editor), at which revision of its text.
     outline: Option<(gpui::EntityId, u64, std::rc::Rc<Vec<crate::outline::Item>>)>,
     /// When the outline was last worked out, and the redraw asked for once typing pauses
@@ -1035,12 +1036,10 @@ pub struct Workspace {
     switching: Option<usize>,
     /// How much of the width the left side takes when split (of the height, stacked).
     split_ratio: f32,
-    /// The terminal's height, as dragged (`TERMINAL_HEIGHT` until then); and whether it
-    /// takes all the room it can, over the code.
-    terminal_height: f32,
+    /// The terminal panel: its terminals, the one shown (and the one beside it), open or not, its height, and a terminal being named.
+    terminal_panel: TerminalPanel,
     /// The sidebar's width (in points at 100%), as dragged.
     sidebar_base: f32,
-    terminal_maximized: bool,
     /// The two sides one above the other, rather than side by side.
     stacked: bool,
     sidebar: Transition,
@@ -1063,21 +1062,15 @@ pub struct Workspace {
     recent_files: Vec<PathBuf>,
     /// Actions run from the palette lately, most recent first.
     recent_commands: Vec<&'static str>,
-    /// Watches the project folder so the tree and open files follow changes made elsewhere.
-    _watcher: Option<Box<dyn notify::Watcher + Send>>,
-    /// The watcher being made, off the window's thread (see `watch_here`).
-    _watcher_made: Option<Task<()>>,
-    watch_task: Option<Task<()>>,
-    index_task: Option<Task<()>>,
+    /// The project's files watched: the watcher, the index of files and its updates, and the ignore rules.
+    watching: Watching,
     session_task: Option<Task<()>>,
     /// The tab strip, scrolled so the current tab is always in view.
     tab_scroll: [gpui::ScrollHandle; 2],
     /// An open menu (a tab's, the text's) has the keys while it shows; where they were.
     menu_focus: FocusHandle,
-    /// The Tests panel's, for its rows by keys.
-    tests_focus: FocusHandle,
-    /// The Debug panel's, for its controls by keys.
-    debug_focus: FocusHandle,
+    /// The debug panel: open or not, the stop shown (its frame, variables, what changed), the watch and console fields, and the program and builds being debugged.
+    debug_panel: DebugPanel,
     menu_keys_from: Option<FocusHandle>,
     /// The menu's item the keys are on.
     menu_selected: Option<usize>,
@@ -1085,17 +1078,9 @@ pub struct Workspace {
     tab_motion: std::rc::Rc<std::cell::RefCell<[TabMotion; 2]>>,
     /// The window's place on screen, for the session.
     window_state: Option<crate::session::WindowState>,
-    reindex_task: Option<Task<()>>,
     /// The editor and its view (caret line, column, top line) before a symbol list
     /// started showing places in it.
     view_before_preview: Option<(Entity<Editor>, (usize, usize, usize))>,
-    /// What git says changed since the last commit, and the task reading it.
-    git_status: Vec<(PathBuf, git::FileStatus)>,
-    git_status_task: Option<Task<()>>,
-    /// When git's status was last asked (see `refresh_git_status`).
-    git_status_at: Instant,
-    /// The list of changes is open: opening a file from it shows its changes.
-    git_listing: bool,
     /// The history a list shows (⌥ picking one compares the file with it), and its file.
     history: Option<(PathBuf, Vec<Past>)>,
     /// While Paste from History is open: what its rows stand for.
@@ -1105,34 +1090,12 @@ pub struct Workspace {
     text_menu: Option<TextMenu>,
     /// Only the code: no sidebar, tabs, status bar or terminal, the text centered.
     focus_mode: bool,
-    /// Places to go back and forward to, most recent last.
-    back: Vec<Place>,
-    forward: Vec<Place>,
-    /// Going back or forward: the moves it makes aren't places to remember.
-    navigating: bool,
+    /// Back and forward: the places left, those gone back from, and the last edit.
+    places: Places,
     /// The file Compare with File… was asked from, while a file to compare it with is picked.
     compare_from: Option<Entity<Editor>>,
-    /// Where the last edit was made, in any file: Go to Last Edit goes back there.
-    last_edit: Option<Place>,
-    /// Commands run from ⌘⇧B, the last first, and the task each was (by name): a task
-    /// naming the file comes back for the file at hand, not the one it ran on.
-    recent_runs: Vec<(String, Option<String>)>,
     /// The debugger, and its panel (shown while debugging, and after, until closed).
     debugger: Entity<crate::debugger::Debugger>,
-    debug_panel_open: bool,
-    debug_output_scroll: gpui::ScrollHandle,
-    /// While paused, the panel shows the variables and the calls; this shows the output instead.
-    debug_show_output: bool,
-    /// The paused call's variables the code shows, with values worth showing.
-    debug_locals: Vec<crate::debugger::Variable>,
-    /// The variables' values at the stop before (by name): one that's changed shows so.
-    debug_before: std::collections::HashMap<String, String>,
-    /// The variables where it stopped (the top call's), whichever call is looked at: what
-    /// the next stop's are compared with.
-    debug_top: std::collections::HashMap<String, String>,
-    /// The call looked at while paused (0: where it stopped): only its variables are told
-    /// changed.
-    debug_frame: usize,
     /// Renames asked for and waiting their turn (see `queue_rename`), and whether one is
     /// under way.
     renames: std::collections::VecDeque<(PathBuf, PathBuf)>,
@@ -1141,22 +1104,10 @@ pub struct Workspace {
     /// that command (`cargo build`).
     reported: Vec<(PathBuf, lsp_types::Diagnostic)>,
     reported_by: String,
-    /// The shown terminal's new name, being typed.
-    terminal_rename: Option<TerminalRename>,
     file_naming: Option<FileNaming>,
-    /// Where an expression to watch is typed, under the variables while paused.
-    debug_watch: Entity<crate::text_input::TextInput>,
-    /// The Debug panel's console line (while paused).
-    debug_console: Entity<crate::text_input::TextInput>,
-    /// The program to debug, when the project doesn't say (no Cargo.toml): asked once.
-    debug_program: Option<PathBuf>,
-    /// The test debugged last (⌥⇧⌘T): what Debug Again runs, until F5 debugs the program.
-    debugged_test: Option<crate::test_at::RustTest>,
     /// In tests: the VS Code settings file there is (never yours).
     #[cfg(test)]
     vs_code_settings_file: Option<(&'static str, PathBuf)>,
-    /// Counts the builds started for debugging: only the latest one's program is run.
-    debug_builds: u64,
     /// The projects for the list about to open.
     pending_projects: Vec<PathBuf>,
     /// The tasks for the list about to open.
@@ -1182,11 +1133,6 @@ pub struct Workspace {
     backup_task: Option<Task<()>>,
     /// Saves waiting for a pause in typing, by editor.
     auto_saves: std::collections::HashMap<gpui::EntityId, Task<()>>,
-    /// Changed source files waiting to be read again.
-    reindex_pending: HashSet<PathBuf>,
-    /// What the project's .gitignore leaves out of the index.
-    /// Each folder's `.gitignore`: what changes there needn't be indexed or reported.
-    ignore_rules: Vec<(PathBuf, ignore::gitignore::Gitignore)>,
     /// The AI answer panel, while open.
     key_prompt: Option<(Entity<KeyPrompt>, Subscription)>,
     /// What ssh asks, asked here (see `askpass`): the one shown, with whoever waits for its
@@ -1195,30 +1141,11 @@ pub struct Workspace {
     /// Whether to move what's picked in the files to the Trash.
     trash_prompt: Option<(Entity<crate::trash_prompt::TrashPrompt>, Subscription)>,
     ssh_questions: std::collections::VecDeque<crate::askpass::Ask>,
-    /// A short message at the bottom of the window, and when it appeared.
-    notice: Option<(String, Instant)>,
-    /// What a click on the notice does, if anything.
-    notice_click: Option<Box<dyn gpui::Action>>,
-    /// The notices shown lately, newest last (Recent Notices lists them).
-    past_notices: Vec<(String, std::time::SystemTime)>,
-    notice_task: Option<Task<()>>,
+    /// The messages shown at the bottom: the one shown now (and what clicking it does), those shown before, and one kept for when the window's back.
+    notices: Notices,
     /// Where suggestions come from was asked this session (answers from a command line
     /// tool, too slow for them): asked once.
     asked_suggestions: bool,
-    /// A notice for when Null comes back to the front (a command finished meanwhile).
-    notice_on_return: Option<String>,
-    /// The terminal, once opened. It keeps running while the panel is hidden.
-    /// The shells open in the terminal panel, and the one shown.
-    terminals: Vec<(Entity<TerminalView>, Vec<Subscription>)>,
-    active_terminal: usize,
-    /// Two terminals side by side (left, right), shown while one of them is the current.
-    terminal_pair: Option<(gpui::EntityId, gpui::EntityId)>,
-    terminal_open: Transition,
-    /// The current git branch of the project, if it's a repository.
-    branch: Option<String>,
-    /// Commits to push and to pull, against the branch's upstream as last fetched.
-    sync: Option<(usize, usize)>,
-    branch_task: Option<Task<()>>,
     /// When language support first became ready this session, to show a short tip once.
     ready_since: Option<Instant>,
     /// Since when the language server has been starting or checking: said only once it's
@@ -1238,7 +1165,7 @@ impl Workspace {
         // This project's own settings, over yours, while its window is in front.
         crate::settings::use_project(&root, cx);
         let project_search = cx.new(|cx| ProjectSearch::new(root.clone(), cx));
-        let git_view = cx.new(|cx| crate::git_view::GitView::new(root.clone(), cx));
+        let git_view = cx.new(|cx| crate::git::view::GitView::new(root.clone(), cx));
         let lsp = cx.new(|_| LspStore::new(root.clone()));
         let ignore_rules = vec![(root.clone(), crate::project_index::ignore_rules(&root))];
         let tree = cx.new(|cx| {
@@ -1316,16 +1243,16 @@ impl Workspace {
             }),
             cx.observe(&lsp, |_, _, cx| cx.notify()),
             cx.subscribe(&lsp, |this, _, event, cx| match event {
-                crate::lsp_store::LspEvent::Installed(result) => {
+                crate::lsp::store::LspEvent::Installed(result) => {
                     let message = match result {
                         Ok(name) => crate::i18n::t_with("{name} is installed", &[("name", name)]),
                         Err(reason) => reason.clone(),
                     };
                     this.show_notice(message, cx);
                 }
-                crate::lsp_store::LspEvent::ApplyEdit(edit) => this.apply_fix_edit(edit.clone(), cx),
+                crate::lsp::store::LspEvent::ApplyEdit(edit) => this.apply_fix_edit(edit.clone(), cx),
                 // Files with errors stand out in the files.
-                crate::lsp_store::LspEvent::DiagnosticsChanged => {
+                crate::lsp::store::LspEvent::DiagnosticsChanged => {
                     let errors = this.lsp.read(cx).files_with_errors();
                     this.tree.update(cx, |tree, cx| tree.set_errors(errors, cx));
                 }
@@ -1381,13 +1308,24 @@ impl Workspace {
             cx.subscribe_in(&debugger, window, |this, _, event, window, cx| this.debugger_event(event, window, cx));
         let debugger_changes = cx.observe(&debugger, |this, _, cx| {
             // New output: keep the end of it in sight.
-            this.debug_output_scroll.scroll_to_bottom();
+            this.debug_panel.output_scroll.scroll_to_bottom();
             cx.notify();
         });
         let mut workspace = Self {
             focus_handle: cx.focus_handle(),
             tree,
-            git_root: roots.primary().to_path_buf(),
+            repo: Repo {
+                root: roots.primary().to_path_buf(),
+                status: Vec::new(),
+                status_task: None,
+                status_at: Instant::now() - Duration::from_secs(10),
+                listing: false,
+                branch: None,
+                sync: None,
+                branch_task: None,
+                joining: None,
+                to_settle: Vec::new(),
+            },
             roots,
             lsp,
             project_search,
@@ -1396,31 +1334,40 @@ impl Workspace {
             sidebar_tests: false,
             sidebar_git: false,
             git_view,
-            ai_drawer: cx.new(crate::ai_drawer::AiDrawer::new),
+            ai_drawer: cx.new(crate::ai::drawer::AiDrawer::new),
             git_page: None,
             github_page: None,
-            joining: None,
-            to_settle: Vec::new(),
             python_env: None,
             python_env_here: None,
-            tests: None,
-            testable,
-            tests_task: None,
-            test_status: std::collections::HashMap::new(),
-            failed_run: None,
-            results_waiting: Vec::new(),
-            tests_running: None,
-            tests_scroll: UniformListScrollHandle::new(),
-            tests_cursor: 0,
+            tests_panel: TestsPanel {
+                found: None,
+                finding: None,
+                testable,
+                status: std::collections::HashMap::new(),
+                failed_run: None,
+                results_waiting: Vec::new(),
+                running: None,
+                scroll: UniformListScrollHandle::new(),
+                cursor: 0,
+                focus: cx.focus_handle().tab_stop(true),
+            },
             outline: None,
             outline_at: Instant::now(),
             outline_later: None,
             tabs: Vec::new(),
             shown: [None, None],
             split_ratio: 0.5,
-            terminal_height: TERMINAL_HEIGHT,
+            terminal_panel: TerminalPanel {
+                terminals: Vec::new(),
+                active: 0,
+                pair: None,
+                open: Transition::new(false),
+                height: TERMINAL_HEIGHT,
+                maximized: false,
+                rename: None,
+                recent_runs: Vec::new(),
+            },
             sidebar_base: SIDEBAR_WIDTH,
-            terminal_maximized: false,
             used: Vec::new(),
             switching: None,
             stacked: false,
@@ -1436,32 +1383,42 @@ impl Workspace {
             welcome: None,
             ready_since: None,
             busy_since: None,
-            branch: None,
-            sync: None,
-            branch_task: None,
-            terminals: Vec::new(),
-            active_terminal: 0,
-            terminal_pair: None,
-            terminal_open: Transition::new(false),
             recently_closed: Vec::new(),
             recent_files: Vec::new(),
             recent_commands: Vec::new(),
-            _watcher: None,
-            _watcher_made: None,
-            watch_task: None,
-            index_task: None,
+            watching: Watching {
+                _watcher: None,
+                _watcher_made: None,
+                task: None,
+                index_task: None,
+                reindex_task: None,
+                reindex_pending: HashSet::new(),
+                ignore_rules,
+            },
             session_task: None,
             tab_scroll: [gpui::ScrollHandle::new(), gpui::ScrollHandle::new()],
             tab_motion: Default::default(),
             menu_focus: cx.focus_handle(),
             // (Stops themselves: Tab from the panel goes to its first row, not elsewhere's.)
-            tests_focus: cx.focus_handle().tab_stop(true),
-            debug_focus: cx.focus_handle().tab_stop(true),
+            debug_panel: DebugPanel {
+                open: false,
+                output_scroll: gpui::ScrollHandle::new(),
+                show_output: false,
+                locals: Vec::new(),
+                before: std::collections::HashMap::new(),
+                top: std::collections::HashMap::new(),
+                frame: 0,
+                watch: cx.new(|cx| crate::text_input::TextInput::new("Watch an expression", cx).tab_stop()),
+                console: cx
+                    .new(|cx| crate::text_input::TextInput::new("An expression, or an lldb command", cx).tab_stop()),
+                program: None,
+                test: None,
+                builds: 0,
+                focus: cx.focus_handle().tab_stop(true),
+            },
             menu_keys_from: None,
             menu_selected: None,
             window_state: None,
-            reindex_task: None,
-            reindex_pending: HashSet::new(),
             twin_seen: Default::default(),
             auto_saves: Default::default(),
             backup_task: None,
@@ -1471,57 +1428,30 @@ impl Workspace {
             stopping_commands: false,
             view_before_preview: None,
             ai_task: None,
-            git_status: Vec::new(),
-            git_status_task: None,
-            git_status_at: Instant::now() - Duration::from_secs(10),
-            git_listing: false,
             history: None,
             clipboard_list: None,
             pending_branches: Vec::new(),
-            recent_runs: Vec::new(),
             pending_tasks: Vec::new(),
             pending_projects: Vec::new(),
             debugger: debugger.clone(),
-            debug_panel_open: false,
-            debug_output_scroll: gpui::ScrollHandle::new(),
-            debug_show_output: false,
-            debug_locals: Vec::new(),
-            debug_before: std::collections::HashMap::new(),
-            debug_top: std::collections::HashMap::new(),
-            debug_frame: 0,
-            debug_watch: cx.new(|cx| crate::text_input::TextInput::new("Watch an expression", cx).tab_stop()),
-            debug_console: cx
-                .new(|cx| crate::text_input::TextInput::new("An expression, or an lldb command", cx).tab_stop()),
-            terminal_rename: None,
             file_naming: None,
             reported: Vec::new(),
             renames: Default::default(),
             renaming: false,
             reported_by: String::new(),
-            debug_program: None,
-            debugged_test: None,
-            debug_builds: 0,
             #[cfg(test)]
             vs_code_settings_file: None,
             focus_mode: false,
             tab_menu: None,
             text_menu: None,
-            back: Vec::new(),
-            forward: Vec::new(),
-            navigating: false,
+            places: Places { back: Vec::new(), forward: Vec::new(), navigating: false, last_edit: None },
             compare_from: None,
-            last_edit: None,
             pending_commands: Vec::new(),
-            ignore_rules,
             key_prompt: None,
             ssh_prompt: None,
             trash_prompt: None,
             ssh_questions: std::collections::VecDeque::new(),
-            notice: None,
-            past_notices: Vec::new(),
-            notice_on_return: None,
-            notice_task: None,
-            notice_click: None,
+            notices: Notices { shown: None, click: None, past: Vec::new(), task: None, on_return: None },
             asked_suggestions: false,
             focus_before_palette: None,
             _subscriptions: subscriptions,
@@ -1583,7 +1513,7 @@ impl Workspace {
                 crate::shell::set_linux_project(crate::wsl::is_wsl(&root) || crate::remote::is_remote(&root));
             }
             if window.is_window_active()
-                && let Some(message) = this.notice_on_return.take()
+                && let Some(message) = this.notices.on_return.take()
             {
                 this.show_notice(message, cx);
             }
@@ -1677,7 +1607,7 @@ impl Workspace {
     /// the one already open, brought up to date.
     fn show_server_log(&mut self, _: &ShowServerLog, window: &mut Window, cx: &mut Context<Self>) {
         const NAME: &str = "Language server log";
-        let log = crate::server_log::text();
+        let log = crate::lsp::log::text();
         let body = if log.is_empty() { "Nothing yet: no language server has started.".to_string() } else { log };
         let text = format!("{body}\n");
         let open = self.tabs.iter().position(|t| t.editor.read(cx).untitled_name.as_deref() == Some(NAME));
@@ -1710,22 +1640,24 @@ impl Workspace {
 
     /// What's running in the terminals, as said before quitting: "cargo is still running".
     pub fn commands_running(&self, cx: &App) -> Option<String> {
-        let running: Vec<String> = self.terminals.iter().filter_map(|(t, _)| t.read(cx).running.clone()).collect();
+        let running: Vec<String> =
+            self.terminal_panel.terminals.iter().filter_map(|(t, _)| t.read(cx).running.clone()).collect();
         still_running(&running)
     }
 
     /// The notices shown lately, newest first, with when: one picked is copied.
     fn recent_notices(&mut self, _: &RecentNotices, window: &mut Window, cx: &mut Context<Self>) {
-        if self.past_notices.is_empty() {
+        if self.notices.past.is_empty() {
             self.show_notice("Nothing to say yet.".into(), cx);
-            self.past_notices.clear();
+            self.notices.past.clear();
             return;
         }
         let seconds =
             |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let now = seconds(std::time::SystemTime::now());
         let locations = self
-            .past_notices
+            .notices
+            .past
             .iter()
             .rev()
             .map(|(said, at)| crate::palette::Location {
@@ -2266,7 +2198,7 @@ impl Workspace {
     /// A notice a click on acts on (`action`): shown longer, to have the time to.
     fn show_notice_to_click(&mut self, message: String, action: Box<dyn gpui::Action>, cx: &mut Context<Self>) {
         self.show_notice_for(message, Duration::from_secs(12), cx);
-        self.notice_click = Some(action);
+        self.notices.click = Some(action);
     }
 
     fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
@@ -2277,17 +2209,17 @@ impl Workspace {
 
     fn show_notice_for(&mut self, message: String, shown_for: Duration, cx: &mut Context<Self>) {
         let message = crate::i18n::t(message).to_string();
-        if self.past_notices.len() == 30 {
-            self.past_notices.remove(0);
+        if self.notices.past.len() == 30 {
+            self.notices.past.remove(0);
         }
-        self.past_notices.push((message.clone(), std::time::SystemTime::now()));
-        self.notice = Some((message, Instant::now()));
-        self.notice_click = None;
-        self.notice_task = Some(cx.spawn(async move |this, cx| {
+        self.notices.past.push((message.clone(), std::time::SystemTime::now()));
+        self.notices.shown = Some((message, Instant::now()));
+        self.notices.click = None;
+        self.notices.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(shown_for).await;
             this.update(cx, |this, cx| {
-                this.notice = None;
-                this.notice_click = None;
+                this.notices.shown = None;
+                this.notices.click = None;
                 cx.notify();
             })
             .ok();
@@ -2514,8 +2446,8 @@ impl Workspace {
     /// Installs the language server for the open file, or says what's needed first.
     fn install_language_server(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_editor().and_then(|e| e.read(cx).path().map(Path::to_path_buf)) else { return };
-        let Some(server) = crate::servers::for_path(&path) else { return };
-        if let Err(reason) = crate::servers::can_install_for(server, self.root(cx)) {
+        let Some(server) = crate::lsp::servers::for_path(&path) else { return };
+        if let Err(reason) = crate::lsp::servers::can_install_for(server, self.root(cx)) {
             return self.show_notice(reason, cx);
         }
         self.lsp.update(cx, |lsp, cx| lsp.install(&path, cx));

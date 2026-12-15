@@ -466,7 +466,7 @@ impl Workspace {
         }
         if editor.read(cx).path().is_some() {
             items.extend([Rename, CopyPath, CopyRelativePath, Reveal, OpenInTerminal, OtherSide]);
-            if self.branch.is_some() {
+            if self.repo.branch.is_some() {
                 items.extend([History, CopyLink]);
             }
         }
@@ -556,7 +556,7 @@ impl Workspace {
                     }
                 }
             };
-            links.push(crate::markdown_view::link_to(&dir, &target));
+            links.push(crate::markdown::view::link_to(&dir, &target));
         }
         if !links.is_empty() {
             editor.update(cx, |editor, cx| {

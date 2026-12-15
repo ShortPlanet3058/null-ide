@@ -2,6 +2,28 @@
 
 use super::*;
 
+/// What a file shows instead of its text, or beside it: the PDF, the picture and the bytes (hex), the SVG drawn, and the Markdown preview's place and links.
+pub(super) struct Views {
+    /// A PDF's pages, once shown (see `pdf_view`).
+    pub(super) pdf: Option<Entity<crate::pdf_view::PdfView>>,
+    /// A file that isn't text, as its bytes (the first `HEX_LIMIT` of them), to show in hex.
+    pub(super) binary: Option<std::sync::Arc<Vec<u8>>>,
+    /// A picture on a server, as read from there (gpui shows only this computer's files).
+    pub(super) server_image: Option<gpui::ImageSource>,
+    pub(super) hex_scroll: gpui::UniformListScrollHandle,
+    /// The SVG drawn (and its size in points), for the revision and screen scale it's of.
+    pub(super) svg_image: Option<(u64, f32, Option<crate::svg_image::Drawn>)>,
+    /// Drawing it again for a newer text, in the background, and for which.
+    pub(super) svg_task: Option<(u64, f32, Task<()>)>,
+    pub(super) followed_line: Option<usize>,
+    /// The preview was scrolled by hand: its source beside it follows (once).
+    pub(super) preview_scrolled: bool,
+    /// The preview's links as last drawn (each one's block and address), and the one the
+    /// keys are on.
+    pub(super) preview_links: Vec<(usize, String)>,
+    pub(super) preview_link: Option<usize>,
+}
+
 impl Editor {
     /// Whether the code font joins characters (`->`, `!=`) here: as the setting says, but
     /// never in prose, where a table's `|:-:|` or a note's `-->` would show as another symbol.
@@ -76,7 +98,7 @@ impl Editor {
             return self.show_notice(at, "The preview is for Markdown, SVG, notebook and web pages.".into(), cx);
         }
         self.reading = !self.reading;
-        self.preview_link = None;
+        self.views.preview_link = None;
         self.close_completion(cx);
         self.close_hover(cx);
         window.focus(&self.focus_handle);
@@ -90,7 +112,7 @@ impl Editor {
         let now = -f32::from(self.reading_scroll.offset().y);
         let to = (now + by).clamp(0., max.max(0.));
         self.reading_scroll.set_offset(gpui::point(px(0.), px(-to)));
-        self.preview_scrolled = true;
+        self.views.preview_scrolled = true;
         cx.notify();
     }
 
@@ -108,10 +130,10 @@ impl Editor {
 
     /// In the preview: scrolls to the block the source shows at its top, when that changes.
     pub fn follow_source_line(&mut self, line: usize, cx: &mut Context<Self>) {
-        if !self.reading || self.followed_line == Some(line) {
+        if !self.reading || self.views.followed_line == Some(line) {
             return;
         }
-        self.followed_line = Some(line);
+        self.views.followed_line = Some(line);
         let Some((_, blocks)) = &self.markdown else { return };
         let ix = blocks.iter().rposition(|(start, _)| *start <= line).unwrap_or(0);
         if line == 0 {
@@ -125,7 +147,7 @@ impl Editor {
     /// In the preview, scrolled by hand since last asked: the source line of the block at
     /// its top (taken as followed already, so the source following it back stays put).
     pub fn take_preview_scroll(&mut self) -> Option<usize> {
-        if !std::mem::take(&mut self.preview_scrolled) || !self.reading {
+        if !std::mem::take(&mut self.views.preview_scrolled) || !self.reading {
             return None;
         }
         let (_, blocks) = self.markdown.as_ref()?;
@@ -143,7 +165,7 @@ impl Editor {
                 .map_or(0., |block| f32::from(top - block.top()) / f32::from(block.size.height).max(1.));
             start + ((end - start) as f32 * through.clamp(0., 1.)) as usize
         };
-        self.followed_line = Some(line);
+        self.views.followed_line = Some(line);
         Some(line)
     }
 
@@ -159,17 +181,17 @@ impl Editor {
     /// In the preview: to the heading whose anchor is `anchor` (a `#section` link).
     /// Tab or Shift+Tab in the preview: the next (or last) link lit, brought into sight.
     fn step_preview_link(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.preview_links.len();
+        let count = self.views.preview_links.len();
         if count == 0 {
             return;
         }
-        let next = match self.preview_link {
+        let next = match self.views.preview_link {
             None if by < 0 => count - 1,
             None => 0,
             Some(at) => (at as isize + by).rem_euclid(count as isize) as usize,
         };
-        self.preview_link = Some(next);
-        let block = self.preview_links[next].0;
+        self.views.preview_link = Some(next);
+        let block = self.views.preview_links[next].0;
         // Scrolled to only when it's out of sight (or nearly).
         let shown = self.reading_scroll.bounds();
         let seen = self
@@ -184,14 +206,16 @@ impl Editor {
 
     /// Return in the preview: the lit link followed, as a click would.
     fn open_preview_link(&mut self, cx: &mut Context<Self>) {
-        let Some((_, url)) = self.preview_link.and_then(|i| self.preview_links.get(i)).cloned() else { return };
+        let Some((_, url)) = self.views.preview_link.and_then(|i| self.views.preview_links.get(i)).cloned() else {
+            return;
+        };
         let base = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
-        match crate::markdown_view::follow(&url, &base) {
-            Some(crate::markdown_view::Follow::Web(url)) => cx.open_url(&url),
-            Some(crate::markdown_view::Follow::File(path)) => {
+        match crate::markdown::view::follow(&url, &base) {
+            Some(crate::markdown::view::Follow::Web(url)) => cx.open_url(&url),
+            Some(crate::markdown::view::Follow::File(path)) => {
                 cx.emit(EditorEvent::GoTo { path, range: Default::default() })
             }
-            Some(crate::markdown_view::Follow::Heading(anchor)) => self.scroll_preview_to(&anchor, cx),
+            Some(crate::markdown::view::Follow::Heading(anchor)) => self.scroll_preview_to(&anchor, cx),
             None => {}
         }
     }
@@ -201,8 +225,8 @@ impl Editor {
         // Numbered as anchors are: a second "Install" is #install-1.
         let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let found = blocks.iter().position(|(_, block)| {
-            let crate::markdown_view::Block::Heading(_, text) = block else { return false };
-            let base = crate::markdown_view::slug(&crate::markdown_view::plain_text(text));
+            let crate::markdown::view::Block::Heading(_, text) = block else { return false };
+            let base = crate::markdown::view::slug(&crate::markdown::view::plain_text(text));
             let n = seen.entry(base.clone()).or_insert(0);
             let numbered = if *n == 0 { base } else { format!("{base}-{n}") };
             *n += 1;
@@ -238,14 +262,14 @@ impl Editor {
     pub(super) fn render_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let revision = self.buffer.revision();
         let scale = window.scale_factor();
-        let current = self.svg_image.as_ref().is_some_and(|(r, s, _)| *r == revision && *s == scale);
-        let asked = self.svg_task.as_ref().is_some_and(|(r, s, _)| *r == revision && *s == scale);
+        let current = self.views.svg_image.as_ref().is_some_and(|(r, s, _)| *r == revision && *s == scale);
+        let asked = self.views.svg_task.as_ref().is_some_and(|(r, s, _)| *r == revision && *s == scale);
         // A newer text: drawn again in the background once typing pauses, the drawing
         // before it shown meanwhile (and its place on the GPU let go once replaced).
         if !current && !asked {
             let bytes = self.buffer.to_string().into_bytes();
             let dir = self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
-            let first = self.svg_image.is_none();
+            let first = self.views.svg_image.is_none();
             let task = cx.spawn_in(window, async move |this, cx| {
                 if !first {
                     cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
@@ -255,18 +279,18 @@ impl Editor {
                     .spawn(async move { crate::svg_image::draw(&bytes, scale, dir.as_deref()) })
                     .await;
                 this.update_in(cx, |this, window, cx| {
-                    if let Some((_, _, Some((old, _)))) = this.svg_image.replace((revision, scale, drawn)) {
+                    if let Some((_, _, Some((old, _)))) = this.views.svg_image.replace((revision, scale, drawn)) {
                         window.drop_image(old).ok();
                     }
-                    this.svg_task = None;
+                    this.views.svg_task = None;
                     cx.notify();
                 })
                 .ok();
             });
-            self.svg_task = Some((revision, scale, task));
+            self.views.svg_task = Some((revision, scale, task));
         }
-        let drawn = self.svg_image.as_ref().and_then(|(_, _, drawn)| drawn.clone());
-        let drawing = self.svg_image.is_none();
+        let drawn = self.views.svg_image.as_ref().and_then(|(_, _, drawn)| drawn.clone());
+        let drawing = self.views.svg_image.is_none();
         let theme = cx.global::<Theme>();
         let (muted, hairline) = (theme.muted, theme.hairline);
         let mut context = KeyContext::new_with_defaults();
@@ -346,7 +370,7 @@ impl Editor {
                 } else {
                     text
                 };
-                let blocks = Rc::new(crate::markdown_view::parse_located(&text));
+                let blocks = Rc::new(crate::markdown::view::parse_located(&text));
                 self.markdown = Some((revision, blocks.clone()));
                 blocks
             }
@@ -360,20 +384,20 @@ impl Editor {
             let (this, drawn) = (this.clone(), drawn.clone());
             Rc::new(move |task: usize, _: &mut Window, cx: &mut App| {
                 this.update(cx, |editor, cx| editor.tick_task(task, drawn.get(), cx)).ok();
-            }) as crate::markdown_view::Ticker
+            }) as crate::markdown::view::Ticker
         };
-        let style = crate::markdown_view::Style {
+        let style = crate::markdown::view::Style {
             theme: theme.clone(),
             ui_font: fonts.ui.clone(),
             code_font: fonts.code.clone(),
             code_features: crate::fonts::code_features(cx.global::<Settings>().ligatures),
             base: self.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default(),
             open: Rc::new(move |target, _, cx| match target {
-                crate::markdown_view::Follow::Web(url) => cx.open_url(&url),
-                crate::markdown_view::Follow::File(path) => {
+                crate::markdown::view::Follow::Web(url) => cx.open_url(&url),
+                crate::markdown::view::Follow::File(path) => {
                     this.update(cx, |_, cx| cx.emit(EditorEvent::GoTo { path, range: Default::default() })).ok();
                 }
-                crate::markdown_view::Follow::Heading(anchor) => {
+                crate::markdown::view::Follow::Heading(anchor) => {
                     this.update(cx, |editor, cx| editor.scroll_preview_to(&anchor, cx)).ok();
                 }
             }),
@@ -381,7 +405,7 @@ impl Editor {
             tasks: Default::default(),
             links: Default::default(),
             block: Default::default(),
-            lit_link: self.preview_link,
+            lit_link: self.views.preview_link,
             code_actions: None,
         };
         let mut context = KeyContext::new_with_defaults();
@@ -414,7 +438,7 @@ impl Editor {
                     .track_scroll(&self.reading_scroll)
                     .debug_selector(|| "markdown-preview".into())
                     .on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, cx| {
-                        this.preview_scrolled = true;
+                        this.views.preview_scrolled = true;
                         cx.notify();
                     }))
                     .flex()
@@ -427,11 +451,11 @@ impl Editor {
                     .text_color(theme.foreground)
                     .children(
                         {
-                            let rendered = crate::markdown_view::render_blocks(&blocks, &style);
+                            let rendered = crate::markdown::view::render_blocks(&blocks, &style);
                             drawn.set(style.tasks.get());
-                            self.preview_links = style.links.take();
-                            if self.preview_link.is_some_and(|i| i >= self.preview_links.len()) {
-                                self.preview_link = None;
+                            self.views.preview_links = style.links.take();
+                            if self.views.preview_link.is_some_and(|i| i >= self.views.preview_links.len()) {
+                                self.views.preview_link = None;
                             }
                             rendered
                         }
@@ -452,13 +476,13 @@ impl Editor {
 
     /// A file that isn't text: its bytes read, for the hex view (none for anything else).
     pub(super) fn read_bytes(&mut self) {
-        self.binary = match (&self.preview, &self.path) {
+        self.views.binary = match (&self.preview, &self.path) {
             (Some(crate::preview::Preview::NotText { .. }), Some(path)) => {
                 crate::project_fs::read_head(path, HEX_LIMIT).ok().map(std::sync::Arc::new)
             }
             _ => None,
         };
-        self.server_image = match (&self.preview, &self.path) {
+        self.views.server_image = match (&self.preview, &self.path) {
             (Some(crate::preview::Preview::Image { .. }), Some(path)) if crate::remote::is_remote(path) => {
                 server_image(path)
             }
@@ -513,7 +537,7 @@ impl Editor {
                     .collect()
             }
         })
-        .track_scroll(self.hex_scroll.clone())
+        .track_scroll(self.views.hex_scroll.clone())
         .flex_1()
         .min_h_0()
         // Never joined: "...." and "<=" are bytes, one column each.
@@ -543,7 +567,7 @@ impl Editor {
     /// An image at its own size (smaller if it doesn't fit), a file that isn't text in hex,
     /// or a line saying it couldn't be read.
     pub(super) fn render_preview(&self, preview: &crate::preview::Preview, cx: &Context<Self>) -> AnyElement {
-        if let (crate::preview::Preview::NotText { .. }, Some(bytes)) = (preview, &self.binary) {
+        if let (crate::preview::Preview::NotText { .. }, Some(bytes)) = (preview, &self.views.binary) {
             return self.render_hex(bytes.clone(), preview, cx);
         }
         use gpui::{ObjectFit, StyledImage, img};
@@ -564,7 +588,7 @@ impl Editor {
         let content = match (preview, &self.path) {
             (crate::preview::Preview::Image { .. }, Some(path)) => {
                 let name = name.clone().unwrap_or_default();
-                img(self.server_image.clone().unwrap_or_else(|| path.clone().into()))
+                img(self.views.server_image.clone().unwrap_or_else(|| path.clone().into()))
                     .size_full()
                     .object_fit(ObjectFit::ScaleDown)
                     .with_fallback(move || {

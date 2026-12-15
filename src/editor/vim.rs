@@ -365,7 +365,7 @@ impl Editor {
             self.vim_one_undo_step();
         }
         // The next typing (a, A right after) is a step of its own.
-        self.last_edit = None;
+        self.history.last_edit = None;
         let (_, column) = self.buffer.point(head);
         // Back onto the last character typed, as Vim does.
         let at = if column > 0 { head - 1 } else { head };
@@ -822,7 +822,7 @@ impl Editor {
         }
         if self.vim.typed.is_empty() {
             self.vim.change_from = self.buffer.revision();
-            self.vim.undo_from = Some(self.undo_stack.len());
+            self.vim.undo_from = Some(self.history.undo.len());
         }
         let normal = self.vim.mode == Mode::Normal && self.selection.is_empty();
         if normal {
@@ -1583,9 +1583,9 @@ impl Editor {
     /// The steps added to the undo history since the change began, as one.
     fn vim_one_undo_step(&mut self) {
         if let Some(from) = self.vim.undo_from.take()
-            && self.undo_stack.len() > from + 1
+            && self.history.undo.len() > from + 1
         {
-            self.undo_stack.truncate(from + 1);
+            self.history.undo.truncate(from + 1);
         }
     }
 

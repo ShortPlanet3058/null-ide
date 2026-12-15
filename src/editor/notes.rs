@@ -39,39 +39,39 @@ const CHARS_PER_ROW: usize = 90;
 impl Editor {
     /// The file's notes, as kept (the workspace hands them over when the file opens).
     pub fn set_line_notes(&mut self, notes: Vec<LineNote>, cx: &mut Context<Self>) {
-        if self.line_notes != notes {
-            self.line_notes = notes;
-            self.line_notes_revision = self.buffer.revision();
+        if self.assisting.line_notes != notes {
+            self.assisting.line_notes = notes;
+            self.assisting.line_notes_revision = self.buffer.revision();
             self.rebuild_blocks();
             cx.notify();
         }
     }
 
     pub fn line_notes(&self) -> &[LineNote] {
-        &self.line_notes
+        &self.assisting.line_notes
     }
 
     /// ⌥⌘N: a note on the caret's line, or the one there to change.
     pub(super) fn add_note(&mut self, _: &AddNote, window: &mut Window, cx: &mut Context<Self>) {
         let (line, _) = self.caret_point();
-        let existing = self.line_notes.iter().find(|n| n.line == line && !n.by_ai).cloned();
+        let existing = self.assisting.line_notes.iter().find(|n| n.line == line && !n.by_ai).cloned();
         self.open_note_draft(line, existing.as_ref().map(|n| (n.id, n.text.clone())), window, cx);
     }
 
     /// What's on the caret's line, for ⌘K: an answer to keep, a conversation to reply to,
     /// an AI's note to take away.
     pub fn answer_showing(&self) -> bool {
-        self.note.as_ref().is_some_and(|n| !n.answer.trim().is_empty())
+        self.assisting.note.as_ref().is_some_and(|n| !n.answer.trim().is_empty())
     }
 
     pub fn thread_here(&self) -> Option<u64> {
         let (line, _) = self.caret_point();
-        self.threads.iter().find(|t| t.line == line).map(|t| t.id)
+        self.assisting.threads.iter().find(|t| t.line == line).map(|t| t.id)
     }
 
     pub fn ai_note_here(&self) -> Option<u64> {
         let (line, _) = self.caret_point();
-        self.line_notes.iter().find(|n| n.line == line && n.by_ai).map(|n| n.id)
+        self.assisting.line_notes.iter().find(|n| n.line == line && n.by_ai).map(|n| n.id)
     }
 
     pub(super) fn keep_answer_by_keys(&mut self, _: &KeepAnswerAsNote, _: &mut Window, cx: &mut Context<Self>) {
@@ -92,7 +92,7 @@ impl Editor {
 
     /// The note `id` to change (a click on it).
     pub(super) fn edit_note(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = self.line_notes.iter().find(|n| n.id == id).cloned() else { return };
+        let Some(note) = self.assisting.line_notes.iter().find(|n| n.id == id).cloned() else { return };
         self.open_note_draft(note.line, Some((note.id, note.text)), window, cx);
     }
 
@@ -109,7 +109,8 @@ impl Editor {
         }
         let subscription = cx.subscribe(&input, |_, _, TextInputEvent::Changed, cx| cx.notify());
         window.focus(&input.focus_handle(cx));
-        self.note_draft = Some(NoteDraft { line, id: existing.map(|(id, _)| id), input, _subscription: subscription });
+        self.assisting.note_draft =
+            Some(NoteDraft { line, id: existing.map(|(id, _)| id), input, _subscription: subscription });
         self.rebuild_blocks();
         self.autoscroll = true;
         cx.notify();
@@ -117,23 +118,26 @@ impl Editor {
 
     /// Enter: kept (emptied, it goes).
     pub(super) fn keep_note(&mut self, _: &KeepNote, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.note_draft.take() else { return };
+        let Some(draft) = self.assisting.note_draft.take() else { return };
         let text = draft.input.read(cx).text().trim().to_string();
         match (draft.id, text.is_empty()) {
-            (Some(id), true) => self.line_notes.retain(|n| n.id != id),
+            (Some(id), true) => self.assisting.line_notes.retain(|n| n.id != id),
             (Some(id), false) => {
-                if let Some(note) = self.line_notes.iter_mut().find(|n| n.id == id) {
+                if let Some(note) = self.assisting.line_notes.iter_mut().find(|n| n.id == id) {
                     note.text = text;
                     note.by_ai = false;
                 }
             }
-            (None, false) => {
-                self.line_notes.push(LineNote { id: crate::code_notes::new_id(), line: draft.line, text, by_ai: false })
-            }
+            (None, false) => self.assisting.line_notes.push(LineNote {
+                id: crate::code_notes::new_id(),
+                line: draft.line,
+                text,
+                by_ai: false,
+            }),
             (None, true) => {}
         }
-        self.line_notes.sort_by_key(|n| n.line);
-        self.line_notes_revision = self.buffer.revision();
+        self.assisting.line_notes.sort_by_key(|n| n.line);
+        self.assisting.line_notes_revision = self.buffer.revision();
         self.rebuild_blocks();
         window.focus(&self.focus_handle);
         cx.emit(EditorEvent::NotesChanged);
@@ -142,7 +146,7 @@ impl Editor {
 
     /// Esc: as it was.
     pub(super) fn leave_note(&mut self, _: &LeaveNote, window: &mut Window, cx: &mut Context<Self>) {
-        self.note_draft = None;
+        self.assisting.note_draft = None;
         self.rebuild_blocks();
         window.focus(&self.focus_handle);
         cx.notify();
@@ -150,7 +154,7 @@ impl Editor {
 
     /// A note gone (its ✕).
     pub(super) fn remove_note(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.line_notes.retain(|n| n.id != id);
+        self.assisting.line_notes.retain(|n| n.id != id);
         self.rebuild_blocks();
         cx.emit(EditorEvent::NotesChanged);
         cx.notify();
@@ -159,25 +163,25 @@ impl Editor {
     /// After an edit (an undo is one too): the notes move with their lines.
     pub(super) fn notes_after_edit(&mut self, cx: &mut Context<Self>) {
         let revision = self.buffer.revision();
-        if self.line_notes.is_empty() {
-            self.line_notes_revision = revision;
+        if self.assisting.line_notes.is_empty() {
+            self.assisting.line_notes_revision = revision;
             return;
         }
-        let before = self.line_notes.clone();
+        let before = self.assisting.line_notes.clone();
         {
-            let edits = self.buffer.edits_since(self.line_notes_revision);
+            let edits = self.buffer.edits_since(self.assisting.line_notes_revision);
             for edit in edits.into_iter().flatten() {
-                for note in &mut self.line_notes {
+                for note in &mut self.assisting.line_notes {
                     note.line = super::breakpoints::move_line(note.line, edit);
                 }
             }
         }
-        self.line_notes_revision = revision;
+        self.assisting.line_notes_revision = revision;
         let last = self.buffer.len_lines().saturating_sub(1);
-        for note in &mut self.line_notes {
+        for note in &mut self.assisting.line_notes {
             note.line = note.line.min(last);
         }
-        if self.line_notes != before {
+        if self.assisting.line_notes != before {
             self.rebuild_blocks();
             cx.emit(EditorEvent::NotesChanged);
         }

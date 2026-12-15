@@ -189,7 +189,7 @@ impl Editor {
 
     /// The piece of syntax just around `range` (chars), from the file's syntax tree.
     fn syntax_parent(&mut self, range: &Range<usize>) -> Option<Range<usize>> {
-        let highlighter = self.highlighter.as_mut()?;
+        let highlighter = self.colouring.highlighter.as_mut()?;
         highlighter.sync(&self.buffer);
         let tree = highlighter.tree()?;
         let rope = self.buffer.rope();

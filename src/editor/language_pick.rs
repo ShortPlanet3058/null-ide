@@ -214,14 +214,14 @@ impl Editor {
     /// Colours again, in the language the file is in now.
     pub(super) fn language_changed(&mut self, cx: &mut Context<Self>) {
         self.indent_as_language(cx);
-        self.highlighter = super::highlighter_for(self.language(), &self.buffer);
+        self.colouring.highlighter = super::highlighter_for(self.language(), &self.buffer);
         self.start_colouring(cx);
         self.folds.forget_foldable();
         // Another grammar's brackets (or none).
-        *self.brackets.borrow_mut() = None;
+        *self.cached.brackets.borrow_mut() = None;
         self.spans.clear();
-        self.spans_for = None;
-        self.pinned_spans.clear();
+        self.colouring.spans_for = None;
+        self.colouring.pinned_spans.clear();
         self.rehighlight();
         cx.notify();
     }
@@ -261,7 +261,7 @@ mod tests {
             cx.new(|cx| Editor::new(Buffer::from_text("#!/usr/bin/env python3\nx = 1\n"), Some("deploy".into()), cx));
         script.read_with(cx, |e, _| {
             assert_eq!(e.language_name(), "Python");
-            assert!(e.highlighter.is_some(), "coloured by the grammar");
+            assert!(e.colouring.highlighter.is_some(), "coloured by the grammar");
         });
         // Untitled: the language follows the first line as it's typed.
         let untitled = cx.new(|cx| Editor::new(Buffer::from_text(""), None, cx));

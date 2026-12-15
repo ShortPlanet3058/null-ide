@@ -338,10 +338,10 @@ fn closed(text: &str) -> String {
             continue;
         }
         match &fence {
-            Some(open) if crate::markdown_view::closes(line, open) => fence = None,
+            Some(open) if crate::markdown::view::closes(line, open) => fence = None,
             Some(_) => {}
             None if line.starts_with("<!--") => comment = !line[4..].contains("-->"),
-            None => fence = crate::markdown_view::fence_of(line).map(str::to_string),
+            None => fence = crate::markdown::view::fence_of(line).map(str::to_string),
         }
     }
     if let Some(open) = fence {
@@ -681,7 +681,7 @@ mod tests {
         assert_eq!(closed("Use `<!--` to hide text."), "Use `<!--` to hide text.");
         assert!(markdown.ends_with("```output\n100%\ndone\n```\n\n"), "{markdown}");
         // As the preview reads it: the code cell is code, not part of the comment.
-        let blocks = crate::markdown_view::parse(&markdown);
+        let blocks = crate::markdown::view::parse(&markdown);
         assert_eq!(blocks.len(), 3, "{blocks:?}");
     }
 
@@ -691,9 +691,9 @@ mod tests {
         let markdown = to_markdown(json).unwrap();
         assert_eq!(markdown, "````python\ns = '```'\n````\n\n");
         // As the preview reads it: Python, all of it.
-        let blocks = crate::markdown_view::parse(&markdown);
+        let blocks = crate::markdown::view::parse(&markdown);
         assert!(
-            matches!(&blocks[..], [crate::markdown_view::Block::Code { language, text, .. }] if language == "python" && text == "s = '```'"),
+            matches!(&blocks[..], [crate::markdown::view::Block::Code { language, text, .. }] if language == "python" && text == "s = '```'"),
             "{blocks:?}"
         );
         assert_eq!(to_markdown("{\"not\": 1}"), None);

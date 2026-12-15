@@ -35,7 +35,7 @@ impl Workspace {
             .collect();
         let links = cx
             .background_executor()
-            .spawn(async move { crate::markdown_links::edits_for_move(&root, &old, &new, &open) });
+            .spawn(async move { crate::markdown::links::edits_for_move(&root, &old, &new, &open) });
         cx.spawn(async move |this, cx| {
             let timeout = cx.background_executor().timer(WAIT);
             let mut edits = futures::select_biased! {

@@ -142,7 +142,7 @@ impl Editor {
         let on_word = self
             .repeat_offered()
             .is_some_and(|r| r.at.contains(&self.selection.head) || r.at.end == self.selection.head);
-        if on_word && self.selection.is_empty() && self.completion.is_none() && self.ghost.is_none() {
+        if on_word && self.selection.is_empty() && self.completion.is_none() && self.assisting.ghost.is_none() {
             context.add("repeat_edit");
         }
     }

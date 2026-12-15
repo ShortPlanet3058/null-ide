@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// Find and replace: its bar, the last thing looked for, where it's looked in, and the search running.
+pub(super) struct Finding {
+    pub(super) bar: Option<Entity<FindBar>>,
+    /// Reused by Find Next when the find bar is closed, and to prefill it.
+    pub(super) last_query: SearchQuery,
+    /// Find looks only here (bytes, as of a revision of the text): the lines selected when
+    /// the find bar opened. It follows edits, Replace All's own included.
+    pub(super) scope: Option<(Range<usize>, u64)>,
+    /// Where the scope was at each version of the text, so an undo (which brings an
+    /// earlier version back whole) brings its scope back too.
+    pub(super) scope_at: Vec<(u64, Range<usize>)>,
+    /// A search to run again once typing pauses, in a big file (see `search_after_edit`).
+    pub(super) task: Option<Task<()>>,
+}
+
 impl Editor {
     /// ⌘E: the selection (or the word at the caret) becomes what's searched for, its matches
     /// shown and ⌘G ⌘⇧G going through them, the find bar open or not.
@@ -17,18 +32,18 @@ impl Editor {
             return;
         }
         crate::find_bar::remember_search(&text, cx);
-        if let Some(bar) = self.find_bar.clone() {
+        if let Some(bar) = self.finding.bar.clone() {
             return bar.update(cx, |bar, cx| bar.show(Some(text), false, window, cx));
         }
         // The word itself is the match it's on, so ⌘G goes on to the next.
         self.selection = Selection { anchor: range.start, head: range.end };
-        let query = SearchQuery { text, regex: false, ..self.last_query.clone() };
+        let query = SearchQuery { text, regex: false, ..self.finding.last_query.clone() };
         self.set_search(query, cx);
     }
 
     pub fn set_search(&mut self, query: SearchQuery, cx: &mut Context<Self>) {
         if !query.text.is_empty() {
-            self.last_query = query.clone();
+            self.finding.last_query = query.clone();
         }
         let regex = query.build().ok();
         self.search = Some(SearchState { query, regex, matches: Vec::new(), current: None });
@@ -39,16 +54,16 @@ impl Editor {
 
     /// Where find looks, brought up to the current text: None for the whole file.
     fn find_scope_bytes(&mut self) -> Option<Range<usize>> {
-        let (range, revision) = self.find_scope.clone()?;
+        let (range, revision) = self.finding.scope.clone()?;
         let revision_now = self.buffer.revision();
         let version = self.buffer.version();
         if revision != revision_now {
             let moved = match self.buffer.edits_since(revision) {
                 Some(mut edits) => edits.try_fold(range, intel::map_range),
                 // After an undo: where it was at that version; not known, the whole file.
-                None => self.find_scope_at.iter().rev().find(|(v, _)| *v == version).map(|(_, r)| r.clone()),
+                None => self.finding.scope_at.iter().rev().find(|(v, _)| *v == version).map(|(_, r)| r.clone()),
             };
-            self.find_scope = moved.clone().map(|r| (r, revision_now));
+            self.finding.scope = moved.clone().map(|r| (r, revision_now));
             if let Some(range) = &moved {
                 self.remember_find_scope(version, range.clone());
             }
@@ -58,23 +73,23 @@ impl Editor {
     }
 
     fn remember_find_scope(&mut self, version: u64, range: Range<usize>) {
-        if self.find_scope_at.last().is_some_and(|(v, _)| *v == version) {
-            self.find_scope_at.pop();
+        if self.finding.scope_at.last().is_some_and(|(v, _)| *v == version) {
+            self.finding.scope_at.pop();
         }
-        self.find_scope_at.push((version, range));
-        if self.find_scope_at.len() > 64 {
-            self.find_scope_at.remove(0);
+        self.finding.scope_at.push((version, range));
+        if self.finding.scope_at.len() > 64 {
+            self.finding.scope_at.remove(0);
         }
     }
 
     /// Whether find looks only in the lines selected when it opened.
     pub fn find_in_selection(&self) -> bool {
-        self.find_scope.is_some()
+        self.finding.scope.is_some()
     }
 
     /// Find looks in the whole file again.
     pub fn find_in_whole_file(&mut self, cx: &mut Context<Self>) {
-        self.find_scope = None;
+        self.finding.scope = None;
         self.refresh_search();
         cx.notify();
     }
@@ -89,10 +104,10 @@ impl Editor {
         if self.buffer.rope().len_bytes() < BIG {
             return self.refresh_search();
         }
-        self.search_task = Some(cx.spawn(async move |this, cx| {
+        self.finding.task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(150)).await;
             this.update(cx, |this, cx| {
-                this.search_task = None;
+                this.finding.task = None;
                 this.refresh_search();
                 cx.notify();
             })
@@ -104,7 +119,7 @@ impl Editor {
     /// waiting for typing to pause (a big file) runs first, so no match from before an
     /// edit is taken for one now.
     pub(super) fn search_now(&mut self) {
-        if self.search_task.take().is_some() {
+        if self.finding.task.take().is_some() {
             self.refresh_search();
         }
     }
@@ -146,10 +161,10 @@ impl Editor {
     fn known_query(&self, cx: &App) -> SearchQuery {
         match crate::find_bar::latest_search(cx) {
             // Searched here: with this file's choices (case, word, regex).
-            Some(text) if text == self.last_query.text => self.last_query.clone(),
+            Some(text) if text == self.finding.last_query.text => self.finding.last_query.clone(),
             // From another file: as plain text (its choices there aren't known here).
             Some(text) => SearchQuery { text, ..SearchQuery::default() },
-            None => self.last_query.clone(),
+            None => self.finding.last_query.clone(),
         }
     }
 
@@ -251,16 +266,16 @@ impl Editor {
         let selected = self.buffer.slice(self.selection.range());
         let prefill = (!selected.is_empty() && !selected.contains('\n')).then_some(selected.clone());
         // Lines selected: find looks only there (a word or none: the whole file).
-        self.find_scope = selected.contains('\n').then(|| {
+        self.finding.scope = selected.contains('\n').then(|| {
             let range = self.selection.range();
             let rope = self.buffer.rope();
             (rope.char_to_byte(range.start)..rope.char_to_byte(range.end), self.buffer.revision())
         });
-        self.find_scope_at.clear();
-        if let Some((range, _)) = self.find_scope.clone() {
+        self.finding.scope_at.clear();
+        if let Some((range, _)) = self.finding.scope.clone() {
             self.remember_find_scope(self.buffer.version(), range);
         }
-        if let Some(bar) = self.find_bar.clone() {
+        if let Some(bar) = self.finding.bar.clone() {
             bar.update(cx, |bar, cx| bar.show(prefill, replace, window, cx));
             self.refresh_search();
             cx.notify();
@@ -271,7 +286,7 @@ impl Editor {
         let editor = cx.entity().downgrade();
         let bar = cx.new(|cx| FindBar::new(editor, &query, replace, cx));
         bar.update(cx, |bar, cx| bar.show(None, replace, window, cx));
-        self.find_bar = Some(bar);
+        self.finding.bar = Some(bar);
         self.set_search(query, cx);
     }
 
@@ -302,9 +317,9 @@ impl Editor {
 
     /// Closes the find bar, keeps the current match selected, and returns to the text.
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find_bar = None;
+        self.finding.bar = None;
         self.search = None;
-        self.find_scope = None;
+        self.finding.scope = None;
         window.focus(&self.focus_handle);
         cx.notify();
     }
@@ -328,6 +343,6 @@ impl Editor {
     /// The find bar's search, while it's open.
     #[cfg(test)]
     pub fn find_query(&self, cx: &App) -> Option<crate::search::SearchQuery> {
-        self.find_bar.as_ref().map(|bar| bar.read(cx).query(cx))
+        self.finding.bar.as_ref().map(|bar| bar.read(cx).query(cx))
     }
 }

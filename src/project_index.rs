@@ -169,12 +169,12 @@ fn headings_in(path: &Path, text: &str) -> Vec<Definition> {
         .filter_map(|(row, line)| {
             let trimmed = line.trim_start();
             if let Some(open) = &fence {
-                if crate::markdown_view::closes(trimmed, open) {
+                if crate::markdown::view::closes(trimmed, open) {
                     fence = None;
                 }
                 return None;
             }
-            if let Some(open) = crate::markdown_view::fence_of(trimmed) {
+            if let Some(open) = crate::markdown::view::fence_of(trimmed) {
                 fence = Some(open.to_string());
                 return None;
             }

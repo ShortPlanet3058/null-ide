@@ -202,7 +202,7 @@ impl Workspace {
         let path = crate::remote::plain(crate::wsl::plain(path));
         crate::shell::set_linux_project(crate::wsl::is_wsl(&path) || crate::remote::is_remote(&path));
         self.roots = crate::roots::ProjectRoots::new(path.clone());
-        self.git_root = path.clone();
+        self.repo.root = path.clone();
         self.git_view.update(cx, |view, cx| view.set_repos(Vec::new(), cx));
         // (Its git, not the last project's: a commit shown would act there.)
         self.drop_pages(cx);
@@ -220,9 +220,9 @@ impl Workspace {
         // Its settings (.null, .vscode), its terminals (a shell in the last project would
         // run this one's tasks there), and nothing of the last one's still running.
         crate::settings::use_project(&path, cx);
-        self.terminals.clear();
-        self.active_terminal = 0;
-        self.terminal_open = Transition::new(false);
+        self.terminal_panel.terminals.clear();
+        self.terminal_panel.active = 0;
+        self.terminal_panel.open = Transition::new(false);
         if let Some(run) = self.ai_task.take() {
             run.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(mut child) = run.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -230,24 +230,24 @@ impl Workspace {
             }
         }
         // Another project's tests: looked for again, if they show.
-        self.tests = None;
-        self.tests_task = None;
-        self.testable = Self::looks_testable(&path);
-        self.results_waiting.clear();
+        self.tests_panel.found = None;
+        self.tests_panel.finding = None;
+        self.tests_panel.testable = Self::looks_testable(&path);
+        self.tests_panel.results_waiting.clear();
         // What was debugged there isn't Debug Again here, nor a build for it run here.
-        self.debugged_test = None;
-        self.debug_program = None;
-        self.debug_builds += 1;
+        self.debug_panel.test = None;
+        self.debug_panel.program = None;
+        self.debug_panel.builds += 1;
         if self.debugger.read(cx).state != crate::debugger::DebugState::Idle {
             self.debugger.update(cx, |d, cx| d.stop(cx));
         }
-        self.test_status.clear();
-        self.tests_running = None;
+        self.tests_panel.status.clear();
+        self.tests_panel.running = None;
         self.refresh_git(cx);
         self.watch(path.clone(), cx);
         self.tree.update(cx, |tree, cx| tree.set_root(path.clone(), cx));
         self.read_ignore_rules();
-        self.reindex_pending.clear();
+        self.watching.reindex_pending.clear();
         self.build_index(cx);
         if self.sidebar_tests {
             self.find_tests(cx);
@@ -342,7 +342,7 @@ impl Workspace {
     /// The window's folders changed: everything that works across them told.
     pub(super) fn roots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let roots = self.roots.all().to_vec();
-        if !roots.contains(&self.git_root) {
+        if !roots.contains(&self.repo.root) {
             self.set_git_root(self.roots.primary().to_path_buf(), cx);
         }
         let several = self.roots.several();
@@ -356,10 +356,10 @@ impl Workspace {
         self.project_search.update(cx, |search, cx| search.set_roots(roots_now, cx));
         self.read_ignore_rules();
         self.build_index(cx);
-        self.testable = roots.iter().any(|r| Self::looks_testable(r));
+        self.tests_panel.testable = roots.iter().any(|r| Self::looks_testable(r));
         // (Looked for again in every folder: one still looking had the old ones.)
-        self.tests = None;
-        self.tests_task = None;
+        self.tests_panel.found = None;
+        self.tests_panel.finding = None;
         if self.sidebar_tests {
             self.find_tests(cx);
         }
@@ -487,7 +487,7 @@ impl Workspace {
             let reached = cx.background_executor().spawn(async move { crate::remote::connect(&host) }).await;
             this.update_in(cx, |this, window, cx| match reached {
                 Ok(_) if crate::session::is_scratch(this.roots.primary()) => {
-                    this.notice = None;
+                    this.notices.shown = None;
                     this.open_path(path, window, cx);
                 }
                 Ok(_) => {}
@@ -513,7 +513,7 @@ impl Workspace {
             let reached = cx.background_executor().spawn(async move { crate::remote::connect(&asked) }).await;
             this.update_in(cx, |this, window, cx| match reached {
                 Ok(_) => {
-                    this.notice = None;
+                    this.notices.shown = None;
                     then(this, window, cx);
                 }
                 Err(error) => this.show_notice(error.to_string(), cx),
@@ -539,7 +539,7 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| match home {
                 Err(error) => this.show_notice(error.to_string(), cx),
                 Ok(home) => {
-                    this.notice = None;
+                    this.notices.shown = None;
                     this.open_palette_with(
                         PaletteKind::Path(PathFor::Folder),
                         Some(crate::i18n::t_with("A folder on {host}", &[("host", &host.to_string())])),

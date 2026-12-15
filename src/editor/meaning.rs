@@ -5,7 +5,7 @@
 
 use super::Editor;
 use crate::highlight::Span;
-use crate::lsp_store::Readiness;
+use crate::lsp::store::Readiness;
 use crate::theme::Syntax;
 use gpui::{Context, Task};
 use std::ops::Range;

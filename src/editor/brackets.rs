@@ -67,17 +67,17 @@ impl Editor {
     /// without a syntax tree up to date, or for a very long file.
     fn bracket_spans(&self) -> Option<Rc<Vec<Span>>> {
         let revision = self.buffer.revision();
-        if let Some((r, spans)) = &*self.brackets.borrow()
+        if let Some((r, spans)) = &*self.cached.brackets.borrow()
             && *r == revision
         {
             return Some(spans.clone());
         }
-        let highlighter = self.highlighter.as_ref()?;
+        let highlighter = self.colouring.highlighter.as_ref()?;
         if highlighter.revision() != revision || self.buffer.rope().len_bytes() > LONGEST {
             return None;
         }
         let spans = Rc::new(coloured(highlighter.tree()?));
-        *self.brackets.borrow_mut() = Some((revision, spans.clone()));
+        *self.cached.brackets.borrow_mut() = Some((revision, spans.clone()));
         Some(spans)
     }
 

@@ -179,10 +179,11 @@ impl Editor {
             },
             _ => before,
         };
-        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: false, live: false });
+        self.assisting.review =
+            Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: false, live: false });
         self.refresh_review();
-        if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
-            self.review = None;
+        if self.assisting.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
+            self.assisting.review = None;
         }
         self.go_to_hunk(0, cx);
         self.rebuild_blocks();
@@ -192,7 +193,7 @@ impl Editor {
     /// [`Self::start_review`] for what an AI task changed.
     pub fn start_ai_review(&mut self, before: String, cx: &mut Context<Self>) {
         self.start_review(before, cx);
-        if let Some(review) = &mut self.review {
+        if let Some(review) = &mut self.assisting.review {
             review.of_ai = true;
             self.rebuild_blocks();
         }
@@ -202,13 +203,14 @@ impl Editor {
     /// only to watch: the caret stays, the keys are the code's (see [`Review::live`]).
     /// Shown again on each change on disk; the real review takes over when it's done.
     pub fn show_live_changes(&mut self, before: String, cx: &mut Context<Self>) {
-        if self.notebook.is_some() || self.review.as_ref().is_some_and(|r| !r.live) {
+        if self.notebook.is_some() || self.assisting.review.as_ref().is_some_and(|r| !r.live) {
             return;
         }
-        self.review = Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: true, live: true });
+        self.assisting.review =
+            Some(Review { base: before, hunks: Vec::new(), revision: u64::MAX, of_ai: true, live: true });
         self.refresh_review();
-        if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
-            self.review = None;
+        if self.assisting.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
+            self.assisting.review = None;
         }
         self.rebuild_blocks();
         cx.notify();
@@ -216,26 +218,26 @@ impl Editor {
 
     /// Whether the changes shown are a task's still at work (see [`Self::show_live_changes`]).
     pub fn live_review(&self) -> bool {
-        self.review.as_ref().is_some_and(|r| r.live)
+        self.assisting.review.as_ref().is_some_and(|r| r.live)
     }
 
     /// What a review compares against (the text before the changes, those kept since in).
     pub fn review_base(&self) -> Option<&str> {
-        self.review.as_ref().map(|r| r.base.as_str())
+        self.assisting.review.as_ref().map(|r| r.base.as_str())
     }
 
     pub fn in_review(&self) -> bool {
-        self.review.is_some()
+        self.assisting.review.is_some()
     }
 
     /// Changes still to keep or undo in the review shown.
     pub fn review_left(&self) -> usize {
-        self.review.as_ref().map_or(0, |r| r.hunks.len())
+        self.assisting.review.as_ref().map_or(0, |r| r.hunks.len())
     }
 
     /// Stops showing the changes (they stay as they are).
     pub fn end_review(&mut self, cx: &mut Context<Self>) {
-        if self.review.take().is_some() {
+        if self.assisting.review.take().is_some() {
             self.rebuild_blocks();
             cx.notify();
         }
@@ -244,7 +246,7 @@ impl Editor {
     /// Works the changes out again after an edit.
     pub(super) fn refresh_review(&mut self) {
         let revision = self.buffer.revision();
-        let Some(review) = &mut self.review else { return };
+        let Some(review) = &mut self.assisting.review else { return };
         if review.revision != revision {
             review.hunks = hunks(&review.base, &self.buffer.to_string());
             review.revision = revision;
@@ -253,7 +255,7 @@ impl Editor {
 
     /// The change the keys act on: the one the caret is in, or the next one below it.
     pub(super) fn current_hunk(&self) -> Option<usize> {
-        let review = self.review.as_ref()?;
+        let review = self.assisting.review.as_ref()?;
         let line = self.buffer.point(self.selection.head).0;
         review
             .hunks
@@ -314,11 +316,17 @@ impl Editor {
 
     /// The lines changes added, tinted like ⌘I's.
     pub(super) fn review_added_lines(&self) -> Vec<Range<usize>> {
-        self.review.iter().flat_map(|r| r.hunks.iter().map(|h| h.new.clone())).filter(|r| !r.is_empty()).collect()
+        self.assisting
+            .review
+            .iter()
+            .flat_map(|r| r.hunks.iter().map(|h| h.new.clone()))
+            .filter(|r| !r.is_empty())
+            .collect()
     }
 
     fn go_to_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(hunk) = self.review.as_ref().and_then(|r| r.hunks.get(index.min(r.hunks.len().saturating_sub(1))))
+        let Some(hunk) =
+            self.assisting.review.as_ref().and_then(|r| r.hunks.get(index.min(r.hunks.len().saturating_sub(1))))
         else {
             return;
         };
@@ -342,11 +350,11 @@ impl Editor {
     /// Change `index` kept (from elsewhere: AI's bubble).
     pub fn keep_hunk_at(&mut self, index: usize, cx: &mut Context<Self>) {
         self.refresh_review();
-        if self.review.as_ref().is_none_or(|r| index >= r.hunks.len()) {
+        if self.assisting.review.as_ref().is_none_or(|r| index >= r.hunks.len()) {
             return;
         }
         let text = self.buffer.to_string();
-        let Some(review) = &mut self.review else { return };
+        let Some(review) = &mut self.assisting.review else { return };
         let hunk = review.hunks[index].clone();
         // The base takes the new lines, so this is no longer a change.
         review.base = kept(&review.base, &text, &hunk);
@@ -367,7 +375,7 @@ impl Editor {
     /// Change `index` undone (from elsewhere: AI's bubble).
     pub fn undo_hunk_at(&mut self, index: usize, cx: &mut Context<Self>) {
         self.refresh_review();
-        let Some(review) = self.review.as_ref().filter(|r| index < r.hunks.len()) else { return };
+        let Some(review) = self.assisting.review.as_ref().filter(|r| index < r.hunks.len()) else { return };
         let hunk = review.hunks[index].clone();
         let old_text = review.base[line_bytes(&review.base, &hunk.old)].to_string();
         let start = self.buffer.line_to_char(hunk.new.start);
@@ -387,8 +395,8 @@ impl Editor {
     fn after_hunk(&mut self, index: usize, cx: &mut Context<Self>) {
         self.refresh_review();
         cx.emit(EditorEvent::ReviewMoved);
-        if self.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
-            self.review = None;
+        if self.assisting.review.as_ref().is_some_and(|r| r.hunks.is_empty()) {
+            self.assisting.review = None;
             cx.emit(EditorEvent::Reviewed);
         } else {
             self.go_to_hunk(index, cx);
@@ -468,11 +476,11 @@ mod editor_tests {
             .add_window_view(|_, cx| Editor::new(Buffer::from_text("a\nB\nc\nd\n"), Some(PathBuf::from("x.txt")), cx));
         e.update_in(cx, |e, window, cx| {
             e.start_review("a\nb\nc\n".into(), cx);
-            assert_eq!(e.review.as_ref().unwrap().hunks.len(), 2);
+            assert_eq!(e.assisting.review.as_ref().unwrap().hunks.len(), 2);
             // The caret starts on the first change: b became B. Keep it.
             assert_eq!(e.buffer.point(e.selection.head).0, 1);
             e.keep_hunk(&KeepHunk, window, cx);
-            assert_eq!(e.review.as_ref().unwrap().hunks.len(), 1);
+            assert_eq!(e.assisting.review.as_ref().unwrap().hunks.len(), 1);
             // Then on the added "d": undo it, and the review is over.
             e.undo_hunk(&UndoHunk, window, cx);
             assert_eq!(e.buffer.to_string(), "a\nB\nc\n");

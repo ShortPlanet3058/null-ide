@@ -1,27 +1,33 @@
 mod ai_scope;
 mod assist;
+use assist::Assisting;
 mod bookmarks;
 mod brackets;
 mod breakpoints;
 mod broken_links;
 mod changes;
+use changes::GitMarks;
 mod color_pick;
 mod colouring;
+use colouring::Colouring;
 mod commands;
 mod completion;
 mod conflicts;
 mod counterpart;
 mod cursors;
 mod editing;
+use editing::History;
 mod extension_run;
 mod file_io;
 mod find;
+use find::Finding;
 mod fixes;
 mod fold;
 mod ghost;
 mod hints;
 mod input;
 mod intel;
+use intel::HoverState;
 pub mod invisible;
 mod key_actions;
 mod language_pick;
@@ -32,10 +38,12 @@ mod marks;
 mod meaning;
 mod motion;
 mod mouse;
+use mouse::MouseState;
 mod notes;
 mod numbers;
 mod popups;
 mod reading;
+use reading::Views;
 mod refactor;
 mod reindent;
 mod render;
@@ -89,7 +97,7 @@ use crate::fonts::CodeFont;
 use crate::fonts::Fonts;
 use crate::highlight::{Highlighter, Span};
 use crate::languages;
-use crate::lsp_store::LspStore;
+use crate::lsp::store::LspStore;
 use crate::search::SearchQuery;
 use crate::settings::Settings;
 use crate::theme::Theme;
@@ -114,10 +122,10 @@ fn formatted_paste(html: &str, text: &str) -> Option<String> {
     // Letters only, in lower case: list numbers and CSS's capitals differ between the two.
     let letters =
         |s: &str| s.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).take(200).collect::<String>();
-    if letters(&crate::html_markdown::plain_text(html)) != letters(text) {
+    if letters(&crate::markdown::from_html::plain_text(html)) != letters(text) {
         return None;
     }
-    let markdown = crate::html_markdown::markdown(html)?;
+    let markdown = crate::markdown::from_html::markdown(html)?;
     (words(&markdown) != words(text)).then_some(markdown)
 }
 
@@ -581,30 +589,48 @@ impl SearchState {
     }
 }
 
+/// What's worked out from the text and kept until it changes: words counted, fences, links, anchors, conflicts, problems, data columns, brackets and the tag paired.
+pub(super) struct Caches {
+    /// The words in a prose file, for the revision counted.
+    pub(super) words: std::cell::Cell<Option<(u64, usize)>>,
+    /// The selection's words, for the revision and selection (start, end) they were counted at.
+    pub(super) selected_words: std::cell::Cell<Option<(u64, usize, usize, usize)>>,
+    /// Which lines are in Markdown fences, as of a version of the text (for spelling).
+    pub(super) fences: std::cell::RefCell<Option<(u64, Vec<bool>)>>,
+    /// Whether linked files exist, and since when that's known (for broken links).
+    pub(super) link_targets: std::cell::RefCell<std::collections::HashMap<PathBuf, (bool, Instant)>>,
+    /// The `#anchors` the headings make, as of a version of the text.
+    pub(super) anchors: std::cell::RefCell<Option<(u64, Vec<String>)>>,
+    /// The merge conflicts in the text, and the revision they were found at.
+    pub(super) conflicts: std::cell::RefCell<(u64, std::rc::Rc<[Conflict]>)>,
+    /// `problems()` for a (diagnostics version, buffer revision).
+    #[allow(clippy::type_complexity)]
+    pub(super) problems: std::cell::RefCell<Option<((u64, u64), std::rc::Rc<Vec<intel::Problem>>)>>,
+    /// The caret's column in a CSV (see `data_column`), for this text and caret.
+    pub(super) data_column: std::cell::RefCell<DataColumnCache>,
+    /// The brackets in colour (see `brackets`), for the buffer revision they're of.
+    pub(super) brackets: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<Span>>)>>,
+    /// The tag pair outlined, for a (revision, caret).
+    #[allow(clippy::type_complexity)]
+    pub(super) tag_pair: Option<((u64, usize), Option<[Range<usize>; 2]>)>,
+}
+
 pub struct Editor {
     focus_handle: FocusHandle,
     pub buffer: Buffer,
     path: Option<PathBuf>,
-    highlighter: Option<Highlighter>,
+    /// Colouring the text: the highlighter, the colours worked out and for which part, the longest line, and parsing in the background.
+    colouring: Colouring,
     /// How this file is written: its indentation and line endings, kept when editing.
     pub style: crate::file_style::FileStyle,
     /// Colours for the lines around the view (see [`Self::highlight_bytes`]).
     pub spans: Vec<Span>,
-    /// The longest line's width in columns, for the buffer revision it was measured at.
-    longest_line: std::cell::Cell<(u64, usize)>,
-    /// A big file's longest line, being measured in the background as it opens.
-    measuring_longest: Option<Task<()>>,
     /// Set for an image or a file that isn't text, shown instead of the text.
     pub preview: Option<crate::preview::Preview>,
-    /// A PDF's pages, once shown (see `pdf_view`).
-    pdf_view: Option<Entity<crate::pdf_view::PdfView>>,
+    /// What a file shows instead of its text, or beside it: the PDF, the picture and the bytes (hex), the SVG drawn, and the Markdown preview's place and links.
+    views: Views,
     /// What a tab with no file is called, when it's one Null opened ("Language server log").
     pub untitled_name: Option<String>,
-    /// A file that isn't text, as its bytes (the first `HEX_LIMIT` of them), to show in hex.
-    binary: Option<std::sync::Arc<Vec<u8>>>,
-    /// A picture on a server, as read from there (gpui shows only this computer's files).
-    server_image: Option<gpui::ImageSource>,
-    hex_scroll: gpui::UniformListScrollHandle,
     /// The file was deleted on disk while open (a checkout, the terminal): the text is
     /// still here, and saving puts the file back.
     pub missing: bool,
@@ -635,36 +661,18 @@ pub struct Editor {
     pub viewport_height: Option<f32>,
     /// Markdown shown as it reads (⌘⇧V) instead of its source, or an SVG drawn.
     pub reading: bool,
-    /// The SVG drawn (and its size in points), for the revision and screen scale it's of.
-    svg_image: Option<(u64, f32, Option<crate::svg_image::Drawn>)>,
-    /// Drawing it again for a newer text, in the background, and for which.
-    svg_task: Option<(u64, f32, Task<()>)>,
     /// The parsed document for the preview, and the revision it's of.
     #[allow(clippy::type_complexity)]
-    pub(crate) markdown: Option<(u64, Rc<Vec<(usize, crate::markdown_view::Block)>>)>,
+    pub(crate) markdown: Option<(u64, Rc<Vec<(usize, crate::markdown::view::Block)>>)>,
     /// The source line the preview last scrolled to, following the other side.
     /// A notebook (`.ipynb`) written in as its cells' text: its JSON as last read from disk
     /// or written, which the cells go back into on saving (see `crate::notebook`).
     pub(crate) notebook: Option<String>,
-    followed_line: Option<usize>,
-    /// The preview was scrolled by hand: its source beside it follows (once).
-    preview_scrolled: bool,
-    /// The preview's links as last drawn (each one's block and address), and the one the
-    /// keys are on.
-    preview_links: Vec<(usize, String)>,
-    preview_link: Option<usize>,
     pub(crate) reading_scroll: gpui::ScrollHandle,
-    /// The merge conflicts in the text, and the revision they were found at.
-    conflicts: std::cell::RefCell<(u64, std::rc::Rc<[Conflict]>)>,
+    /// What's worked out from the text and kept until it changes: words counted, fences, links, anchors, conflicts, problems, data columns, brackets and the tag paired.
+    cached: Caches,
     /// A big file's conflicts, being looked for in the background as it opens.
     finding_conflicts: Option<Task<()>>,
-    /// The buffer revision and byte range `spans` cover.
-    spans_for: Option<(u64, Range<usize>)>,
-    /// `problems()` for a (diagnostics version, buffer revision).
-    #[allow(clippy::type_complexity)]
-    problems_cache: std::cell::RefCell<Option<((u64, u64), std::rc::Rc<Vec<intel::Problem>>)>>,
-    /// The caret's column in a CSV (see `data_column`), for this text and caret.
-    data_column_cache: std::cell::RefCell<DataColumnCache>,
     pinned: std::cell::RefCell<intel::Pinned>,
     /// The main cursor: the one the view follows. Any others are in `extra`.
     pub selection: Selection,
@@ -684,10 +692,8 @@ pub struct Editor {
     word_pick: Option<Range<usize>>,
     occurrence_whole_word: bool,
     pub marked: Option<Range<usize>>,
-    undo_stack: Vec<Snapshot>,
-    redo_stack: Vec<Snapshot>,
-    /// The last edit, for grouping undo steps: its kind, when, and where the caret ended.
-    last_edit: Option<(EditKind, Instant, usize)>,
+    /// Undo and redo: the steps back and forward, and the last edit (what joins the next one to its step).
+    history: History,
     pub scroll: Scroll,
     pub caret: CaretMotion,
     /// Last caret move or edit. The caret stays solid until it has been idle a moment.
@@ -702,42 +708,21 @@ pub struct Editor {
     pub reveal_only: bool,
     /// The next scroll to the caret puts its line in the middle (⌃L).
     pub center_once: bool,
-    /// Lines pinned at the top, coloured without a grammar: for a (revision, line).
-    pinned_spans: Vec<((u64, usize), Vec<Span>)>,
-    /// The tag pair outlined, for a (revision, caret).
-    #[allow(clippy::type_complexity)]
-    tag_pair_seen: Option<((u64, usize), Option<[Range<usize>; 2]>)>,
-    dragging: Option<DragUnit>,
+    /// The mouse: a drag under way (text, or the scrollbar) and the keys held while it moves.
+    mouse: MouseState,
     /// Where dragged text would land, shown as a caret while it's dragged.
     pub drop_at: Option<usize>,
     pub font_size: Pixels,
     /// A line's height as a multiple of the font size (the "Line spacing" setting).
     line_spacing: f32,
-    /// The words in a prose file, for the revision counted.
-    words: std::cell::Cell<Option<(u64, usize)>>,
-    /// The selection's words, for the revision and selection (start, end) they were counted at.
-    selected_words: std::cell::Cell<Option<(u64, usize, usize, usize)>>,
-    /// Which lines are in Markdown fences, as of a version of the text (for spelling).
-    fences: std::cell::RefCell<Option<(u64, Vec<bool>)>>,
-    /// Whether linked files exist, and since when that's known (for broken links).
-    link_targets: std::cell::RefCell<std::collections::HashMap<PathBuf, (bool, Instant)>>,
-    /// The `#anchors` the headings make, as of a version of the text.
-    anchors: std::cell::RefCell<Option<(u64, Vec<String>)>>,
     /// The words changed in the changes shown, for the version, blocks and lines they were
     /// worked out for (see `word_changes`).
     #[allow(clippy::type_complexity)]
     word_changes:
         std::cell::RefCell<Option<((u64, Vec<(usize, usize)>, Range<usize>), std::rc::Rc<review::WordChanges>)>>,
     pub search: Option<SearchState>,
-    /// Find looks only here (bytes, as of a revision of the text): the lines selected when
-    /// the find bar opened. It follows edits, Replace All's own included.
-    find_scope: Option<(Range<usize>, u64)>,
-    /// Where the scope was at each version of the text, so an undo (which brings an
-    /// earlier version back whole) brings its scope back too.
-    find_scope_at: Vec<(u64, Range<usize>)>,
-    find_bar: Option<Entity<FindBar>>,
-    /// Reused by Find Next when the find bar is closed, and to prefill it.
-    last_query: SearchQuery,
+    /// Find and replace: its bar, the last thing looked for, where it's looked in, and the search running.
+    finding: Finding,
     lsp: Option<Entity<LspStore>>,
     lsp_version: i32,
     /// The buffer revision the language server has.
@@ -747,27 +732,16 @@ pub struct Editor {
     pub lsp_follower: bool,
     lsp_subscription: Option<Subscription>,
     pub hover: Option<HoverCard>,
-    hover_word: Option<Range<usize>>,
-    hover_task: Option<Task<()>>,
-    hover_close_task: Option<Task<()>>,
-    mouse_in_card: bool,
-    /// Opened from the keyboard (or as a notice): the mouse doesn't close it.
-    hover_from_keyboard: bool,
-    /// Typing with Alt held (e.g. Alt+arrows) hides the card until Alt is released.
-    hover_suppressed: bool,
+    /// The hover card's coming and going: the word it's for, its timers, and where the pointer and keys are.
+    hovering: HoverState,
     /// Where the caret was after the last ⌃K, so another adds to what was cut.
     killed_at: Option<(u64, usize)>,
     /// A tag's name and its pair's, edited together.
     linked: Option<tags::LinkedTag>,
-    alt_held: bool,
-    /// Cmd on macOS, Ctrl elsewhere: held to make words clickable for go to definition.
-    secondary_held: bool,
     /// The word underlined as a link while Cmd/Ctrl is held.
     pub link_word: Option<Range<usize>>,
     pub(crate) mouse_position: Option<Point<Pixels>>,
     definition_task: Option<Task<()>>,
-    /// While dragging the scrollbar: where on the thumb it was grabbed.
-    scrollbar_drag: Option<Pixels>,
     pub completion: Option<CompletionMenu>,
     completion_task: Option<Task<()>>,
     /// ⌘.'s list of quick fixes.
@@ -777,8 +751,6 @@ pub struct Editor {
     lenses: lens::Lenses,
     /// What the language server says each name is, to colour it.
     meaning: meaning::Meaning,
-    /// The brackets in colour (see `brackets`), for the buffer revision they're of.
-    brackets: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<Span>>)>>,
     /// Asking for a header's source (or the other way round).
     counterpart_task: Option<Task<()>>,
     /// Other uses of the symbol at the caret.
@@ -813,11 +785,8 @@ pub struct Editor {
     /// Parameter hints while typing a call.
     signature: signature::Signature,
     folds: fold::Folds,
-    /// The file as last committed, to mark changed lines in the gutter.
-    git_base: Option<std::sync::Arc<str>>,
-    /// The mouse is over a changed line's mark in the gutter (a click opens the change), or
-    /// a color's square (a click picks another).
-    over_change_mark: bool,
+    /// What Git says about the file: the version it's compared with, who changed each line, and whether the pointer's on a change mark.
+    git_marks: GitMarks,
     /// A color being picked in the Mac's color panel.
     color_pick: Option<color_pick::ColorPick>,
     /// The line just moved out for a word like `end` (see `outdent_word`).
@@ -827,47 +796,19 @@ pub struct Editor {
     /// The language the first line says (`#!/bin/bash`), for a file whose name says none.
     first_line_language: Option<language_pick::Kind>,
     pub git_hunks: Vec<crate::git::Hunk>,
-    git_base_task: Option<Task<()>>,
-    /// Who last changed the caret's line, once it rests there.
-    blame: Option<changes::Blame>,
-    blame_task: Option<Task<()>>,
-    git_diff_task: Option<Task<()>>,
-    /// ⌘I: the field while it's open, a change until it's kept or undone, an answer.
-    prompt: Option<assist::Prompting>,
-    ai_change: Option<assist::Change>,
-    /// The keys while the AI writes a change: on its "Writing…" bar (Esc stops it; nothing
-    /// typed reaches the code it's rewriting).
-    writing_focus: FocusHandle,
-    /// An AI task's changes to this file, being reviewed.
-    review: Option<review::Review>,
-    note: Option<assist::Note>,
-    /// Notes on this file's lines (`code_notes`), and one being written.
-    line_notes: Vec<LineNote>,
-    line_notes_revision: u64,
-    note_draft: Option<notes::NoteDraft>,
-    /// Conversations shown between the lines (a pull request's review comments).
-    threads: Vec<assist::Thread>,
+    /// AI in the file: the ⌘I bar and the change it's writing, its answers and notes (yours too), a review, and the suggestion shown as you type.
+    assisting: Assisting,
     /// The text's width the blocks drawn over it were last sized for.
     pub blocks_width: Option<Pixels>,
-    /// A big file's first syntax tree, being made in the background, and how to stop it.
-    parse_task: Option<Task<()>>,
-    parse_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// …or wanted, once the file's first drawn.
-    parse_wanted: bool,
     /// A very big file still being read: this is its stand-in.
     opening: Option<Opening>,
     /// With `NULL_TRACE`: when its file began opening, until it's first drawn.
     pub trace_opened: Option<(PathBuf, std::time::Instant)>,
-    ghost: Option<ghost::Ghost>,
-    ghost_task: Option<Task<()>>,
-    ghost_cache: Vec<(String, Vec<String>)>,
     renaming: Option<refactor::Renaming>,
     format_task: Option<Task<()>>,
     /// What the whole file's formatting under way does once done: save, then close the tab
     /// (`:wq`). A second one started meanwhile takes these on, not drops them.
     format_after: (bool, bool),
-    /// A search to run again once typing pauses, in a big file (see `search_after_edit`).
-    search_task: Option<Task<()>>,
     /// Pasted code being formatted (Format on paste): apart, so it can't cancel a save's.
     paste_format_task: Option<Task<()>>,
     /// Rows between the lines for those, rebuilt as they change.
@@ -1014,21 +955,48 @@ impl Editor {
         drop(_style_step);
         let mut editor = Self {
             focus_handle: cx.focus_handle(),
-            writing_focus: cx.focus_handle(),
+            assisting: Assisting {
+                prompt: None,
+                change: None,
+                writing_focus: cx.focus_handle(),
+                review: None,
+                note: None,
+                line_notes: Vec::new(),
+                line_notes_revision: 0,
+                note_draft: None,
+                threads: Vec::new(),
+                ghost: None,
+                ghost_task: None,
+                ghost_cache: Vec::new(),
+            },
             buffer,
             path,
-            highlighter,
+            colouring: Colouring {
+                highlighter,
+                spans_for: None,
+                pinned_spans: Vec::new(),
+                longest_line: std::cell::Cell::new((u64::MAX, 0)),
+                measuring_longest: None,
+                parse_task: None,
+                parse_cancel: None,
+                parse_wanted: false,
+            },
             style,
             spans: Vec::new(),
-            spans_for: None,
-            longest_line: std::cell::Cell::new((u64::MAX, 0)),
-            measuring_longest: None,
             preview: None,
-            pdf_view: None,
+            views: Views {
+                pdf: None,
+                binary: None,
+                server_image: None,
+                hex_scroll: gpui::UniformListScrollHandle::new(),
+                svg_image: None,
+                svg_task: None,
+                followed_line: None,
+                preview_scrolled: false,
+                preview_links: Vec::new(),
+                preview_link: None,
+            },
             untitled_name: None,
-            binary: None,
-            server_image: None,
-            hex_scroll: gpui::UniformListScrollHandle::new(),
             missing: false,
             unborn: false,
             disk_changed: false,
@@ -1041,19 +1009,22 @@ impl Editor {
             encoding: Default::default(),
             viewport_height: None,
             reading: false,
-            svg_image: None,
-            svg_task: None,
             markdown: None,
             notebook: None,
-            followed_line: None,
-            preview_scrolled: false,
-            preview_links: Vec::new(),
-            preview_link: None,
             reading_scroll: gpui::ScrollHandle::new(),
-            conflicts: std::cell::RefCell::new((u64::MAX, std::rc::Rc::from([]))),
+            cached: Caches {
+                words: Default::default(),
+                selected_words: Default::default(),
+                fences: Default::default(),
+                link_targets: Default::default(),
+                anchors: Default::default(),
+                conflicts: std::cell::RefCell::new((u64::MAX, std::rc::Rc::from([]))),
+                problems: Default::default(),
+                data_column: Default::default(),
+                brackets: Default::default(),
+                tag_pair: None,
+            },
             finding_conflicts: None,
-            problems_cache: Default::default(),
-            data_column_cache: Default::default(),
             pinned: Default::default(),
             selection: Selection::caret(0),
             goal_column: None,
@@ -1067,9 +1038,7 @@ impl Editor {
             word_pick: None,
             occurrence_whole_word: false,
             marked: None,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
-            last_edit: None,
+            history: History { undo: Vec::new(), redo: Vec::new(), last_edit: None },
             scroll: Scroll { y: 0., target_y: 0., x: 0., last_tick: None, swipe_sideways: None },
             caret: CaretMotion {
                 from: Point::default(),
@@ -1085,43 +1054,38 @@ impl Editor {
             autoscroll: false,
             reveal_only: false,
             center_once: false,
-            tag_pair_seen: None,
-            pinned_spans: Vec::new(),
-            dragging: None,
+            mouse: MouseState { dragging: None, scrollbar_drag: None, alt_held: false, secondary_held: false },
             drop_at: None,
             font_size: px(cx.global::<Settings>().font_size),
             line_spacing: cx.global::<Settings>().line_spacing.factor(),
-            words: Default::default(),
-            selected_words: Default::default(),
-            fences: Default::default(),
-            link_targets: Default::default(),
-            anchors: Default::default(),
             word_changes: Default::default(),
             search: None,
-            find_scope: None,
-            find_scope_at: Vec::new(),
-            find_bar: None,
-            last_query: SearchQuery::default(),
+            finding: Finding {
+                bar: None,
+                last_query: SearchQuery::default(),
+                scope: None,
+                scope_at: Vec::new(),
+                task: None,
+            },
             lsp: None,
             lsp_version: 0,
             lsp_revision: 0,
             lsp_follower: false,
             lsp_subscription: None,
             hover: None,
-            hover_word: None,
-            hover_task: None,
-            hover_close_task: None,
-            mouse_in_card: false,
-            hover_from_keyboard: false,
-            hover_suppressed: false,
+            hovering: HoverState {
+                word: None,
+                task: None,
+                close_task: None,
+                mouse_in_card: false,
+                from_keyboard: false,
+                suppressed: false,
+            },
             linked: None,
             killed_at: None,
-            alt_held: false,
-            secondary_held: false,
             link_word: None,
             mouse_position: None,
             definition_task: None,
-            scrollbar_drag: None,
             completion: None,
             completion_task: None,
             fix_menu: None,
@@ -1142,44 +1106,30 @@ impl Editor {
             hints: Default::default(),
             lenses: Default::default(),
             meaning: Default::default(),
-            brackets: Default::default(),
             counterpart_task: None,
             fixes_task: None,
             signature: Default::default(),
             folds: Default::default(),
-            git_base: None,
-            over_change_mark: false,
+            git_marks: GitMarks {
+                base: None,
+                base_task: None,
+                blame: None,
+                blame_task: None,
+                diff_task: None,
+                over_mark: false,
+            },
             color_pick: None,
             word_outdent: None,
             chosen_language: None,
             first_line_language,
             git_hunks: Vec::new(),
-            git_base_task: None,
-            blame: None,
-            blame_task: None,
-            git_diff_task: None,
-            prompt: None,
-            ai_change: None,
-            review: None,
-            note: None,
-            line_notes: Vec::new(),
-            line_notes_revision: 0,
-            note_draft: None,
-            threads: Vec::new(),
             blocks_width: None,
             trace_opened: None,
-            ghost: None,
-            ghost_task: None,
-            ghost_cache: Vec::new(),
             renaming: None,
             format_task: None,
             format_after: (false, false),
-            search_task: None,
             paste_format_task: None,
             blocks: Vec::new(),
-            parse_task: None,
-            parse_cancel: None,
-            parse_wanted: false,
             opening: None,
         };
         editor.start_colouring(cx);
@@ -1254,7 +1204,7 @@ impl Editor {
     }
 
     pub fn scrollbar_dragging(&self) -> bool {
-        self.scrollbar_drag.is_some()
+        self.mouse.scrollbar_drag.is_some()
     }
 
     pub fn line_height(&self) -> Pixels {
@@ -1311,7 +1261,7 @@ impl Editor {
         } else if !self.extra.is_empty() {
             self.single_cursor();
             cx.notify();
-        } else if self.find_bar.is_some() || self.search.is_some() {
+        } else if self.finding.bar.is_some() || self.search.is_some() {
             self.close_find(window, cx);
         } else if !self.selection.is_empty() {
             self.selection = Selection::caret(self.selection.head);
@@ -1324,7 +1274,7 @@ impl Editor {
     /// Marks the caret as just used: it stops blinking and the view follows it.
     fn touch(&mut self, cx: &mut Context<Self>) {
         self.check_ghost();
-        if self.hover_from_keyboard {
+        if self.hovering.from_keyboard {
             self.close_hover(cx);
         }
         self.signature_after_move(cx);
@@ -1395,7 +1345,7 @@ impl Editor {
                 cx,
             );
         }
-        let link = crate::markdown_view::link_to(&dir, &target);
+        let link = crate::markdown::view::link_to(&dir, &target);
         self.single_cursor();
         self.edit(self.selection.range(), &link, EditKind::Other, cx);
     }
@@ -1418,15 +1368,15 @@ impl Editor {
         for line in first..=last {
             let text = self.buffer.line_text(line);
             // Code, and the fences around it, aren't tasks.
-            if self.in_fence(line) || crate::markdown_view::fence_of(text.trim_start()).is_some() {
+            if self.in_fence(line) || crate::markdown::view::fence_of(text.trim_start()).is_some() {
                 continue;
             }
-            let Some(mut new) = crate::markdown_view::task_toggled(&text) else { continue };
+            let Some(mut new) = crate::markdown::view::task_toggled(&text) else { continue };
             // The first line says which way they all go.
-            let ticked = |t: &str| crate::markdown_view::task_box(t).is_some_and(|b| t[b].contains(['x', 'X']));
+            let ticked = |t: &str| crate::markdown::view::task_box(t).is_some_and(|b| t[b].contains(['x', 'X']));
             let wanted = *tick.get_or_insert(ticked(&new));
             if ticked(&new) != wanted
-                && let Some(again) = crate::markdown_view::task_toggled(&new)
+                && let Some(again) = crate::markdown::view::task_toggled(&new)
             {
                 new = again;
             }
@@ -1455,12 +1405,12 @@ impl Editor {
     /// A box clicked in the preview: the `task`th of the `drawn` ones, ticked or unticked in
     /// the text. Left alone if the text doesn't show as many (it changed, or reads differently).
     fn tick_task(&mut self, task: usize, drawn: usize, cx: &mut Context<Self>) {
-        let lines = crate::markdown_view::task_lines(&self.buffer.to_string());
+        let lines = crate::markdown::view::task_lines(&self.buffer.to_string());
         if lines.len() != drawn {
             return;
         }
         let Some(&line) = lines.get(task) else { return };
-        let Some(ticked) = crate::markdown_view::toggle_task(&self.buffer.line_text(line)) else { return };
+        let Some(ticked) = crate::markdown::view::toggle_task(&self.buffer.line_text(line)) else { return };
         let start = self.buffer.line_to_char(line);
         let end = start + self.buffer.line_len(line);
         let selection = self.selection;
@@ -1473,7 +1423,7 @@ impl Editor {
     /// file too big to count on every keystroke.
     pub fn word_count(&self) -> Option<usize> {
         let revision = self.buffer.revision();
-        if let Some((counted, words)) = self.words.get()
+        if let Some((counted, words)) = self.cached.words.get()
             && counted == revision
         {
             return Some(words);
@@ -1483,7 +1433,7 @@ impl Editor {
         }
         let words = self.buffer.rope().chunks().fold((0, false), |(n, carried), chunk| count_words(chunk, n, carried));
         let words = words.0 + usize::from(words.1);
-        self.words.set(Some((revision, words)));
+        self.cached.words.set(Some((revision, words)));
         Some(words)
     }
 
@@ -1492,7 +1442,7 @@ impl Editor {
     pub fn selected_words(&self) -> Option<usize> {
         let range = self.selection.range();
         let revision = self.buffer.revision();
-        if let Some((r, start, end, words)) = self.selected_words.get()
+        if let Some((r, start, end, words)) = self.cached.selected_words.get()
             && (r, start, end) == (revision, range.start, range.end)
         {
             return Some(words);
@@ -1503,7 +1453,7 @@ impl Editor {
         }
         let (n, carried) = slice.chunks().fold((0, false), |(n, carried), chunk| count_words(chunk, n, carried));
         let words = n + usize::from(carried);
-        self.selected_words.set(Some((revision, range.start, range.end, words)));
+        self.cached.selected_words.set(Some((revision, range.start, range.end, words)));
         Some(words)
     }
 
@@ -1519,7 +1469,7 @@ impl Editor {
     pub fn test_run(&mut self, root: &std::path::Path, at_caret: bool) -> Option<crate::test_at::TestRun> {
         let path = self.path.clone()?;
         let language = self.language()?.name;
-        let highlighter = self.highlighter.as_mut()?;
+        let highlighter = self.colouring.highlighter.as_mut()?;
         highlighter.sync(&self.buffer);
         let tree = highlighter.tree()?.clone();
         let byte = at_caret.then(|| self.buffer.rope().char_to_byte(self.selection.head));
@@ -1532,7 +1482,7 @@ impl Editor {
         if self.language()?.name != "Rust" {
             return None;
         }
-        let highlighter = self.highlighter.as_mut()?;
+        let highlighter = self.colouring.highlighter.as_mut()?;
         highlighter.sync(&self.buffer);
         let tree = highlighter.tree()?.clone();
         let byte = self.buffer.rope().char_to_byte(self.selection.head);

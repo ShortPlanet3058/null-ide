@@ -166,7 +166,7 @@ impl Editor {
         self.finding_conflicts = Some(cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async move { find(&rope) }).await;
             this.update(cx, |this, cx| {
-                let mut known = this.conflicts.borrow_mut();
+                let mut known = this.cached.conflicts.borrow_mut();
                 // (Edited since: looked for again from there, when next asked.)
                 if known.0 == u64::MAX {
                     *known = (revision, found.into());
@@ -181,7 +181,7 @@ impl Editor {
 
     /// The file's conflicts as drawn: none while a big file's are still being looked for.
     pub fn conflicts_shown(&self) -> Rc<[Conflict]> {
-        if self.finding_conflicts.is_some() && self.conflicts.borrow().0 == u64::MAX {
+        if self.finding_conflicts.is_some() && self.cached.conflicts.borrow().0 == u64::MAX {
             return Rc::from([]);
         }
         self.conflicts()
@@ -189,7 +189,7 @@ impl Editor {
 
     /// The file's conflicts, found again only after the text changes.
     pub fn conflicts(&self) -> Rc<[Conflict]> {
-        let mut known = self.conflicts.borrow_mut();
+        let mut known = self.cached.conflicts.borrow_mut();
         let revision = self.buffer.revision();
         if known.0 != revision {
             // No conflicts before, and no marker on the lines edited since: still none.

@@ -44,7 +44,7 @@ impl Workspace {
             let source = editor.read(cx).buffer.slice(range.clone());
             let html = editor.update(cx, |e, cx| e.colored_html(range, cx));
             let item = gpui::ClipboardItem::new_string(source.clone());
-            if !crate::markdown_html::copy_rich(&source, &html) {
+            if !crate::markdown::html::copy_rich(&source, &html) {
                 crate::system_clipboard::write(cx, item.clone());
             }
             crate::clipboard_history::remember(&item, cx);
@@ -55,7 +55,7 @@ impl Workspace {
         let whole = range.is_empty();
         let source = if whole { e.buffer.to_string() } else { e.buffer.slice(range) };
         let item = gpui::ClipboardItem::new_string(source.clone());
-        if !crate::markdown_html::copy_rich(&source, &crate::markdown_html::fragment(&source)) {
+        if !crate::markdown::html::copy_rich(&source, &crate::markdown::html::fragment(&source)) {
             crate::system_clipboard::write(cx, item.clone());
         }
         crate::clipboard_history::remember(&item, cx);

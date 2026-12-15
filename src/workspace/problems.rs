@@ -410,7 +410,7 @@ impl Workspace {
             return;
         };
         if definitions.is_empty() {
-            let message = if self.index_task.is_some() {
+            let message = if self.watching.index_task.is_some() {
                 "Still reading the project…"
             } else {
                 "No functions or types found in this project"
