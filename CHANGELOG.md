@@ -7,6 +7,14 @@
   it (written when you save, with no dialog; folders in the name are made then), Esc takes
   it back. A name already there is said at once. Double-click the tab of one not saved yet
   to name it again.
+- Duplicate (a tab's menu, ⌘K "Duplicate File…"): a copy of the file, unsaved edits too, in
+  a new tab beside it, its name asked for ("main copy.rs" to type over). In the files,
+  Duplicate asks for the copy's name at once too.
+- ⌘P makes files: type a name no file has (`src/parser/lexer.rs`) and "Create" is the last
+  row: the file opens named, in its language, written when you save.
+- ⌘P reads places pasted from a terminal as each tool prints them: `./a.rs:12`,
+  `a.c:12:5: error: …`, `--> src/main.rs:42:9`, `File "a.py", line 88`, `A.cs(14,7)`,
+  `at f (src/App.tsx:31:12)`, and whole paths inside the project.
 - A quote that closes a string opened right after a letter (Python's f"…", r"…") is typed
   alone, no longer with a second one.
 

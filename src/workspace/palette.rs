@@ -20,6 +20,7 @@ impl Workspace {
         let mut commands: Vec<(Category, String, Box<dyn Action>)> = vec![
             (File, "New File".into(), Box::new(NewUntitled)),
             (File, "New File in Project…".into(), Box::new(crate::file_tree::NewFile)),
+            (File, "Duplicate File…".into(), Box::new(DuplicateFile)),
             (File, "New Folder in Project…".into(), Box::new(crate::file_tree::NewFolder)),
             (File, OPEN_LABEL.into(), Box::new(Open)),
             (File, "Open Folder…".into(), Box::new(OpenFolder)),
@@ -725,6 +726,11 @@ impl Workspace {
                 let text = text.clone();
                 this.close_palette(window, cx);
                 this.run_ex(&text, window, cx);
+            }
+            PaletteEvent::CreateFile(path) => {
+                let path = path.clone();
+                this.close_palette(window, cx);
+                this.open_new_file(path, window, cx);
             }
             PaletteEvent::OpenFile(path) => {
                 let path = path.clone();

@@ -440,6 +440,8 @@ enum Item {
     ServerTyped,
     /// One of everything Null can do (`features::ALL`).
     Feature(usize),
+    /// ⌘P: a file of the name typed, which no file has yet: made (named, saved later).
+    NewFile,
 }
 
 struct Row {
@@ -479,6 +481,8 @@ pub enum PaletteEvent {
     OpenProject(PathBuf),
     /// Open this folder in a window of its own.
     OpenProjectInNewWindow(PathBuf),
+    /// ⌘P: a new file of this name, nothing written until it's saved.
+    CreateFile(PathBuf),
     /// Settings opened, looking for this.
     SearchSettings(String),
     /// A path typed (no file dialog on this system), and what it's for.
@@ -644,7 +648,15 @@ impl Palette {
             PaletteKind::Files if query.starts_with('@') && self.line_count.is_some() && !query.contains('/') => {
                 cx.emit(PaletteEvent::SymbolsHere(query[1..].to_string()));
             }
-            PaletteKind::Files => self.file_rows(split_place(&query).0),
+            PaletteKind::Files => {
+                let (name, place) = split_place(&query);
+                let name = self.inside_project(&name);
+                self.file_rows(&name);
+                // A name no file has: made, last (not with a place: that's for one there).
+                if place.is_none() && self.title.is_none() && self.files_loaded && self.could_create(&name) {
+                    self.push(Item::NewFile, Vec::new(), false);
+                }
+            }
             PaletteKind::Quick => self.quick_rows(&query),
             // Nothing typed: every command, as listed; typed, as ⌘K finds them.
             PaletteKind::Commands if query.is_empty() => {
@@ -887,6 +899,53 @@ impl Palette {
         for (_, i, highlights) in found.into_iter().take(SHOWN) {
             self.push(Item::Location(i), highlights, false);
         }
+    }
+
+    /// Whether a "Create …" row is listed (tests).
+    #[cfg(test)]
+    pub fn offers_to_create(&self) -> bool {
+        self.rows.iter().any(|r| r.item == Item::NewFile)
+    }
+
+    /// A path pasted whole, inside one of the folders, as ⌘P lists it (`src/a.rs`).
+    fn inside_project(&self, name: &str) -> String {
+        let path = Path::new(name);
+        match path.is_absolute() && self.roots.contains(path) {
+            true => self.roots.display(path),
+            false => name.to_string(),
+        }
+    }
+
+    /// Whether `name` (as typed in ⌘P) could be a new file: a file's name (an extension, or
+    /// in a folder), no file listed already, and nothing in the way on disk.
+    fn could_create(&self, name: &str) -> bool {
+        let name = name.trim();
+        let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+        let looks_like_a_file = last.contains('.') || name.contains('/');
+        looks_like_a_file
+            && !name.ends_with(['/', '\\'])
+            && !self.files.iter().any(|f| f.relative == name)
+            && crate::fs_ops::check_name(name, true).is_ok()
+            && !crate::project_fs::exists(&self.typed_path(name))
+    }
+
+    /// Where a name typed in ⌘P is: whole if it's a whole path, in the folder it starts with
+    /// when the window has several (`api/src/x.rs`), else in the first.
+    fn typed_path(&self, name: &str) -> PathBuf {
+        let path = Path::new(name.trim());
+        if path.is_absolute() {
+            return path.to_path_buf();
+        }
+        if self.roots.several() {
+            let mut parts = path.components();
+            if let Some(first) = parts.next() {
+                let first = first.as_os_str().to_string_lossy();
+                if let Some(root) = self.roots.all().iter().find(|r| self.roots.label(r) == first) {
+                    return root.join(parts.as_path());
+                }
+            }
+        }
+        self.roots.primary().join(path)
     }
 
     fn file_rows(&mut self, query: &str) {
@@ -1214,6 +1273,10 @@ impl Palette {
             Item::Branch(i) if self.branches[i].current => cx.emit(PaletteEvent::Dismissed),
             Item::Branch(i) => cx.emit(PaletteEvent::SwitchBranch(self.branches[i].clone())),
             Item::NewBranch => cx.emit(PaletteEvent::CreateBranch(crate::git::branch_name(&self.query))),
+            Item::NewFile => {
+                let name = self.inside_project(&split_place(&self.query).0);
+                cx.emit(PaletteEvent::CreateFile(self.typed_path(&name)))
+            }
             Item::SearchSettings => cx.emit(PaletteEvent::SearchSettings(self.query.clone())),
             Item::Feature(i) => cx.emit(PaletteEvent::Run((crate::features::ALL[i].action)())),
             Item::RunTask(i) => {
@@ -1472,6 +1535,18 @@ impl Palette {
                 crate::palette::shortcut(&crate::workspace::OpenSettings, cx)
                     .map(|keys| div().text_color(dim).child(keys).into_any_element()),
             ),
+            Item::NewFile => {
+                let name = self.inside_project(&split_place(&self.query).0);
+                let logo = crate::file_icons::for_path(Path::new(&name))
+                    .map(|logo| gpui::svg().path(logo).size(px(12.)).text_color(dim).into_any_element());
+                (
+                    logo.unwrap_or_else(|| {
+                        div().text_size(px(ui::T_MD)).text_color(accent).child("+").into_any_element()
+                    }),
+                    div().child(crate::i18n::t_with("Create {name}", &[("name", name.trim())])).into_any_element(),
+                    Some(div().text_color(dim).child(crate::i18n::t("written when you save")).into_any_element()),
+                )
+            }
             Item::NewBranch => {
                 let from = self.branches.iter().find(|b| b.current).map(|b| format!("from {}", b.name));
                 (
@@ -1658,6 +1733,7 @@ impl Palette {
             // Picking a file to compare with (its title says so).
             PaletteKind::Files if self.title.is_some() => "↵ compare",
             PaletteKind::Files if split_place(&self.query).1.is_some() => "↵ open there",
+            PaletteKind::Files if self.selected_item() == Some(Item::NewFile) => "↵ create",
             PaletteKind::Files => "↵ open",
             PaletteKind::Tabs => "↵ show",
             // (Notices are copied, not gone to.)
@@ -2057,22 +2133,52 @@ impl Render for Palette {
     }
 }
 
-/// A file query with a place after it: "conflicts.rs:283" or "conflicts.rs:283:13", as
-/// compilers print them. The name, and the 1-based line and column (column 1 if none).
-fn split_place(query: &str) -> (&str, Option<(u32, u32)>) {
-    let number = |s: &str| s.parse::<u32>().ok().filter(|&n| n > 0);
-    let mut parts = query.rsplitn(3, ':');
-    let (last, middle, first) = (parts.next(), parts.next(), parts.next());
-    match (first, middle.and_then(number), last.and_then(number)) {
-        (Some(name), Some(line), Some(column)) if !name.is_empty() => (name, Some((line, column))),
-        _ => match query.rsplit_once(':') {
-            Some((name, line)) if !name.is_empty() => match number(line) {
-                Some(line) => (name, Some((line, 1))),
-                None => (query, None),
-            },
-            _ => (query, None),
-        },
+/// A file query with a place after it, as compilers, tracebacks and terminals print them,
+/// pasted as it is: "a.rs:283", "a.rs:283:13", "a.rs:283:13: error: …" (gcc, grep),
+/// "--> a.rs:283:13" (rustc), `File "a.py", line 283` (Python), "a.cs(283,13)" (MSVC, C#),
+/// "at f (a.js:283:13)" (JavaScript), "./a.rs:283". The name, and the 1-based line and
+/// column (column 1 if none).
+fn split_place(query: &str) -> (String, Option<(u32, u32)>) {
+    use std::sync::LazyLock;
+    static PYTHON: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"^\s*File "([^"]+)", line (\d+)"#).unwrap());
+    static PARENS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^(.+?)\((\d+)(?:,\s*(\d+))?\)\s*(?::.*)?$").unwrap());
+    // The name: a drive's letter allowed (C:\…), no `:` after it; then :line[:column][: what follows].
+    static COLONS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^((?:[A-Za-z]:[\\/])?[^:]+?):(\d+)(?::(\d+))?(?::.*)?$").unwrap());
+    let number = |s: Option<regex::Match>| s.and_then(|m| m.as_str().parse::<u32>().ok()).filter(|&n| n > 0);
+    let tidy = |name: &str| {
+        let name = name.trim().trim_matches(['"', '\'', '`']);
+        name.strip_prefix("./").unwrap_or(name).to_string()
+    };
+    let mut text = query.trim();
+    if let Some(found) = PYTHON.captures(text) {
+        return (tidy(&found[1]), number(found.get(2)).map(|line| (line, 1)));
     }
+    // What comes before the file in some: rustc's arrow, a stack frame's "at f (…)".
+    for lead in ["-->", "at "] {
+        if let Some(rest) = text.strip_prefix(lead) {
+            text = rest.trim_start();
+        }
+    }
+    if let Some(inner) = text.rsplit_once('(').map(|(_, i)| i).and_then(|i| i.strip_suffix(')'))
+        && text.contains(' ')
+        && COLONS.is_match(inner)
+    {
+        text = inner;
+    }
+    for pattern in [&*COLONS, &*PARENS] {
+        if let Some(found) = pattern.captures(text)
+            && let Some(line) = number(found.get(2))
+        {
+            let name = tidy(&found[1]);
+            if !name.is_empty() && !name.contains(' ') {
+                return (name, Some((line, number(found.get(3)).unwrap_or(1))));
+            }
+        }
+    }
+    (query.to_string(), None)
 }
 
 /// Other words a command is looked for by, that its name doesn't have.
@@ -2112,11 +2218,25 @@ mod tests {
     #[test]
     fn reads_a_place_after_a_file_name() {
         use super::split_place;
-        assert_eq!(split_place("conflicts.rs:283"), ("conflicts.rs", Some((283, 1))));
-        assert_eq!(split_place("src/a.rs:12:5"), ("src/a.rs", Some((12, 5))));
-        assert_eq!(split_place("main.rs"), ("main.rs", None));
-        assert_eq!(split_place("main.rs:"), ("main.rs:", None));
-        assert_eq!(split_place(":12"), (":12", None));
+        let place = |q: &str| {
+            let (name, at) = split_place(q);
+            (name, at)
+        };
+        let found = |name: &str, line: u32, column: u32| (name.to_string(), Some((line, column)));
+        assert_eq!(place("conflicts.rs:283"), found("conflicts.rs", 283, 1));
+        assert_eq!(place("src/a.rs:12:5"), found("src/a.rs", 12, 5));
+        assert_eq!(place("main.rs"), ("main.rs".into(), None));
+        assert_eq!(place("main.rs:"), ("main.rs:".into(), None));
+        assert_eq!(place(":12"), (":12".into(), None));
+        // Pasted from a terminal, as each tool prints it.
+        assert_eq!(place("  ./src/a.rs:12  "), found("src/a.rs", 12, 1));
+        assert_eq!(place("src/a.c:12:5: error: expected ';'"), found("src/a.c", 12, 5));
+        assert_eq!(place("--> src/main.rs:42:9"), found("src/main.rs", 42, 9));
+        assert_eq!(place(r#"  File "app/views.py", line 88, in index"#), found("app/views.py", 88, 1));
+        assert_eq!(place("Program.cs(14,7): error CS1002"), found("Program.cs", 14, 7));
+        assert_eq!(place("    at render (src/App.tsx:31:12)"), found("src/App.tsx", 31, 12));
+        assert_eq!(place(r"C:\code\app\main.rs:3"), found(r"C:\code\app\main.rs", 3, 1));
+        assert_eq!(place("/home/me/app/main.go:7:2"), found("/home/me/app/main.go", 7, 2));
     }
 
     use super::*;

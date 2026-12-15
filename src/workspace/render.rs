@@ -1148,6 +1148,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::cancel_terminal_name))
             .on_action(cx.listener(Self::confirm_file_name))
             .on_action(cx.listener(Self::cancel_file_name))
+            .on_action(cx.listener(|this, _: &DuplicateFile, window, cx| {
+                if let Some(editor) = this.active_editor().cloned() {
+                    this.duplicate_tab(&editor, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::next_problem))
             .on_action(
                 cx.listener(|_, _: &ToggleSymbolMarks, _, cx| {

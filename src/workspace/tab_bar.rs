@@ -465,6 +465,7 @@ impl Workspace {
                 items.extend([History, CopyLink]);
             }
         }
+        items.push(Duplicate);
         items
     }
 
@@ -476,6 +477,7 @@ impl Workspace {
         match item {
             TabMenuItem::Pin | TabMenuItem::Unpin => self.set_pinned(&editor, item == TabMenuItem::Pin, cx),
             TabMenuItem::Close => self.close_tab_at(ix, window, cx),
+            TabMenuItem::Duplicate => self.duplicate_tab(&editor, window, cx),
             TabMenuItem::CloseOthers => {
                 let others = self.unpinned().filter(|e| *e != editor).collect();
                 self.confirm_unsaved(CloseAction::CloseTabs(others), window, cx);

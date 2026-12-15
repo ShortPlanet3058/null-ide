@@ -146,7 +146,7 @@ pub fn copy_into(path: &Path, dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// A name in `dir` for a copy of `path` nothing has yet: "name copy.ext", "name copy 2.ext"...
-fn copy_name(path: &Path, dir: &Path) -> Result<PathBuf, String> {
+pub fn copy_name(path: &Path, dir: &Path) -> Result<PathBuf, String> {
     // A folder's whole name (`my.app`), a file's without its extension.
     let whole = |p: &Path| p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let is_dir = crate::project_fs::is_dir(path);

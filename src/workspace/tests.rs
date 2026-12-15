@@ -3912,7 +3912,8 @@ fn a_tab_s_menu_closes_to_the_right_and_copies_its_path(cx: &mut gpui::TestAppCo
                 CopyRelativePath,
                 Reveal,
                 OpenInTerminal,
-                OtherSide
+                OtherSide,
+                Duplicate
             ]
         );
         w.tab_menu = Some(TabMenu { editor: last.clone(), position: Default::default() });
@@ -4661,5 +4662,76 @@ fn a_new_file_s_name_is_checked_and_its_folders_made(cx: &mut gpui::TestAppConte
     assert!(cx.has_pending_prompt(), "asked before writing over it");
     cx.simulate_prompt_answer("Cancel");
     assert_eq!(std::fs::read_to_string(dir.join("src/util/late.rs")).unwrap(), "// theirs\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Duplicate (a tab's menu, ⌘K): a copy of the text, unsaved edits too, in a new tab, its
+/// name asked for ("main copy.rs"); written when saved.
+#[gpui::test]
+fn a_tab_is_duplicated_and_named(cx: &mut gpui::TestAppContext) {
+    let dir = crate::tools::test_dir("duplicate-tab");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let (workspace, cx) = naming_window(cx, &dir);
+    // An edit not saved: the copy has it.
+    cx.simulate_input("// draft\n");
+    cx.dispatch_action(DuplicateFile);
+    cx.run_until_parked();
+    let copy = workspace.update(cx, |w, cx| {
+        let naming = w.file_naming.as_ref().expect("its name asked for");
+        assert_eq!(naming.input.read(cx).text(), "main copy.rs");
+        assert_eq!(naming.dir, dir.join("src"));
+        naming.editor.clone()
+    });
+    cx.simulate_input("other");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let path = dir.join("src/other.rs");
+    copy.update(cx, |e, _| {
+        assert_eq!(e.path(), Some(path.as_path()));
+        assert_eq!(e.buffer.to_string(), "// draft\nfn main() {}\n");
+        assert!(e.buffer.is_dirty(), "not on disk: closing it asks");
+    });
+    cx.simulate_keystrokes("secondary-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "// draft\nfn main() {}\n");
+    assert_eq!(std::fs::read_to_string(dir.join("src/main.rs")).unwrap(), "fn main() {}\n", "left as saved");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// ⌘P with a name no file has: "Create …" last; Return opens it named, in its language,
+/// written when saved.
+#[gpui::test]
+fn a_file_is_created_from_the_file_finder(cx: &mut gpui::TestAppContext) {
+    let dir = crate::tools::test_dir("create-from-finder");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let (workspace, cx) = naming_window(cx, &dir);
+    cx.simulate_keystrokes("secondary-p");
+    cx.run_until_parked();
+    cx.simulate_input("src/new_thing.rs");
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        let palette = w.palette.as_ref().expect("⌘P open").0.read(cx);
+        assert!(palette.offers_to_create(), "Create src/new_thing.rs");
+    });
+    // (No file is anything like it: the only row.)
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let path = dir.join("src/new_thing.rs");
+    workspace.update(cx, |w, cx| {
+        let editor = w.active_editor().unwrap().read(cx);
+        assert_eq!(editor.path(), Some(path.as_path()));
+        assert!(editor.unborn && editor.language_name() == "Rust");
+    });
+    assert!(!path.exists(), "nothing written yet");
+    // A file that's there isn't offered: it's found.
+    cx.simulate_keystrokes("secondary-p");
+    cx.run_until_parked();
+    cx.simulate_input("src/main.rs");
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| assert!(!w.palette.as_ref().unwrap().0.read(cx).offers_to_create()));
     std::fs::remove_dir_all(&dir).ok();
 }

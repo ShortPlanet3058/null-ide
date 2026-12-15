@@ -21,6 +21,48 @@ impl Workspace {
         self.name_file(editor, dir, "", window, cx);
     }
 
+    /// A copy of `editor`'s text (unsaved edits too) in a new tab beside it, its name asked
+    /// for: "name copy.rs" to type over, in the same folder. Written when saved; Esc drops it.
+    pub(super) fn duplicate_tab(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_name_left(window, cx);
+        let read = editor.read(cx);
+        let text = read.buffer.to_string();
+        let path = read.path().map(Path::to_path_buf);
+        let dir = path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| self.active_root(cx));
+        let name = path
+            .as_ref()
+            .and_then(|p| crate::fs_ops::copy_name(p, &dir).ok())
+            .and_then(|copy| copy.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let copy = cx.new(|cx| {
+            let mut copy = Editor::new(crate::buffer::Buffer::from_text(&text), None, cx);
+            // Not on disk anywhere yet: closing it asks.
+            copy.buffer.mark_unsaved();
+            copy
+        });
+        self.add_tab(copy.clone(), window, cx);
+        self.name_file(copy, dir, &name, window, cx);
+    }
+
+    /// A new file at `path`, named already (⌘P, "Create src/x.rs"): its tab, its language,
+    /// nothing written until it's saved. One there by now is opened instead.
+    pub(super) fn open_new_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::project_fs::exists(&path) {
+            return self.open_file(path, window, cx);
+        }
+        let lsp = self.lsp.clone();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(Default::default(), None, cx);
+            editor.set_path(path, Some(lsp), cx);
+            editor.unborn = true;
+            editor
+        });
+        self.add_tab(editor.clone(), window, cx);
+        window.focus(&editor.focus_handle(cx));
+        self.refresh_title(window, cx);
+        self.schedule_session_save(cx);
+    }
+
     /// Asks for `editor`'s file's name in its tab, in `dir`, starting from `name`.
     pub(super) fn name_file(
         &mut self,

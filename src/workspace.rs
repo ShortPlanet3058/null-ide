@@ -247,6 +247,7 @@ actions!(
         CancelTerminalName,
         ConfirmFileName,
         CancelFileName,
+        DuplicateFile,
         CloseAllTabs,
         CloseOtherTabs,
         CloseSavedTabs,
@@ -489,6 +490,8 @@ enum TabMenuItem {
     MoveBack,
     History,
     CopyLink,
+    /// A copy of it in a new tab, its name asked for.
+    Duplicate,
 }
 
 impl TabMenuItem {
@@ -510,6 +513,7 @@ impl TabMenuItem {
             TabMenuItem::MoveBack => "Move Back",
             TabMenuItem::History => "Show History",
             TabMenuItem::CopyLink => "Copy Link to Line",
+            TabMenuItem::Duplicate => "Duplicate…",
         }
     }
 
@@ -522,6 +526,7 @@ impl TabMenuItem {
                 | TabMenuItem::OtherSide
                 | TabMenuItem::MoveRight
                 | TabMenuItem::MoveBack
+                | TabMenuItem::Duplicate
         )
     }
 }
