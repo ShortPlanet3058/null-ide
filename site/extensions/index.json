@@ -4,11 +4,11 @@
       "id": "french",
       "name": "Français",
       "description": "L'interface de Null en français",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "author": "Null",
       "repository": "https://github.com/ShortPlanet3058/null-ide/tree/dev/extensions/french",
-      "download": "https://null-ide.com/extensions/french-0.2.0.zip",
-      "sha256": "a05655bd0c6f4c0eefe45fac149a80eaa1d664e83b0b173325d09311c0d50d79",
+      "download": "https://null-ide.com/extensions/french-0.2.1.zip",
+      "sha256": "ba03779324ff4df085556188f37f4e2abeb5b1b0b3b43d00fcdeabcaca6aecf6",
       "brings": [
         "interface language"
       ]
