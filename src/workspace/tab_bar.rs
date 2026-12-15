@@ -179,7 +179,8 @@ impl Workspace {
                         .flatten();
                     div()
                         .id(("tab", ix))
-                        .when_some(path_tip, |t, tip| t.tooltip(ui::tip(tip, None)))
+                        // (Not over its name being typed: the path it had may be going.)
+                        .when_some(path_tip.filter(|_| naming.is_none()), |t, tip| t.tooltip(ui::tip(tip, None)))
                         .debug_selector(|| format!("tab {name}"))
                         .group(group)
                         // (In the title bar, where a press elsewhere moves the window: this one is the tab's.)
@@ -253,14 +254,18 @@ impl Workspace {
                             if this.naming_editor().is_some_and(|e| this.tabs.get(ix).is_some_and(|t| &t.editor == e)) {
                                 return;
                             }
+                            let passing = this.tabs.get(ix).is_some_and(|t| t.passing);
                             this.activate(ix, window, cx);
-                            // A double-click keeps a passing tab; on a new file not saved yet,
-                            // it names it again.
+                            // A double-click keeps a passing tab; on a kept one, its name is
+                            // asked for: renamed in place.
                             if event.click_count() >= 2
                                 && let Some(editor) = this.tabs.get(ix).map(|t| t.editor.clone())
                             {
-                                this.keep_tab(&editor, cx);
-                                this.rename_unborn(&editor, window, cx);
+                                if passing {
+                                    this.keep_tab(&editor, cx);
+                                } else {
+                                    this.rename_in_tab(&editor, window, cx);
+                                }
                             }
                         }))
                         // Right-click: what can be done with the tab.
@@ -460,7 +465,7 @@ impl Workspace {
             }
         }
         if editor.read(cx).path().is_some() {
-            items.extend([CopyPath, CopyRelativePath, Reveal, OpenInTerminal, OtherSide]);
+            items.extend([Rename, CopyPath, CopyRelativePath, Reveal, OpenInTerminal, OtherSide]);
             if self.branch.is_some() {
                 items.extend([History, CopyLink]);
             }
@@ -478,6 +483,7 @@ impl Workspace {
             TabMenuItem::Pin | TabMenuItem::Unpin => self.set_pinned(&editor, item == TabMenuItem::Pin, cx),
             TabMenuItem::Close => self.close_tab_at(ix, window, cx),
             TabMenuItem::Duplicate => self.duplicate_tab(&editor, window, cx),
+            TabMenuItem::Rename => self.rename_in_tab(&editor, window, cx),
             TabMenuItem::CloseOthers => {
                 let others = self.unpinned().filter(|e| *e != editor).collect();
                 self.confirm_unsaved(CloseAction::CloseTabs(others), window, cx);

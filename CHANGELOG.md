@@ -7,6 +7,10 @@
   it (written when you save, with no dialog; folders in the name are made then), Esc takes
   it back. A name already there is said at once. Double-click the tab of one not saved yet
   to name it again.
+- Rename a file from its tab: double-click its name (or Rename… in its menu), type, Return.
+  It's renamed on disk, and what names it follows, as a rename in the files does;
+  "folder/name" moves it there. Esc leaves it as it was. (A tab still only previewed is
+  kept by a double-click, as before.)
 - Duplicate (a tab's menu, ⌘K "Duplicate File…"): a copy of the file, unsaved edits too, in
   a new tab beside it, its name asked for ("main copy.rs" to type over). In the files,
   Duplicate asks for the copy's name at once too.

@@ -3934,6 +3934,7 @@ fn a_tab_s_menu_closes_to_the_right_and_copies_its_path(cx: &mut gpui::TestAppCo
                 CloseToTheRight,
                 MoveRight,
                 MoveDown,
+                Rename,
                 CopyPath,
                 CopyRelativePath,
                 Reveal,
@@ -4759,5 +4760,63 @@ fn a_file_is_created_from_the_file_finder(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("src/main.rs");
     cx.run_until_parked();
     workspace.update(cx, |w, cx| assert!(!w.palette.as_ref().unwrap().0.read(cx).offers_to_create()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A saved file renamed in its tab: moved on disk (into a new folder too), its tab
+/// following; Esc leaves it as it was.
+#[gpui::test]
+fn a_file_is_renamed_in_its_tab(cx: &mut gpui::TestAppContext) {
+    let dir = crate::tools::test_dir("rename-in-tab");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(dir.join("src/util.rs"), "pub fn f() {}\n").unwrap();
+    let (workspace, cx) = naming_window(cx, &dir);
+    let util = dir.join("src/util.rs");
+    let editor = workspace.update_in(cx, |w, window, cx| {
+        w.open_file(util.clone(), window, cx);
+        let editor = w.active_editor().unwrap().clone();
+        w.rename_in_tab(&editor, window, cx);
+        editor
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |w, cx| {
+        let naming = w.file_naming.as_ref().expect("its name asked for");
+        assert_eq!(naming.input.read(cx).text(), "util.rs");
+    });
+    // Esc: nothing changes.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(util.exists());
+    editor.update(cx, |e, _| assert_eq!(e.path(), Some(util.as_path())));
+    // Typed over (the name before the extension is selected): renamed there.
+    workspace.update_in(cx, |w, window, cx| w.rename_in_tab(&editor, window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("helpers");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let helpers = dir.join("src/helpers.rs");
+    assert!(!util.exists() && helpers.exists());
+    editor.update(cx, |e, _| assert_eq!(e.path(), Some(helpers.as_path())));
+    // With a folder in the name: moved into it, the folder made.
+    workspace.update_in(cx, |w, window, cx| w.rename_in_tab(&editor, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("tools/helpers.rs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let moved = dir.join("src/tools/helpers.rs");
+    assert!(!helpers.exists() && moved.exists());
+    editor.update(cx, |e, _| assert_eq!(e.path(), Some(moved.as_path())));
+    // A name already taken there: said, and nothing moves.
+    workspace.update_in(cx, |w, window, cx| w.rename_in_tab(&editor, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("../main.rs");
+    cx.run_until_parked();
+    workspace.update(cx, |w, _| assert!(w.file_naming.as_ref().is_some_and(|n| n.problem.is_some())));
+    cx.simulate_keystrokes("escape");
+    assert!(moved.exists() && dir.join("src/main.rs").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
