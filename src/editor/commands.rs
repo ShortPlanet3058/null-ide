@@ -551,7 +551,7 @@ impl Editor {
     /// in a tag or a `{…}`), as the syntax tree has it.
     fn in_jsx_content(&mut self, at: usize) -> bool {
         let byte = self.buffer.rope().char_to_byte(at).saturating_sub(1);
-        let Some(highlighter) = &mut self.highlighter else { return false };
+        let Some(highlighter) = &mut self.colouring.highlighter else { return false };
         highlighter.sync(&self.buffer);
         let Some(tree) = highlighter.tree() else { return false };
         let mut node = tree.root_node().descendant_for_byte_range(byte, byte);

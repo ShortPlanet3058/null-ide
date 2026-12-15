@@ -48,8 +48,8 @@ fn the_preview_s_links_by_keys(cx: &mut TestAppContext) {
         e.toggle_markdown_preview(&ToggleMarkdownPreview, window, cx);
     });
     cx.run_until_parked();
-    let lit = |cx: &mut gpui::VisualTestContext| e.read_with(cx, |e, _| e.preview_link);
-    assert_eq!(e.read_with(cx, |e, _| e.preview_links.len()), 2);
+    let lit = |cx: &mut gpui::VisualTestContext| e.read_with(cx, |e, _| e.views.preview_link);
+    assert_eq!(e.read_with(cx, |e, _| e.views.preview_links.len()), 2);
     cx.simulate_keystrokes("tab");
     assert_eq!(lit(cx), Some(0));
     cx.simulate_keystrokes("tab tab");
@@ -264,7 +264,7 @@ fn a_big_file_is_coloured_in_the_background(cx: &mut TestAppContext) {
     // (Looked at as it's made: the test's executor may finish the parse right after.)
     let (e, cx) = cx.add_window_view(|_, cx| {
         let mut e = Editor::new(Buffer::from_text(&text), Some(PathBuf::from("big.rs")), cx);
-        assert!(e.highlighter.as_ref().is_some_and(|h| h.parsing), "too big to make while opening");
+        assert!(e.colouring.highlighter.as_ref().is_some_and(|h| h.parsing), "too big to make while opening");
         e.highlight_bytes(0..200);
         assert!(e.spans.is_empty(), "plain meanwhile");
         e.type_text_for_test(0, "// note\n", cx);
@@ -274,7 +274,7 @@ fn a_big_file_is_coloured_in_the_background(cx: &mut TestAppContext) {
     e.update(cx, |e, cx| e.parse_if_wanted(cx));
     for _ in 0..600 {
         cx.run_until_parked();
-        if e.read_with(cx, |e, _| e.highlighter.as_ref().is_some_and(|h| !h.parsing)) {
+        if e.read_with(cx, |e, _| e.colouring.highlighter.as_ref().is_some_and(|h| !h.parsing)) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -303,7 +303,7 @@ fn a_big_page_is_not_parsed_while_drawn(cx: &mut TestAppContext) {
         let mut e = Editor::new(Buffer::from_text(&text), Some(PathBuf::from("big.html")), cx);
         e.selection = Selection::caret(3);
         assert!(e.tag_pair_at_caret().is_none(), "none until the tree comes");
-        assert!(e.highlighter.as_ref().is_some_and(|h| h.tree().is_none()), "not parsed here");
+        assert!(e.colouring.highlighter.as_ref().is_some_and(|h| h.tree().is_none()), "not parsed here");
         e
     });
 }
@@ -333,7 +333,7 @@ fn a_big_file_measured_in_the_background(cx: &mut TestAppContext) {
     });
     for _ in 0..600 {
         cx.run_until_parked();
-        if e.read_with(cx, |e, _| e.measuring_longest.is_none() && e.finding_conflicts.is_none()) {
+        if e.read_with(cx, |e, _| e.colouring.measuring_longest.is_none() && e.finding_conflicts.is_none()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -431,7 +431,7 @@ fn clicking_a_change_mark_opens_it(cx: &mut TestAppContext) {
     let (e, cx) = cx.add_window_view(|_, cx| Editor::new(Buffer::from_text(text), Some(PathBuf::from("x.txt")), cx));
     e.update_in(cx, |e, window, cx| {
         window.focus(&e.focus_handle);
-        e.git_base = Some(base.into());
+        e.git_marks.base = Some(base.into());
         e.refresh_git_hunks(std::time::Duration::ZERO, cx);
     });
     cx.run_until_parked();
@@ -596,9 +596,9 @@ fn a_file_is_read_again_in_another_encoding(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::open(path.clone(), None, cx));
     editor.update(cx, |e, cx| {
         assert!(matches!(e.preview, Some(crate::preview::Preview::NotText { .. })));
-        assert_eq!(e.binary.as_deref().map(Vec::as_slice), Some(b"h\0i\0".as_slice()), "shown in hex");
+        assert_eq!(e.views.binary.as_deref().map(Vec::as_slice), Some(b"h\0i\0".as_slice()), "shown in hex");
         e.reopen_with(Encoding::Utf16Le, cx);
-        assert!(e.binary.is_none());
+        assert!(e.views.binary.is_none());
         assert_eq!((e.buffer.to_string(), e.encoding), ("hi".to_string(), Encoding::Utf16Le));
         assert!(e.preview.is_none(), "text after all");
         // Read, not edited: ⌘Z has nothing to take back (not the empty "isn't text").

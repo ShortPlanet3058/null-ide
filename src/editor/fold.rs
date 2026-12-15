@@ -104,7 +104,7 @@ impl Editor {
     /// The blocks around `line` (start above it, end below it), innermost first. Cheap:
     /// a walk up the syntax tree from the line.
     pub fn blocks_around(&mut self, line: usize) -> Vec<Range<usize>> {
-        let Some(highlighter) = &mut self.highlighter else {
+        let Some(highlighter) = &mut self.colouring.highlighter else {
             // Without a grammar: the indentation's blocks, innermost first.
             if self.basic_syntax().is_none() {
                 return Vec::new();
@@ -132,7 +132,7 @@ impl Editor {
             // A language without a grammar (Swift, Ruby…): its blocks by indentation.
             let basic =
                 self.basic_syntax().is_some() && self.buffer.rope().len_bytes() <= crate::basic_syntax::MAX_BYTES;
-            let mut ranges = match &mut self.highlighter {
+            let mut ranges = match &mut self.colouring.highlighter {
                 Some(highlighter) => {
                     // (Not known yet: none, and asked again once the tree comes.)
                     if !highlighter.ready(&self.buffer) {
@@ -148,7 +148,7 @@ impl Editor {
             };
             // In code: runs of comment lines, and of imports, fold too (not one the syntax
             // folds already). Only each line's start is looked at.
-            if (self.highlighter.is_some() || basic) && !self.is_prose() {
+            if (self.colouring.highlighter.is_some() || basic) && !self.is_prose() {
                 let comment = self.comment_marks().and_then(|(line, _)| line);
                 // (Each line's start into one buffer, not a string per line.)
                 let mut start = String::new();
@@ -176,7 +176,7 @@ impl Editor {
     /// With true: those known before, to draw again once typing has paused.
     pub fn fold_starts_for_gutter(&mut self) -> (std::collections::HashSet<usize>, bool) {
         const PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
-        let typing = self.last_edit.as_ref().is_some_and(|(_, at, _)| at.elapsed() < PAUSE);
+        let typing = self.history.last_edit.as_ref().is_some_and(|(_, at, _)| at.elapsed() < PAUSE);
         if typing && let Some((_, known)) = &self.folds.foldable {
             return (known.iter().map(|r| r.start).collect(), true);
         }

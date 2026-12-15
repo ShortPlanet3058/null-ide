@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// Colouring the text: the highlighter, the colours worked out and for which part, the longest line, and parsing in the background.
+pub(super) struct Colouring {
+    pub(super) highlighter: Option<Highlighter>,
+    /// The buffer revision and byte range `spans` cover.
+    pub(super) spans_for: Option<(u64, Range<usize>)>,
+    /// Lines pinned at the top, coloured without a grammar: for a (revision, line).
+    pub(super) pinned_spans: Vec<((u64, usize), Vec<Span>)>,
+    /// The longest line's width in columns, for the buffer revision it was measured at.
+    pub(super) longest_line: std::cell::Cell<(u64, usize)>,
+    /// A big file's longest line, being measured in the background as it opens.
+    pub(super) measuring_longest: Option<Task<()>>,
+    /// A big file's first syntax tree, being made in the background, and how to stop it.
+    pub(super) parse_task: Option<Task<()>>,
+    pub(super) parse_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// …or wanted, once the file's first drawn.
+    pub(super) parse_wanted: bool,
+}
+
 impl Editor {
     /// A big file's longest line, measured in the background (59 ms of 170 MB held up its
     /// first drawing): until then, scrolling sideways goes as far as the rows on screen.
@@ -10,14 +28,14 @@ impl Editor {
             return;
         }
         let (rope, revision) = (self.buffer.rope().clone(), self.buffer.revision());
-        self.measuring_longest = Some(cx.spawn(async move |this, cx| {
+        self.colouring.measuring_longest = Some(cx.spawn(async move |this, cx| {
             let cols = cx.background_executor().spawn(async move { longest_in_bytes(&rope) }).await;
             this.update(cx, |this, cx| {
                 // (Edited since: those lines are measured from here, next time it's asked.)
-                if this.longest_line.get().0 == u64::MAX {
-                    this.longest_line.set((revision, cols));
+                if this.colouring.longest_line.get().0 == u64::MAX {
+                    this.colouring.longest_line.set((revision, cols));
                 }
-                this.measuring_longest = None;
+                this.colouring.measuring_longest = None;
                 cx.notify();
             })
             .ok();
@@ -32,30 +50,30 @@ impl Editor {
         /// Up to this size, made when first needed: about 150 ms at most on this 2018 Mac.
         const WHEN_DRAWN_UP_TO: usize = 512 * 1024;
         self.stop_parsing();
-        let Some(highlighter) = &mut self.highlighter else { return };
+        let Some(highlighter) = &mut self.colouring.highlighter else { return };
         if self.buffer.rope().len_bytes() <= WHEN_DRAWN_UP_TO {
             return;
         }
         // Made when it's first drawn (a tab restored out of sight costs nothing until then).
         highlighter.parsing = true;
-        self.parse_wanted = true;
+        self.colouring.parse_wanted = true;
     }
 
     /// A background parse no longer wanted (another language, another file, closed): stopped.
     fn stop_parsing(&mut self) {
-        if let Some(cancel) = self.parse_cancel.take() {
+        if let Some(cancel) = self.colouring.parse_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        self.parse_task = None;
-        self.parse_wanted = false;
+        self.colouring.parse_task = None;
+        self.colouring.parse_wanted = false;
     }
 
     /// A big file's first syntax tree, started in the background as it's first drawn.
     pub(crate) fn parse_if_wanted(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.parse_wanted) {
+        if !std::mem::take(&mut self.colouring.parse_wanted) {
             return;
         }
-        let Some(highlighter) = &mut self.highlighter else { return };
+        let Some(highlighter) = &mut self.colouring.highlighter else { return };
         // (Made here meanwhile, for something asked for: nothing to wait for.)
         if highlighter.tree().is_some() {
             highlighter.parsing = false;
@@ -64,12 +82,12 @@ impl Editor {
         let _step = crate::trace::step(|| "  syntax tree started in the background".into());
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let parse = highlighter.background_parse(&self.buffer, cancel.clone());
-        self.parse_cancel = Some(cancel);
-        self.parse_task = Some(cx.spawn(async move |this, cx| {
+        self.colouring.parse_cancel = Some(cancel);
+        self.colouring.parse_task = Some(cx.spawn(async move |this, cx| {
             let made = cx.background_executor().spawn(async move { parse() }).await;
             this.update(cx, |this, cx| {
-                this.parse_cancel = None;
-                let Some(highlighter) = &mut this.highlighter else { return };
+                this.colouring.parse_cancel = None;
+                let Some(highlighter) = &mut this.colouring.highlighter else { return };
                 match made {
                     Some((tree, revision)) => highlighter.install(tree, revision),
                     // (Couldn't: made here when next needed.)
@@ -77,10 +95,10 @@ impl Editor {
                 }
                 crate::trace::mark("syntax tree made in the background");
                 // Coloured now, folds, tag pairs and all.
-                this.spans_for = None;
-                this.pinned_spans.clear();
+                this.colouring.spans_for = None;
+                this.colouring.pinned_spans.clear();
                 this.folds.forget_foldable();
-                this.tag_pair_seen = None;
+                this.cached.tag_pair = None;
                 cx.notify();
             })
             .ok();
@@ -104,12 +122,12 @@ impl Editor {
             }
             line.chars().filter(|c| *c != '\n' && *c != '\r').fold(0, |col, c| col + crate::wrap::char_columns(c, col))
         };
-        let (revision, cols) = self.longest_line.get();
+        let (revision, cols) = self.colouring.longest_line.get();
         if revision == self.buffer.revision() {
             return cols;
         }
         // Being measured (see `measure_longest_line`): the rows on screen meanwhile.
-        if revision == u64::MAX && self.measuring_longest.is_some() {
+        if revision == u64::MAX && self.colouring.measuring_longest.is_some() {
             return 0;
         }
         let rope = self.buffer.rope();
@@ -127,7 +145,7 @@ impl Editor {
             None if rope.len_bytes() > BIG_FILE => longest_in_bytes(rope),
             None => rope.lines().map(width).max().unwrap_or(0),
         };
-        self.longest_line.set((self.buffer.revision(), cols));
+        self.colouring.longest_line.set((self.buffer.revision(), cols));
         cols
     }
 
@@ -146,18 +164,18 @@ impl Editor {
         /// The room never goes past this many bytes either side: on a minified file's one
         /// long line, a few lines of room were the whole file.
         const MAX_ROOM_BYTES: usize = 32 * 1024;
-        if self.highlighter.is_none() {
+        if self.colouring.highlighter.is_none() {
             return self.basic_highlight(wanted, MAX_ROOM_BYTES);
         }
-        let Some(highlighter) = &mut self.highlighter else { return };
+        let Some(highlighter) = &mut self.colouring.highlighter else { return };
         // (The first tree still being made: plain text until it comes.)
         if !highlighter.ready(&self.buffer) {
             self.spans.clear();
-            self.spans_for = None;
+            self.colouring.spans_for = None;
             return;
         }
         let revision = self.buffer.revision();
-        let edited = match &self.spans_for {
+        let edited = match &self.colouring.spans_for {
             Some((r, range)) if *r == revision => {
                 if range.start <= wanted.start && range.end >= wanted.end {
                     return;
@@ -178,7 +196,7 @@ impl Editor {
         let end = self.buffer.line_to_byte(last + 1 + room).min(wanted.end + MAX_ROOM_BYTES).min(len);
         let range = start..end.max(wanted.end.min(len));
         self.spans = highlighter.spans(self.buffer.rope(), range.clone());
-        self.spans_for = Some((revision, range));
+        self.colouring.spans_for = Some((revision, range));
     }
 
     /// A language without a grammar (see `basic_syntax`): its spans around `wanted`.
@@ -188,11 +206,11 @@ impl Editor {
         // Too big to colour this way (it may have just grown past it): no colours, not old ones.
         if rope.len_bytes() > crate::basic_syntax::MAX_BYTES {
             self.spans.clear();
-            self.spans_for = None;
+            self.colouring.spans_for = None;
             return;
         }
         let revision = self.buffer.revision();
-        if let Some((r, range)) = &self.spans_for
+        if let Some((r, range)) = &self.colouring.spans_for
             && *r == revision
             && range.start <= wanted.start
             && wanted.end <= range.end
@@ -202,7 +220,7 @@ impl Editor {
         let text: Vec<u8> = rope.bytes().collect();
         let range = wanted.start.saturating_sub(room)..(wanted.end + room).min(text.len());
         self.spans = crate::basic_syntax::spans(&text, range.clone(), basic);
-        self.spans_for = Some((revision, range));
+        self.colouring.spans_for = Some((revision, range));
     }
 
     /// In a CSV or TSV file: the column the caret is in (from 1), and its name from the
@@ -211,7 +229,7 @@ impl Editor {
         let delimiter = self.basic_syntax()?.delimiter?;
         // Drawn with the status bar, every frame: worked out once per caret place.
         let key = (self.buffer.revision(), self.selection.head);
-        if let Some((k, found)) = &*self.data_column_cache.borrow()
+        if let Some((k, found)) = &*self.cached.data_column.borrow()
             && *k == key
         {
             return found.clone();
@@ -232,7 +250,7 @@ impl Editor {
                 .map(str::to_string);
             (column + 1, name)
         });
-        *self.data_column_cache.borrow_mut() = Some((key, found.clone()));
+        *self.cached.data_column.borrow_mut() = Some((key, found.clone()));
         found
     }
 
@@ -261,7 +279,7 @@ impl Editor {
 
     /// The scanner colouring this file when Null has no grammar for it (Swift, Kotlin…).
     pub fn basic_syntax(&self) -> Option<&'static crate::basic_syntax::Basic> {
-        if self.highlighter.is_some() {
+        if self.colouring.highlighter.is_some() {
             return None;
         }
         match self.kind()? {
@@ -274,7 +292,7 @@ impl Editor {
     pub(crate) fn line_spans(&mut self, line: usize) -> Vec<Span> {
         let start = self.buffer.line_to_byte(line);
         let end = self.buffer.line_to_byte(line + 1);
-        if let Some((revision, range)) = &self.spans_for
+        if let Some((revision, range)) = &self.colouring.spans_for
             && *revision == self.buffer.revision()
             && range.start <= start
             && end <= range.end
@@ -284,7 +302,7 @@ impl Editor {
             return self.spans[first..].iter().take_while(|(r, _)| r.start < end).cloned().collect();
         }
         // Without a grammar: this line alone, leaving what's on screen as it was coloured.
-        if self.highlighter.is_none() {
+        if self.colouring.highlighter.is_none() {
             let Some(basic) = self.basic_syntax() else { return Vec::new() };
             let rope = self.buffer.rope();
             if rope.len_bytes() > crate::basic_syntax::MAX_BYTES {
@@ -292,16 +310,16 @@ impl Editor {
             }
             // Pinned lines are drawn every frame: each kept until the text changes.
             let key = (self.buffer.revision(), line);
-            if let Some((_, spans)) = self.pinned_spans.iter().find(|(k, _)| *k == key) {
+            if let Some((_, spans)) = self.colouring.pinned_spans.iter().find(|(k, _)| *k == key) {
                 return spans.clone();
             }
             let text: Vec<u8> = rope.bytes().take(end).collect();
             let spans = crate::basic_syntax::spans(&text, start..end, basic);
-            self.pinned_spans.retain(|((revision, _), _)| *revision == key.0);
-            self.pinned_spans.push((key, spans.clone()));
+            self.colouring.pinned_spans.retain(|((revision, _), _)| *revision == key.0);
+            self.colouring.pinned_spans.push((key, spans.clone()));
             return spans;
         }
-        let Some(highlighter) = &mut self.highlighter else { return Vec::new() };
+        let Some(highlighter) = &mut self.colouring.highlighter else { return Vec::new() };
         if !highlighter.ready(&self.buffer) {
             return Vec::new();
         }

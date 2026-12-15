@@ -12,7 +12,8 @@ impl Render for Editor {
             {
                 let focus = self.focus_handle.clone();
                 let view = self
-                    .pdf_view
+                    .views
+                    .pdf
                     .get_or_insert_with(|| cx.new(|cx| crate::pdf_view::PdfView::new(path, focus, cx)))
                     .clone();
                 return view.into_any_element();
@@ -44,7 +45,7 @@ impl Render for Editor {
             return self.render_svg(window, cx);
         }
         // Out of the SVG's preview: its drawing's place on the GPU goes.
-        if let Some((_, _, Some((image, _)))) = self.svg_image.take() {
+        if let Some((_, _, Some((image, _)))) = self.views.svg_image.take() {
             window.drop_image(image).ok();
         }
         if self.reading {
@@ -54,7 +55,7 @@ impl Render for Editor {
         }
         // The find bar sits beside the text, not inside the "Editor" key context,
         // so typing in it never triggers editor shortcuts.
-        let find_bar = self.find_bar.clone();
+        let find_bar = self.finding.bar.clone();
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("Editor");
         if self.completion.is_some() || self.fix_menu.is_some() {
@@ -88,7 +89,7 @@ impl Render for Editor {
                 }
             }))
             .size_full()
-            .cursor(if self.link_word.is_some() || self.over_change_mark {
+            .cursor(if self.link_word.is_some() || self.git_marks.over_mark {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::IBeam

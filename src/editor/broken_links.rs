@@ -38,7 +38,7 @@ impl Editor {
 
     /// Whether a file is there, remembered a moment so drawing doesn't ask the disk each frame.
     fn exists(&self, path: &Path) -> bool {
-        let mut known = self.link_targets.borrow_mut();
+        let mut known = self.cached.link_targets.borrow_mut();
         if let Some((there, when)) = known.get(path)
             && when.elapsed() < KNOWN_FOR
         {
@@ -59,7 +59,7 @@ impl Editor {
 
     /// `f` given this file's anchors, without copying them (drawing asks for each `#link`).
     fn with_anchors<T>(&self, f: impl FnOnce(&[String]) -> T) -> T {
-        let mut cache = self.anchors.borrow_mut();
+        let mut cache = self.cached.anchors.borrow_mut();
         let version = self.buffer.version();
         if cache.as_ref().is_none_or(|(v, _)| *v != version) {
             *cache = Some((version, anchors(&self.buffer.to_string())));

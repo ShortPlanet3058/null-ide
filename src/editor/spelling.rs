@@ -67,7 +67,7 @@ impl Editor {
         if !self.is_markdown() {
             return false;
         }
-        let mut fences = self.fences.borrow_mut();
+        let mut fences = self.cached.fences.borrow_mut();
         let version = self.buffer.version();
         if fences.as_ref().is_none_or(|(v, _)| *v != version) {
             *fences = Some((version, fenced_lines(self.buffer.rope())));

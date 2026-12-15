@@ -4,8 +4,8 @@ use super::*;
 
 impl Editor {
     pub(super) fn on_key_down(&mut self, _: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.alt_held && !self.hover_suppressed {
-            self.hover_suppressed = true;
+        if self.mouse.alt_held && !self.hovering.suppressed {
+            self.hovering.suppressed = true;
             self.close_hover(cx);
         }
     }
@@ -260,7 +260,7 @@ impl Editor {
     /// The file's changes since the last commit, to keep (⇥) or take back (Esc), from the
     /// caret's line: what a click on a change's mark does.
     pub(super) fn review_changes_here(&mut self, _: &ReviewChangesHere, _: &mut Window, cx: &mut Context<Self>) {
-        if self.git_base.is_none() {
+        if self.git_marks.base.is_none() {
             let at = self.selection.head;
             return self.show_notice(at, "No changes since the last commit here.".into(), cx);
         }

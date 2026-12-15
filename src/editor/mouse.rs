@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// The mouse: a drag under way (text, or the scrollbar) and the keys held while it moves.
+pub(super) struct MouseState {
+    pub(super) dragging: Option<DragUnit>,
+    /// While dragging the scrollbar: where on the thumb it was grabbed.
+    pub(super) scrollbar_drag: Option<Pixels>,
+    pub(super) alt_held: bool,
+    /// Cmd on macOS, Ctrl elsewhere: held to make words clickable for go to definition.
+    pub(super) secondary_held: bool,
+}
+
 impl Editor {
     /// One caret, at `offset`, as a click puts it: the text doesn't scroll to it.
     pub fn caret_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -111,10 +121,10 @@ impl Editor {
             self.remember_cursors();
             let line = self.buffer.point(offset).0;
             let column = self.column_at_x(event.position).unwrap_or_else(|| self.buffer.point(offset).1);
-            self.hover_suppressed = true;
+            self.hovering.suppressed = true;
             self.single_cursor();
             self.selection = Selection::caret(offset);
-            self.dragging = Some(DragUnit::Column(line, column));
+            self.mouse.dragging = Some(DragUnit::Column(line, column));
             return self.touch(cx);
         }
         // Pressed inside the selection: it may be dragged elsewhere (to move it, or with ⌥
@@ -122,7 +132,7 @@ impl Editor {
         let plain = !(event.modifiers.shift || event.modifiers.secondary() || event.modifiers.control);
         let range = self.selection.range();
         if event.click_count == 1 && plain && self.extra.is_empty() && range.start < offset && offset < range.end {
-            self.dragging =
+            self.mouse.dragging =
                 Some(DragUnit::Move { range, pressed: offset, version: self.buffer.version(), moved: false });
             self.drop_at = None;
             return cx.notify();
@@ -152,11 +162,11 @@ impl Editor {
             self.single_cursor();
         }
         self.goal_column = None;
-        self.dragging = Some(unit);
+        self.mouse.dragging = Some(unit);
         self.touch(cx);
         self.reveal_only = true;
         if event.modifiers.secondary() && !add_cursor && event.click_count == 1 {
-            self.dragging = None;
+            self.mouse.dragging = None;
             // ⌘-click on a task's box in Markdown ticks it.
             let (line, col) = self.buffer.point(offset);
             let text = self.buffer.line_text(line);
@@ -187,7 +197,7 @@ impl Editor {
         if was_over_gutter != self.over_gutter() {
             cx.notify();
         }
-        if self.scrollbar_drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
+        if self.mouse.scrollbar_drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
             return self.scrollbar_drag_to(event.position, cx);
         }
         if was_over_scrollbar != self.over_scrollbar() {
@@ -196,11 +206,11 @@ impl Editor {
         // (A colour's square takes a click on the Mac only: its colour panel.)
         let over_mark = self.change_mark_at(event.position).is_some()
             || (cfg!(target_os = "macos") && self.swatch_at(event.position).is_some());
-        if over_mark != self.over_change_mark {
-            self.over_change_mark = over_mark;
+        if over_mark != self.git_marks.over_mark {
+            self.git_marks.over_mark = over_mark;
             cx.notify();
         }
-        if self.alt_held || self.secondary_held || self.link_word.is_some() {
+        if self.mouse.alt_held || self.mouse.secondary_held || self.link_word.is_some() {
             self.update_hover(cx);
         }
         // Dragging is followed window-wide, from the element (see `drag_to`).
@@ -240,17 +250,17 @@ impl Editor {
     }
 
     pub fn is_dragging(&self) -> bool {
-        self.dragging.is_some() || self.scrollbar_drag.is_some()
+        self.mouse.dragging.is_some() || self.mouse.scrollbar_drag.is_some()
     }
 
     /// The mouse moved while a selection or the scrollbar is being dragged, wherever it is
     /// in the window. Past the top or bottom, the text scrolls, faster the further away.
     pub fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.mouse_position = Some(position);
-        if self.scrollbar_drag.is_some() {
+        if self.mouse.scrollbar_drag.is_some() {
             return self.scrollbar_drag_to(position, cx);
         }
-        if self.dragging.is_none() {
+        if self.mouse.dragging.is_none() {
             return;
         }
         if let Some(layout) = &self.layout {
@@ -269,7 +279,7 @@ impl Editor {
             }
         }
         let offset = self.offset_at(position);
-        let (origin, target) = match &self.dragging {
+        let (origin, target) = match &self.mouse.dragging {
             None => return,
             Some(DragUnit::Move { range, moved, .. }) => {
                 // Over the text itself it wouldn't go anywhere; outside this editor's text (the
@@ -278,7 +288,7 @@ impl Editor {
                 let over_text = self.layout.as_ref().is_some_and(|l| l.text_bounds.contains(&position));
                 self.drop_at = (!within && over_text).then_some(offset);
                 let left = *moved || !within || !over_text;
-                if let Some(DragUnit::Move { moved, .. }) = &mut self.dragging {
+                if let Some(DragUnit::Move { moved, .. }) = &mut self.mouse.dragging {
                     *moved = left;
                 }
                 return cx.notify();
@@ -339,7 +349,7 @@ impl Editor {
     pub fn continue_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let (Some(position), Some(layout)) = (self.mouse_position, &self.layout) else { return false };
         let outside = position.y < layout.text_bounds.top() || position.y > layout.text_bounds.bottom();
-        if self.dragging.is_some() && outside {
+        if self.mouse.dragging.is_some() && outside {
             self.drag_to(position, cx);
             return true;
         }
@@ -347,7 +357,7 @@ impl Editor {
     }
 
     pub(super) fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(DragUnit::Move { range, pressed, version, moved }) = self.dragging.take() {
+        if let Some(DragUnit::Move { range, pressed, version, moved }) = self.mouse.dragging.take() {
             match self.drop_at.take() {
                 // The text changed under the drag: what was picked up isn't there anymore.
                 Some(_) if self.buffer.version() != version => cx.notify(),
@@ -363,8 +373,8 @@ impl Editor {
             }
             return;
         }
-        self.dragging = None;
-        if self.scrollbar_drag.take().is_some() {
+        self.mouse.dragging = None;
+        if self.mouse.scrollbar_drag.take().is_some() {
             cx.notify();
         }
     }
@@ -382,13 +392,14 @@ impl Editor {
         }
         let grab =
             if bar.thumb.contains(&position) { position.y - bar.thumb.top() } else { bar.thumb.size.height / 2. };
-        self.scrollbar_drag = Some(grab);
+        self.mouse.scrollbar_drag = Some(grab);
         self.scrollbar_drag_to(position, cx);
         true
     }
 
     fn scrollbar_drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(grab), Some(bar)) = (self.scrollbar_drag, self.layout.as_ref().and_then(|l| l.scrollbar.as_ref()))
+        let (Some(grab), Some(bar)) =
+            (self.mouse.scrollbar_drag, self.layout.as_ref().and_then(|l| l.scrollbar.as_ref()))
         else {
             return;
         };
@@ -405,11 +416,11 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.alt_held = event.modifiers.alt;
+        self.mouse.alt_held = event.modifiers.alt;
         // With Shift too it's Cmd+Shift+click (add a cursor), so no link underline.
-        self.secondary_held = event.modifiers.secondary() && !event.modifiers.shift;
-        if !self.alt_held {
-            self.hover_suppressed = false;
+        self.mouse.secondary_held = event.modifiers.secondary() && !event.modifiers.shift;
+        if !self.mouse.alt_held {
+            self.hovering.suppressed = false;
         }
         self.update_hover(cx);
     }

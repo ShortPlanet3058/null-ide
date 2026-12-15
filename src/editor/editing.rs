@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Undo and redo: the steps back and forward, and the last edit (what joins the next one to its step).
+pub(super) struct History {
+    pub(super) undo: Vec<Snapshot>,
+    pub(super) redo: Vec<Snapshot>,
+    /// The last edit, for grouping undo steps: its kind, when, and where the caret ended.
+    pub(super) last_edit: Option<(EditKind, Instant, usize)>,
+}
+
 impl Editor {
     pub(super) fn record_undo(&mut self, kind: EditKind) {
         // A command run on every cursor is a single undo step.
@@ -9,24 +17,24 @@ impl Editor {
             return;
         }
         let now = Instant::now();
-        let grouped = matches!(self.last_edit, Some((last, at, _)) if last == kind && kind != EditKind::Other && now - at < UNDO_GROUP);
+        let grouped = matches!(self.history.last_edit, Some((last, at, _)) if last == kind && kind != EditKind::Other && now - at < UNDO_GROUP);
         if !grouped {
             let (selection, extra) = match &mut self.batch {
                 Some(batch) => (batch.before[0], batch.before[1..].to_vec()),
                 None => (self.selection, self.extra.iter().map(|c| c.selection).collect()),
             };
-            self.undo_stack.push(Snapshot {
+            self.history.undo.push(Snapshot {
                 text: self.buffer.rope().clone(),
                 version: self.buffer.version(),
                 selection,
                 extra,
             });
-            if self.undo_stack.len() > 1000 {
-                self.undo_stack.remove(0);
+            if self.history.undo.len() > 1000 {
+                self.history.undo.remove(0);
             }
         }
-        self.redo_stack.clear();
-        self.last_edit = Some((kind, now, self.selection.head));
+        self.history.redo.clear();
+        self.history.last_edit = Some((kind, now, self.selection.head));
         if let Some(batch) = &mut self.batch {
             batch.recorded = true;
         }
@@ -40,7 +48,7 @@ impl Editor {
             self.close_completion(cx);
         }
         if self.starts_undo_step(&range, text, kind) {
-            self.last_edit = None;
+            self.history.last_edit = None;
         }
         // Typing in a tag's name types in its pair's too.
         let linked = matches!(kind, EditKind::Typing | EditKind::Deleting).then(|| self.linked_tag(&range)).flatten();
@@ -51,7 +59,7 @@ impl Editor {
         if let Some(linked) = linked {
             end = self.mirror_tag(linked, range.clone(), end - range.start, end);
         }
-        if let Some((_, _, caret)) = &mut self.last_edit
+        if let Some((_, _, caret)) = &mut self.history.last_edit
             && self.batch.is_none()
         {
             *caret = end;
@@ -68,7 +76,7 @@ impl Editor {
     /// Whether this edit starts a new undo step even right after another of its kind:
     /// undo takes back a word at a time, and never more than one place's typing.
     fn starts_undo_step(&self, range: &Range<usize>, text: &str, kind: EditKind) -> bool {
-        let Some((last, _, caret)) = self.last_edit else { return false };
+        let Some((last, _, caret)) = self.history.last_edit else { return false };
         if last != kind || kind == EditKind::Other {
             return false;
         }
@@ -489,9 +497,9 @@ impl Editor {
 
     pub(super) fn step_history(&mut self, undo: bool, cx: &mut Context<Self>) {
         let (from, to) = if undo {
-            (&mut self.undo_stack, &mut self.redo_stack)
+            (&mut self.history.undo, &mut self.history.redo)
         } else {
-            (&mut self.redo_stack, &mut self.undo_stack)
+            (&mut self.history.redo, &mut self.history.undo)
         };
         let Some(snapshot) = from.pop() else { return };
         let extra = self.extra.iter().map(|c| c.selection).collect();
@@ -504,7 +512,7 @@ impl Editor {
         self.buffer.restore_version(snapshot.text, snapshot.version);
         self.selection = snapshot.selection;
         self.extra = snapshot.extra.into_iter().map(|selection| Cursor { selection, goal: None }).collect();
-        self.last_edit = None;
+        self.history.last_edit = None;
         self.marked = None;
         self.text_changed(cx);
         cx.emit(EditorEvent::Edited);
