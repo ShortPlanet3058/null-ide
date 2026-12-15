@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+- Null in French, further: questions in dialogs and their buttons, error messages (the
+  reason given inside them too), downloads, Git, GitHub, the debugger, PDFs, extensions
+  and the status bar. Install the new pack from Settings → Extensions (Update).
+- The catalog offers Update only for a newer version, and says an installed extension's
+  name ("Installed Français."), in the interface's language.
+- In French, indenting with tabs is "Tabulations", no longer the tabs at the top.
+- An AI task's steps each get their tick as soon as they're done, with a line under them
+  while it goes on.
+- Tried on Linux for real: the .deb, the AppImage and the .tar.gz on Ubuntu's desktop.
+- Inside: the window's and the editor's code split by topic, for safer changes to come.
+
 ## 0.3.0
 
 - Extensions: themes, languages, language servers, snippets, shortcuts and commands
