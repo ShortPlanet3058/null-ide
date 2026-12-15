@@ -123,9 +123,11 @@ impl Render for Workspace {
                 let path = editor.path().map(|p| self.roots.display(p));
                 let problems = editor.problems(cx);
                 let count = |s| problems.iter().filter(|p| p.severity == s).count();
-                let mut path = path.map(|p| shorten_path(&p, STATUS_PATH_CHARS)).unwrap_or_else(|| "Untitled".into());
+                let mut path = path
+                    .map(|p| shorten_path(&p, STATUS_PATH_CHARS))
+                    .unwrap_or_else(|| crate::i18n::t("Untitled").to_string());
                 if editor.missing {
-                    path.push_str(" · deleted on disk");
+                    path = crate::i18n::t_with("{path} · deleted on disk", &[("path", &path)]);
                 }
                 if let Some(preview) = &editor.preview {
                     (vec![path, preview.summary()], (0, 0))
@@ -134,7 +136,7 @@ impl Render for Workspace {
                         vec![
                             path,
                             match editor.extra.len() {
-                                _ if editor.reading => "Preview".into(),
+                                _ if editor.reading => crate::i18n::t("Preview").to_string(),
                                 // A character that can't be seen, at the caret: named.
                                 // Vim's keys: the mode first ("Normal · Ln 4, Col 9"); a character
                                 // that can't be seen, at the caret: named after.
@@ -142,8 +144,12 @@ impl Render for Workspace {
                                     let mut label = match editor.vim_mode(cx) {
                                         Some(mode) => match editor.vim_recording() {
                                             Some(name) => format!(
-                                                "{} · Recording @{name} · {}",
+                                                "{} · {} · {}",
                                                 mode.label(),
+                                                crate::i18n::t_with(
+                                                    "Recording @{name}",
+                                                    &[("name", &name.to_string())]
+                                                ),
                                                 position_label(editor, line, col)
                                             ),
                                             None => format!("{} · {}", mode.label(), position_label(editor, line, col)),
