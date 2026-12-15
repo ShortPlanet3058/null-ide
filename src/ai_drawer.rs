@@ -208,7 +208,7 @@ impl AiDrawer {
     /// What the folded bubble says, if anything's going on.
     pub fn pill(&self) -> Option<String> {
         if self.asking.is_some() {
-            return Some("The task asks something".into());
+            return Some(crate::i18n::t("The task asks something").to_string());
         }
         if self.task.is_some() && self.task_done.is_none() {
             let at = self.steps.last().map(|s| format!(" · {}", s.title)).unwrap_or_default();
@@ -233,7 +233,7 @@ impl AiDrawer {
             ));
         }
         if self.answering.is_some() {
-            return Some("Answering…".into());
+            return Some(crate::i18n::t("Answering…").to_string());
         }
         None
     }
@@ -500,7 +500,7 @@ impl AiDrawer {
                                 .text_size(px(ui::T_XS))
                                 .text_color(theme.faint)
                                 .child(if n == 1 {
-                                    "Looked at 1 thing".to_string()
+                                    crate::i18n::t("Looked at 1 thing").to_string()
                                 } else {
                                     crate::i18n::t_with("Looked at {n} things", &[("n", &n.to_string())])
                                 })
@@ -512,7 +512,7 @@ impl AiDrawer {
                     }
                     if message.text.is_empty() {
                         let at = if message.steps.is_empty() { "Thinking…" } else { "Working it out…" };
-                        out.push(div().text_color(theme.faint).child(at).into_any_element());
+                        out.push(div().text_color(theme.faint).child(crate::i18n::t(at)).into_any_element());
                     } else {
                         out.push(self.markdown(&message.text, &asked, cx));
                     }
@@ -566,6 +566,12 @@ impl AiDrawer {
         }
         if let Some(asking) = &self.asking {
             out.push(self.render_asking(asking, &theme, cx));
+        } else if self.task_done.is_none()
+            && !self.steps.is_empty()
+            && self.steps.iter().all(|s| s.status != "in_progress")
+        {
+            // Every step said is done, and it's still at work on the next.
+            out.push(step_line(&crate::i18n::t("Working…"), false, "in_progress", &theme, cx));
         }
         if !self.task_said.trim().is_empty() {
             out.push(self.markdown(&self.task_said.clone(), task, cx));
@@ -606,8 +612,8 @@ impl AiDrawer {
             )
         });
         let question = match (&asking.detail.command, asking.detail.diffs.is_empty()) {
-            (Some(_), _) => "It asks to run this command:".to_string(),
-            (None, false) => "It asks to make this change:".to_string(),
+            (Some(_), _) => crate::i18n::t("It asks to run this command:").to_string(),
+            (None, false) => crate::i18n::t("It asks to make this change:").to_string(),
             (None, true) => crate::i18n::t_with("It asks: {0}", &[("0", &asking.title.to_string())]),
         };
         let mut card = ui::card(theme)
@@ -949,7 +955,7 @@ impl Render for AiDrawer {
                 .cursor_pointer()
                 .text_color(if on { theme.foreground } else { theme.muted })
                 .when(on, |d| d.bg(theme.hairline))
-                .child(label)
+                .child(crate::i18n::t(label))
                 .on_press(
                     &theme,
                     cx.listener(move |this, _: &(), window, cx| {
@@ -1113,7 +1119,9 @@ impl Render for AiDrawer {
                             .py(px(6.))
                             .child(div().flex_1().min_w_0().child(self.input.clone())),
                     )
-                    .child(div().mt(px(4.)).text_size(px(ui::T_XS)).text_color(theme.faint).child(hint)),
+                    .child(
+                        div().mt(px(4.)).text_size(px(ui::T_XS)).text_color(theme.faint).child(crate::i18n::t(hint)),
+                    ),
             )
             .into_any_element()
     }

@@ -86,25 +86,25 @@ impl Command {
 impl Extension {
     /// What it brings, in a few words ("2 themes, a language server").
     pub fn brings(&self) -> String {
+        // (In the interface's language: each part a whole phrase, "a theme", "{n} themes".)
         let count = |n: usize, one: &str, many: &str| match n {
             0 => None,
-            1 if one.starts_with(['a', 'e', 'i', 'o', 'u']) => Some(format!("an {one}")),
-            1 => Some(format!("a {one}")),
-            n => Some(format!("{n} {many}")),
+            1 => Some(crate::i18n::t(one.to_string()).to_string()),
+            n => Some(crate::i18n::t_with(many, &[("n", &n.to_string())])),
         };
         let parts: Vec<String> = [
-            count(self.themes.len(), "theme", "themes"),
-            count(self.languages.len(), "language", "languages"),
-            count(self.servers.len(), "language server", "language servers"),
-            count(self.snippets.len(), "snippet file", "snippet files"),
-            count(self.translations.len(), "interface language", "interface languages"),
-            count(self.commands.len(), "command", "commands"),
-            (!self.keys.is_empty()).then(|| "shortcuts".to_string()),
+            count(self.themes.len(), "a theme", "{n} themes"),
+            count(self.languages.len(), "a language", "{n} languages"),
+            count(self.servers.len(), "a language server", "{n} language servers"),
+            count(self.snippets.len(), "a snippet file", "{n} snippet files"),
+            count(self.translations.len(), "an interface language", "{n} interface languages"),
+            count(self.commands.len(), "a command", "{n} commands"),
+            (!self.keys.is_empty()).then(|| crate::i18n::t("shortcuts").to_string()),
         ]
         .into_iter()
         .flatten()
         .collect();
-        if parts.is_empty() { "nothing Null can use".into() } else { parts.join(", ") }
+        if parts.is_empty() { crate::i18n::t("nothing Null can use").to_string() } else { parts.join(", ") }
     }
 }
 
@@ -590,17 +590,20 @@ pub fn install_folder(source: &Path) -> Result<String, String> {
     let source = found_in(source).ok_or("There's no extension.json there.")?;
     let extension = read(&source)?;
     let into = folder().ok_or("There's no folder to install into.")?;
-    std::fs::create_dir_all(&into).map_err(|e| format!("Couldn't create {}: {e}", into.display()))?;
+    std::fs::create_dir_all(&into).map_err(|e| {
+        crate::i18n::t_with("Couldn't create {0}: {e}", &[("0", &into.display().to_string()), ("e", &e.to_string())])
+    })?;
     // Copied beside, then put in place: a failure halfway leaves nothing half-made.
     let staging = into.join(format!(".{}-installing", extension.id));
     let _ = std::fs::remove_dir_all(&staging);
     copy_dir(&source, &staging).map_err(|e| {
         let _ = std::fs::remove_dir_all(&staging);
-        format!("Couldn't copy it: {e}")
+        crate::i18n::t_with("Couldn't copy it: {e}", &[("e", &e.to_string())])
     })?;
     let target = into.join(&extension.id);
     let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target).map_err(|e| format!("Couldn't put it in place: {e}"))?;
+    std::fs::rename(&staging, &target)
+        .map_err(|e| crate::i18n::t_with("Couldn't put it in place: {e}", &[("e", &e.to_string())]))?;
     Ok(extension.id)
 }
 
@@ -744,8 +747,17 @@ pub fn catalog() -> Result<Vec<Listed>, String> {
         Err(e) if e.contains("404") => return Ok(Vec::new()),
         Err(_) => return Err("The catalog can't be reached right now.".into()),
     };
-    let list: Value = serde_json::from_slice(&bytes).map_err(|_| "The catalog can't be read.".to_string())?;
-    let entries = list["extensions"].as_array().cloned().unwrap_or_default();
+    read_catalog(&bytes)
+}
+
+/// The catalog's entries, from its file: `{ "extensions": [ … ] }` (a bare list too).
+/// Entries that can't be read, or don't come over https, are left out.
+fn read_catalog(bytes: &[u8]) -> Result<Vec<Listed>, String> {
+    let list: Value = serde_json::from_slice(bytes).map_err(|_| "The catalog can't be read.".to_string())?;
+    let entries = match list {
+        Value::Array(entries) => entries,
+        list => list["extensions"].as_array().cloned().unwrap_or_default(),
+    };
     Ok(entries
         .into_iter()
         .filter_map(|e| serde_json::from_value::<Listed>(e).ok())
@@ -1009,6 +1021,29 @@ mod tests {
         assert!(!command.for_file("main.rs"));
         assert!(!command.for_file("Makefile"));
         assert!(Command { files: vec![], ..command }.for_file("Makefile"));
+    }
+
+    /// The catalog the site publishes (site/extensions/index.json) reads whole: every entry
+    /// Null's own, from null-ide.com, with its checksum. (A 0.3.0 found it empty: the file
+    /// was a bare list, read as `{ "extensions": … }`.)
+    #[test]
+    fn the_published_catalog_reads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("site/extensions/index.json");
+        let listed = read_catalog(&std::fs::read(path).unwrap()).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["french", "zig", "encode"]);
+        for entry in &listed {
+            assert!(entry.download.starts_with("https://null-ide.com/extensions/"), "{}", entry.download);
+            assert_eq!(entry.sha256.len(), 64, "{}", entry.id);
+        }
+        // Either shape reads.
+        assert_eq!(
+            read_catalog(br#"[{"id":"a","name":"A","version":"1","download":"https://x/a.zip","sha256":"0"}]"#)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(read_catalog(b"{}").unwrap().is_empty());
     }
 
     #[test]

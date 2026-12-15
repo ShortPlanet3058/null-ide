@@ -401,7 +401,10 @@ impl Debugger {
             Ok(started) => started,
             Err(error) => {
                 self.state = DebugState::Idle;
-                return self.append_output(&format!("Couldn't start lldb-dap: {error}\n"), cx);
+                return self.append_output(
+                    &(crate::i18n::t_with("Couldn't start lldb-dap: {error}", &[("error", &error.to_string())]) + "\n"),
+                    cx,
+                );
             }
         };
         let adapter = Arc::new(adapter);
@@ -456,7 +459,16 @@ impl Debugger {
             let capabilities = match init.await {
                 Ok(capabilities) => capabilities,
                 Err(error) => {
-                    this.update(cx, |this, cx| this.fail(&format!("The debugger didn't start: {error}"), cx)).ok();
+                    this.update(cx, |this, cx| {
+                        this.fail(
+                            &crate::i18n::t_with(
+                                "The debugger didn't start: {error}",
+                                &[("error", &error.to_string())],
+                            ),
+                            cx,
+                        )
+                    })
+                    .ok();
                     return;
                 }
             };
@@ -505,7 +517,13 @@ impl Debugger {
                     .ok();
                 }
                 Err(error) => {
-                    this.update(cx, |this, cx| this.fail(&format!("Couldn't run the program: {error}"), cx)).ok();
+                    this.update(cx, |this, cx| {
+                        this.fail(
+                            &crate::i18n::t_with("Couldn't run the program: {error}", &[("error", &error.to_string())]),
+                            cx,
+                        )
+                    })
+                    .ok();
                 }
             }
         });
@@ -581,7 +599,13 @@ impl Debugger {
             }
             "exited" => {
                 let code = body["exitCode"].as_i64().unwrap_or_default();
-                self.append_output(&format!("\nThe program ended (exit code {code}).\n"), cx);
+                self.append_output(
+                    &format!(
+                        "\n{}\n",
+                        crate::i18n::t_with("The program ended (exit code {code}).", &[("code", &code.to_string())])
+                    ),
+                    cx,
+                );
             }
             "terminated" => self.ended(cx),
             _ => {}

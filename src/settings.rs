@@ -1135,7 +1135,7 @@ fn save_project(file: &std::path::Path, values: &JsonMap) -> Result<(), String> 
         && let Err(err) = crate::fs_ops::write_file(file, text.as_bytes())
     {
         eprintln!("null: couldn't save {}: {err}", file.display());
-        return Err(format!("Couldn't save this project's settings: {err}"));
+        return Err(crate::i18n::t_with("Couldn't save this project's settings: {err}", &[("err", &err.to_string())]));
     }
     Ok(())
 }
